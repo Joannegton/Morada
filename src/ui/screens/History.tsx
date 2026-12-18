@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
-import { normalizeUnit, unitLabel } from '../../domain/packages';
+import { filterHistory, listBlocks } from '../../domain/history-filter';
+import { unitLabel } from '../../domain/packages';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
 import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../common';
 
@@ -10,15 +11,11 @@ export function History({ session }: { session: Session }) {
   useSessionVersion(session);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<PackageStatus | ''>('');
+  const [block, setBlock] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const q = query.trim().toUpperCase();
-  const qUnit = normalizeUnit(q);
-  const results = session.list().filter((p) => {
-    if (status && p.status !== status) return false;
-    if (!q) return true;
-    return p.code.includes(q) || p.unit === qUnit || p.recipientName.toUpperCase().includes(q);
-  });
+  const blocks = listBlocks(session.list());
+  const results = filterHistory(session.list(), { query, status, block });
 
   const opened = openId ? session.get(openId) : undefined;
   if (opened) return <Detail session={session} pkg={opened} onClose={() => setOpenId(null)} />;
@@ -33,8 +30,19 @@ export function History({ session }: { session: Session }) {
           onInput={(e) => setQuery(e.currentTarget.value)}
           placeholder="Código, apto ou nome"
           autoComplete="off"
+          aria-label="Buscar no histórico"
         />
-        <select value={status} onChange={(e) => setStatus(e.currentTarget.value as PackageStatus | '')}>
+        {blocks.length > 0 && (
+          <select aria-label="Bloco" value={block} onChange={(e) => setBlock(e.currentTarget.value)}>
+            <option value="">Todos os blocos</option>
+            {blocks.map((b) => (
+              <option key={b} value={b}>
+                Bloco {b}
+              </option>
+            ))}
+          </select>
+        )}
+        <select aria-label="Situação" value={status} onChange={(e) => setStatus(e.currentTarget.value as PackageStatus | '')}>
           <option value="">Todas</option>
           {Object.entries(STATUS_LABEL).map(([v, l]) => (
             <option key={v} value={v}>
