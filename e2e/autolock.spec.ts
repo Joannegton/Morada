@@ -49,3 +49,65 @@ test('atividade adia o bloqueio', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible();
   await expect(page.getByPlaceholder('PIN', { exact: true })).toBeHidden();
 });
+
+async function definirVisibilidade(page: Page, estado: 'hidden' | 'visible') {
+  await page.evaluate((s) => {
+    Object.defineProperty(document, 'visibilityState', { value: s, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, estado);
+}
+
+async function ficarEmSegundoPlano(page: Page, ms: number) {
+  await definirVisibilidade(page, 'hidden'); // antes de avançar o relógio
+  await page.clock.fastForward(ms);
+  await definirVisibilidade(page, 'visible');
+}
+
+test('bloqueia ao voltar de segundo plano após 31 s (fase ready)', async ({ page }) => {
+  await criarPin(page);
+  await informarOperador(page);
+  await expect(page.getByText('Etiqueta não lê? Digite o código')).toBeVisible();
+
+  await ficarEmSegundoPlano(page, 31_000);
+  await esperaTelaDePin(page);
+});
+
+test('não bloqueia ao voltar de segundo plano após 29 s (fase ready)', async ({ page }) => {
+  await criarPin(page);
+  await informarOperador(page);
+  await expect(page.getByText('Etiqueta não lê? Digite o código')).toBeVisible();
+
+  await ficarEmSegundoPlano(page, 29_000);
+  await expect(page.getByText('Etiqueta não lê? Digite o código')).toBeVisible();
+  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeHidden();
+});
+
+test('bloqueia ao voltar de segundo plano após 31 s na tela "Quem está no turno?"', async ({ page }) => {
+  await criarPin(page);
+
+  await ficarEmSegundoPlano(page, 31_000);
+  await esperaTelaDePin(page);
+});
+
+test('bloqueia ao voltar de segundo plano com o relógio do aparelho atrasado (ID-014)', async ({ page }) => {
+  await criarPin(page);
+  await informarOperador(page);
+  await expect(page.getByText('Etiqueta não lê? Digite o código')).toBeVisible();
+
+  await definirVisibilidade(page, 'hidden');
+  const agora = await page.evaluate(() => Date.now());
+  await page.clock.setSystemTime(agora - 60 * MIN); // relógio volta 1 hora
+  await definirVisibilidade(page, 'visible');
+  await esperaTelaDePin(page);
+});
+
+test('tecla segurada (repeat) não adia o bloqueio por inatividade', async ({ page }) => {
+  await criarPin(page);
+  await informarOperador(page);
+  await expect(page.getByText('Etiqueta não lê? Digite o código')).toBeVisible();
+
+  await page.clock.runFor(4 * MIN);
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', repeat: true })));
+  await page.clock.runFor(MIN + 30_000);
+  await esperaTelaDePin(page);
+});

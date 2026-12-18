@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { shouldLockAfterBackground, shouldLockForInactivity } from '../domain/autolock';
 import { readVaultHeader, type Db } from '../db/database';
 import { Session } from '../db/session';
 import type { VaultHeader } from '../crypto/vault';
@@ -47,7 +48,11 @@ function Root({ db }: { db: Db }) {
   };
 
   // Ao bloquear, a sessão (chave + dados decifrados) é descartada.
-  const lock = useCallback(() => void reset(), [reset]);
+  // A sessão sai da tela de forma síncrona, antes de qualquer await (o IndexedDB pode falhar).
+  const lock = useCallback(() => {
+    setPhase({ name: 'loading' });
+    reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
+  }, [reset]);
 
   // Auto-lock vale em qualquer fase com sessão aberta (operador e pronto).
   useAutoLock(phase.name === 'operator' || phase.name === 'ready' ? phase.session : null, lock);
@@ -67,7 +72,8 @@ function Root({ db }: { db: Db }) {
           initial={phase.session.operator}
           onDone={async (name) => {
             await phase.session.setOperator(name);
-            setPhase({ name: 'ready', session: phase.session });
+            const s = phase.session;
+            setPhase((p) => (p.name === 'operator' && p.session === s ? { name: 'ready', session: s } : p));
           }}
         />
       );
@@ -152,31 +158,60 @@ function Main({
   );
 }
 
-/** Bloqueia após X minutos sem toque, ou se o app ficou em segundo plano por esse tempo. */
+/** Bloqueia após X minutos sem toque, ou ao voltar de segundo plano depois de mais de 30 s. */
 function useAutoLock(session: Session | null, onLock: () => void) {
   const lastActivity = useRef(Date.now());
+  const hiddenAt = useRef<number | null>(null);
   useEffect(() => {
     if (!session) return;
     lastActivity.current = Date.now();
+    // Sessão pode abrir com a página já oculta (usuário trocou de app durante o desbloqueio).
+    hiddenAt.current = document.visibilityState === 'hidden' ? Date.now() : null;
     const touch = () => {
       lastActivity.current = Date.now();
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.repeat) touch();
+    };
     const check = () => {
       // Lê o limite a cada checagem: mudança em Ajustes vale na hora.
-      if (Date.now() - lastActivity.current > session.settings.autoLockMinutes * 60_000) onLock();
+      if (shouldLockForInactivity(lastActivity.current, Date.now(), session.settings.autoLockMinutes)) onLock();
+    };
+    const markHidden = () => {
+      hiddenAt.current ??= Date.now();
+    };
+    const markReturned = () => {
+      const since = hiddenAt.current;
+      if (shouldLockAfterBackground(since, Date.now())) return onLock();
+      // 'resume' pode descongelar a página ainda oculta: mantém o horário até ela ficar visível.
+      if (document.visibilityState === 'hidden') return;
+      hiddenAt.current = null;
+      check();
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') check();
+      if (document.visibilityState === 'hidden') markHidden();
+      else markReturned();
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) markReturned();
     };
     const timer = setInterval(check, 15_000);
     window.addEventListener('pointerdown', touch, { passive: true });
-    window.addEventListener('keydown', touch);
+    window.addEventListener('keydown', onKeyDown);
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', markHidden);
+    document.addEventListener('freeze', markHidden);
+    window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('resume', markReturned);
     return () => {
       clearInterval(timer);
       window.removeEventListener('pointerdown', touch);
-      window.removeEventListener('keydown', touch);
+      window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', markHidden);
+      document.removeEventListener('freeze', markHidden);
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('resume', markReturned);
     };
   }, [session, onLock]);
 }

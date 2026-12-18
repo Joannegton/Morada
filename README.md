@@ -36,7 +36,7 @@ No celular da portaria: abrir o endereço no Chrome → menu → **Adicionar à 
 
 | Ameaça | Proteção |
 |---|---|
-| Celular perdido ou usado por outra pessoa | PIN de 6+ dígitos (rejeita sequências e repetidos), bloqueio automático por inatividade e ao voltar do segundo plano, atraso progressivo após 5 erros |
+| Celular perdido ou usado por outra pessoa | PIN de 6+ dígitos (rejeita sequências e repetidos), bloqueio automático por inatividade (2 a 30 min, configurável em Ajustes) e ao voltar para o app depois de mais de 30 s em segundo plano (também bloqueia se o relógio do aparelho for atrasado), atraso progressivo após 5 erros |
 | Alguém copia o banco do navegador | Tudo cifrado com **AES-GCM 256**. Chave derivada do PIN com **PBKDF2-SHA256, 600 mil iterações**, não extraível e só em memória. O PIN nunca é gravado. |
 | Troca ou adulteração de registros cifrados | O ID do registro entra como AAD no AES-GCM; trocar um registro por outro falha na decifragem |
 | XSS / scripts de terceiros | Zero CDN. CSP `script-src 'self'` sem inline. Nada usa `innerHTML` (Preact escapa tudo). |
