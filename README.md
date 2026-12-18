@@ -61,6 +61,7 @@ No celular da portaria: abrir o endereço no Chrome → menu → **Adicionar à 
 - **Transparência:** recomenda-se que o síndico informe os moradores (ex.: aviso no mural) que a retirada é registrada com nome e assinatura, por quanto tempo, e quem tem acesso.
 - **Telefones (opcional):** servem só para avisar o morador pelo WhatsApp. O cadastro é feito em Ajustes e **só deve ser feito com a autorização do morador** (base legal: consentimento). O síndico deve avisar os moradores sobre esse cadastro e atender pedidos de remoção: basta apagar o telefone em Ajustes (ou "Apagar todos os telefones").
 - **Retenção dos telefones:** ficam até serem apagados manualmente; **não** seguem o prazo de retenção das encomendas. Entram no backup cifrado. Depois de atender um pedido de remoção, faça um novo backup e descarte os antigos: restaurar um backup antigo traz o telefone de volta.
+- **Troca de PIN:** os telefones são recifrados com a chave nova; telefones ilegíveis são descartados e o app avisa quantos.
 - **Avisar no WhatsApp:** só abre o WhatsApp do aparelho por um link (`wa.me`); o app não envia nada a servidor. O texto do aviso não tem nome nem código de rastreio.
 - A planilha exportada **não é cifrada**: trate como documento sensível. Ela **nunca** contém telefones (há teste automatizado para isso).
 

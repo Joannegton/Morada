@@ -46,7 +46,17 @@ test('telefones: cadastrar 2, editar, apagar um, bloquear e desbloquear, inváli
   await expect(c.getByText('Ana · (11) 98765-4321')).toBeVisible();
   await cadastrar(page, '', '101', '1134567890');
   await expect(c.getByText('(11) 3456-7890')).toBeVisible();
-  await expect(page.getByRole('status')).not.toContainText('98765');
+  const toast = page.getByRole('status').filter({ hasText: 'Telefone salvo.' });
+  await expect(toast).toBeVisible();
+  expect(await toast.innerText()).not.toMatch(/\d{4}/);
+
+  // apto existente digitado como novo e Salvar direto: não sobrescreve, carrega o cadastro
+  await cadastrar(page, 'A', '302', '11 95555-4444');
+  await expect(c.getByText('Este apto já tem cadastro. Você está editando.')).toBeVisible();
+  await expect(c.getByLabel('Telefone', { exact: true })).toHaveValue('11987654321');
+  await c.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(c.getByText('Ana · (11) 98765-4321')).toBeVisible();
+  await expect(c.getByText('95555-4444')).toHaveCount(0);
 
   // editar o primeiro
   await c.getByRole('button', { name: 'Editar Ana Bl. A · Apto 302' }).click();

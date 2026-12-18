@@ -38,20 +38,17 @@ export function ContactForm({ session, initial, onCancel, onSaved }: Props) {
 
   const setRow = (i: number, patch: Partial<Row>) => setRows((r) => r.map((x, j) => (j === i ? { ...x, ...patch } : x)));
 
-  /** Cadastro novo para apto que já existe: carrega o que há e avisa que é edição. */
-  const lookup = async () => {
-    if (editing || existing) return;
+  /** Só no Salvar de cadastro novo: se o apto já existe, carrega o que há e avisa (não grava). */
+  const lookup = async (): Promise<boolean> => {
+    if (editing || existing) return false;
     const u = normalizeUnit(unit);
-    if (!u) return;
-    try {
-      const found = await session.getContact(normalizeBlock(block), u);
-      if (found) {
-        setRows(toRows(found.entries));
-        setExisting(true);
-      }
-    } catch (e) {
-      console.error(e);
-    }
+    if (!u) return false;
+    const found = await session.getContact(normalizeBlock(block), u); // erro propaga: não grava
+    if (!found) return false;
+    setRows(toRows(found.entries));
+    setErrors({});
+    setExisting(true);
+    return true;
   };
 
   const save = async () => {
@@ -69,6 +66,8 @@ export function ContactForm({ session, initial, onCancel, onSaved }: Props) {
     if (next.unit || next.phone0 || next.phone1) return;
     setSaving(true);
     try {
+      // Cadastro novo para apto que já existe: não sobrescreve, deixa conferir e salvar de novo.
+      if (await lookup()) return;
       const entries = rows.map((r, i): ContactEntry => {
         const label = r.label.trim();
         return label ? { phone: phones[i] as string, label } : { phone: phones[i] as string };
@@ -94,7 +93,6 @@ export function ContactForm({ session, initial, onCancel, onSaved }: Props) {
               autoComplete="off"
               disabled={editing}
               onInput={(e) => setBlock(e.currentTarget.value)}
-              onBlur={() => void lookup()}
             />
           </label>
           <label class="field field--grow">
@@ -109,7 +107,6 @@ export function ContactForm({ session, initial, onCancel, onSaved }: Props) {
               aria-invalid={!!errors.unit}
               aria-describedby={errors.unit ? 'cf-unit-err' : undefined}
               onInput={(e) => setUnit(e.currentTarget.value)}
-              onBlur={() => void lookup()}
             />
           </label>
         </div>
@@ -142,7 +139,7 @@ export function ContactForm({ session, initial, onCancel, onSaved }: Props) {
                 </p>
               )}
               <label class="field">
-                Rótulo (opcional) · Ex.: Ana
+                Rótulo (opcional) · Ex.: Ana (não coloque o número)
                 <input
                   value={r.label}
                   maxLength={MAX_LABEL}
