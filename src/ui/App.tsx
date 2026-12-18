@@ -49,6 +49,9 @@ function Root({ db }: { db: Db }) {
   // Ao bloquear, a sessão (chave + dados decifrados) é descartada.
   const lock = useCallback(() => void reset(), [reset]);
 
+  // Auto-lock vale em qualquer fase com sessão aberta (operador e pronto).
+  useAutoLock(phase.name === 'operator' || phase.name === 'ready' ? phase.session : null, lock);
+
   switch (phase.name) {
     case 'loading':
       return <main class="auth">Carregando…</main>;
@@ -102,7 +105,6 @@ function Main({
 }) {
   const [tab, setTab] = useState<Tab>('receber');
   const [pickupTarget, setPickupTarget] = useState<PickupTarget | null>(null);
-  useAutoLock(session.settings.autoLockMinutes, onLock);
 
   return (
     <div class="app">
@@ -151,15 +153,17 @@ function Main({
 }
 
 /** Bloqueia após X minutos sem toque, ou se o app ficou em segundo plano por esse tempo. */
-function useAutoLock(minutes: number, onLock: () => void) {
+function useAutoLock(session: Session | null, onLock: () => void) {
   const lastActivity = useRef(Date.now());
   useEffect(() => {
-    const limit = minutes * 60_000;
+    if (!session) return;
+    lastActivity.current = Date.now();
     const touch = () => {
       lastActivity.current = Date.now();
     };
     const check = () => {
-      if (Date.now() - lastActivity.current > limit) onLock();
+      // Lê o limite a cada checagem: mudança em Ajustes vale na hora.
+      if (Date.now() - lastActivity.current > session.settings.autoLockMinutes * 60_000) onLock();
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') check();
@@ -174,5 +178,5 @@ function useAutoLock(minutes: number, onLock: () => void) {
       window.removeEventListener('keydown', touch);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [minutes, onLock]);
+  }, [session, onLock]);
 }

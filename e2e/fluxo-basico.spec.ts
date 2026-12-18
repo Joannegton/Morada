@@ -1,17 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-
-const PIN = '482915';
-
-async function criarPinEOperador(page: Page) {
-  await page.goto('/');
-  await page.getByPlaceholder('Novo PIN').fill(PIN);
-  await page.getByPlaceholder('Repita o PIN').fill(PIN);
-  await page.getByRole('button', { name: 'Começar' }).click();
-
-  await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
-  await page.locator('main.auth input').fill('Porteiro Teste');
-  await page.getByRole('button', { name: 'Continuar' }).click();
-}
+import { expect, test } from '@playwright/test';
+import { criarPinEOperador } from './helpers';
 
 test('cria PIN, recebe encomenda digitando o código e ela aparece na portaria', async ({ page }) => {
   await criarPinEOperador(page);
