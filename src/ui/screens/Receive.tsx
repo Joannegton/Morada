@@ -127,37 +127,43 @@ export function Receive({ session }: { session: Session }) {
       ) : (
         <>
           {justSaved && (
-            <section class="card notice" role="status">
-              <strong>✓ Registrado: {unitLabel(justSaved)}</strong>
-              <NoticeActions session={session} block={justSaved.block} unit={justSaved.unit} count={1} />
+            <section class="card notice">
+              <strong role="status">✓ Registrado: {unitLabel(justSaved)}</strong>
+              <NoticeActions
+                key={`${justSaved.block}|${justSaved.unit}`}
+                session={session}
+                block={justSaved.block}
+                unit={justSaved.unit}
+                count={1}
+              />
               <button type="button" class="btn btn--block btn--ghost" onClick={() => setJustSaved(null)}>
                 Pronto
               </button>
             </section>
           )}
-        <details class="card">
-          <summary>Etiqueta não lê? Digite o código</summary>
-          <form
-            class="row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const label = normalizeManualCode(manual);
-              if (!label) return notify('Código inválido (use só letras e números).', 'warn');
-              setManual('');
-              open(label);
-            }}
-          >
-            <input
-              class="field--grow"
-              value={manual}
-              onInput={(e) => setManual(e.currentTarget.value)}
-              placeholder="Código da etiqueta"
-              autoComplete="off"
-              maxLength={64}
-            />
-            <button class="btn">Usar</button>
-          </form>
-        </details>
+          <details class="card">
+            <summary>Etiqueta não lê? Digite o código</summary>
+            <form
+              class="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const label = normalizeManualCode(manual);
+                if (!label) return notify('Código inválido (use só letras e números).', 'warn');
+                setManual('');
+                open(label);
+              }}
+            >
+              <input
+                class="field--grow"
+                value={manual}
+                onInput={(e) => setManual(e.currentTarget.value)}
+                placeholder="Código da etiqueta"
+                autoComplete="off"
+                maxLength={64}
+              />
+              <button class="btn">Usar</button>
+            </form>
+          </details>
         </>
       )}
     </section>

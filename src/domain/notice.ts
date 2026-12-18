@@ -27,7 +27,7 @@ export function noticeLinks(count: number, block: string, unit: string, entries:
     text,
     links: entries.map((e) => ({
       key: e.phone,
-      label: `WhatsApp · ${e.label ?? formatPhoneBR(e.phone)}`,
+      label: `WhatsApp · ${e.label || formatPhoneBR(e.phone)}`,
       href: whatsappUrl(text, e.phone),
     })),
   };

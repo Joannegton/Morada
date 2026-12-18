@@ -19,31 +19,32 @@ export function NoticeSheet({
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const firstLink = useRef<HTMLAnchorElement | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     const d = dialog.current;
     if (!d) return;
     if (!d.open) d.showModal();
-    const t = setTimeout(() => firstLink.current?.focus(), 80);
     return () => {
-      clearTimeout(t);
       if (d.open) d.close();
     };
   }, []);
 
+  const focusFirst = (link: HTMLAnchorElement | null) => (link ?? heading.current)?.focus();
+
   return (
     <dialog ref={dialog} class="sheet-modal" aria-labelledby="notice-title" onClose={onClose}>
-      <h2 id="notice-title">{title}</h2>
+      <h2 id="notice-title" ref={heading} tabIndex={-1}>{title}</h2>
       <p class="muted">
         {count} {count === 1 ? 'encomenda' : 'encomendas'}
       </p>
       <NoticeActions
+        key={`${block}|${unit}`}
         session={session}
         block={block}
         unit={unit}
         count={count}
-        firstLinkRef={(el) => (firstLink.current = el)}
+        onReady={focusFirst}
       />
       <button type="button" class="btn btn--block btn--ghost" onClick={() => dialog.current?.close()}>
         Fechar

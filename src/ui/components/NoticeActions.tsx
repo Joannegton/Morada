@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import type { ContactEntry } from '../../domain/contacts';
 import { noticeLinks } from '../../domain/notice';
@@ -12,16 +12,20 @@ export function NoticeActions({
   block,
   unit,
   count,
-  firstLinkRef,
+  onReady,
 }: {
   session: Session;
   block: string;
   unit: string;
   count: number;
-  firstLinkRef?: (el: HTMLAnchorElement | null) => void;
+  /** Chamado quando o carregamento termina; recebe o 1º link (null em erro). */
+  onReady?: (firstLink: HTMLAnchorElement | null) => void;
 }) {
   const notify = useNotify();
   const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const firstLink = useRef<HTMLAnchorElement>(null);
+  const readyCb = useRef(onReady);
+  readyCb.current = onReady;
 
   useEffect(() => {
     let alive = true;
@@ -35,12 +39,20 @@ export function NoticeActions({
     };
   }, [session, block, unit]);
 
+  useEffect(() => {
+    if (load.state !== 'loading') readyCb.current?.(load.state === 'ok' ? firstLink.current : null);
+  }, [load.state]);
+
   const entries = load.state === 'ok' ? load.entries : [];
   const notice = noticeLinks(count, block, unit, entries);
   const canShare = typeof navigator.share === 'function';
 
   // Chamadas direto no onClick, sem await antes (exigência de gesto do usuário no celular).
   const copy = () => {
+    if (!navigator.clipboard?.writeText) {
+      notify('Não foi possível copiar. Selecione o texto acima.', 'warn');
+      return;
+    }
     navigator.clipboard.writeText(notice.text).then(
       () => notify('Aviso copiado.'),
       () => notify('Não foi possível copiar. Selecione o texto acima.', 'warn'),
@@ -66,7 +78,7 @@ export function NoticeActions({
         notice.links.map((l, i) => (
           <a
             key={l.key}
-            ref={i === 0 ? firstLinkRef : undefined}
+            ref={i === 0 ? firstLink : undefined}
             class="btn btn--primary btn--block"
             href={l.href}
             target="_blank"

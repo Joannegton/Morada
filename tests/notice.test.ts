@@ -27,6 +27,15 @@ describe('noticeLinks', () => {
     expect(new Set(n.links.map((l) => l.key)).size).toBe(2);
   });
 
+  it('rótulo vazio: usa o número formatado', () => {
+    const n = noticeLinks(1, 'A', '302', [{ phone: '11987654321', label: '' }]);
+    expect(n.links[0]!.label).toBe('WhatsApp · (11) 98765-4321');
+  });
+
+  it('sem telefone: a chave do link é "any"', () => {
+    expect(noticeLinks(1, 'A', '302', []).links[0]!.key).toBe('any');
+  });
+
   it('nunca inclui telefone no texto', () => {
     const n = noticeLinks(1, 'A', '302', [{ phone: '11987654321', label: 'Ana' }]);
     expect(n.text).not.toMatch(/\d{8}|Ana/);

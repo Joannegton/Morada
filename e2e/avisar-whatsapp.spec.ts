@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { criarPinEOperador } from './helpers';
+import { criarPinEOperador, irParaAjustes, PIN } from './helpers';
 
 const HREF_SEM_TEL = 'https://wa.me/?text=H%C3%A1%201%20encomenda%20na%20portaria%20para%20o%20Bl.%20A%20%C2%B7%20Apto%20302.';
 
@@ -95,4 +95,77 @@ test('ID-023: Avisar em "Na portaria" (2 pacotes), copiar, compartilhar e retira
   // Tocar no apto continua levando à retirada.
   await page.locator('.list__button').first().click();
   await expect(page.getByRole('heading', { name: 'Bl. A · Apto 302' })).toBeVisible();
+});
+
+const cardTel = (page: Page) => page.locator('.card', { hasText: 'Telefones dos apartamentos (opcional)' });
+
+async function cadastrar(page: Page, bloco: string, apto: string, telefone: string, rotulo = '') {
+  const c = cardTel(page);
+  await c.getByRole('button', { name: 'Adicionar telefone' }).click();
+  await c.getByLabel('Bloco (opcional)').fill(bloco);
+  await c.getByLabel('Apartamento').fill(apto);
+  await c.getByLabel('Telefone', { exact: true }).fill(telefone);
+  if (rotulo) await c.getByLabel(/Rótulo/).fill(rotulo);
+  await c.getByRole('button', { name: 'Salvar' }).click();
+}
+
+test('ID-022/023: telefones cadastrados viram links, foco, Esc e volta ao "escolher contato"', async ({ page }) => {
+  test.setTimeout(120_000);
+  await criarPinEOperador(page);
+  await irParaAjustes(page);
+  const c = cardTel(page);
+
+  // a) chave normalizada ("a"/"0302" casa com A/302)
+  await cadastrar(page, 'a', '0302', '(11) 98765-4321', 'Ana');
+  await expect(c.getByText('Ana · (11) 98765-4321')).toBeVisible();
+  await receber(page, 'TEL111', '302', 'A');
+
+  const painel = page.locator('section.notice');
+  await expect(painel).toContainText('✓ Registrado: Bl. A · Apto 302');
+  const links = painel.getByRole('link');
+  await expect(links).toHaveCount(1);
+  await expect(links.first()).toHaveText('WhatsApp · Ana');
+  expect(await links.first().getAttribute('href')).toMatch(/^https:\/\/wa\.me\/5511987654321\?text=/);
+  await expect(painel).not.toContainText('Sem telefone cadastrado.');
+  await expect(painel.locator('.notice__text')).not.toContainText(/\d{8}/);
+  const toast = page.getByRole('status').filter({ hasText: 'Registrado' });
+  expect(await toast.first().innerText()).not.toMatch(/\d{8}/);
+
+  // b) segundo telefone sem rótulo (edita o cadastro existente)
+  await irParaAjustes(page);
+  await c.getByRole('button', { name: 'Editar Ana Bl. A · Apto 302' }).click();
+  await c.getByRole('button', { name: '+ Segundo telefone' }).click();
+  await c.getByLabel('Segundo telefone').fill('(11) 3456-7890');
+  await c.getByRole('button', { name: 'Salvar' }).click();
+  await expect(c.getByText('(11) 3456-7890')).toBeVisible();
+
+  await page.getByRole('button', { name: /Na portaria/ }).click();
+  const botao = page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' });
+  await botao.click();
+  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302' });
+  const dois = dialogo.getByRole('link');
+  await expect(dois).toHaveCount(2);
+  await expect(dois.nth(0)).toHaveText('WhatsApp · Ana');
+  await expect(dois.nth(1)).toHaveText('WhatsApp · (11) 3456-7890');
+  expect(await dois.nth(0).getAttribute('href')).toMatch(/^https:\/\/wa\.me\/5511987654321\?text=/);
+  expect(await dois.nth(1).getAttribute('href')).toMatch(/^https:\/\/wa\.me\/551134567890\?text=/);
+  for (const i of [0, 1]) {
+    await expect(dois.nth(i)).toHaveAttribute('target', '_blank');
+    await expect(dois.nth(i)).toHaveAttribute('rel', /noopener/);
+    await expect(dois.nth(i)).toHaveAttribute('rel', /noreferrer/);
+  }
+  await expect(dois.nth(0)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialogo).toHaveCount(0);
+  await expect(botao).toBeFocused();
+
+  // c) apagar os telefones: volta ao link sem número
+  await irParaAjustes(page);
+  await c.locator('summary').click();
+  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByRole('button', { name: 'Apagar todos os telefones' }).click();
+  await expect(c.getByText('Nenhum telefone cadastrado.')).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: /Na portaria/ }).click();
+  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' }).click();
+  await expect(page.getByRole('dialog').getByRole('link')).toHaveText('WhatsApp (escolher contato)');
 });

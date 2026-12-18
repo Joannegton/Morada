@@ -1,6 +1,6 @@
+import { useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { daysWaiting, formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
-import { useState } from 'preact/hooks';
 import { NoticeSheet } from '../components/NoticeSheet';
 import { useNotify, useSessionVersion } from '../common';
 import type { PickupTarget } from './Pickup';
