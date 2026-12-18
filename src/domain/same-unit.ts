@@ -6,3 +6,11 @@ export function isRecentReceipt(lastAt: number, now: number, windowMs = SAME_UNI
   const elapsed = now - lastAt;
   return elapsed >= 0 && elapsed < windowMs;
 }
+
+/** Janela em que "Desfazer" é oferecido depois de um recebimento. */
+export const UNDO_WINDOW_MS = 10_000;
+
+/** Verdadeiro se ainda dá para desfazer o recebimento feito em `receivedAt`. */
+export function canUndoReceipt(receivedAt: number, now: number): boolean {
+  return isRecentReceipt(receivedAt, now, UNDO_WINDOW_MS);
+}

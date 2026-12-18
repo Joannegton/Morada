@@ -88,5 +88,6 @@ export default defineConfig(({ command, isPreview }) => ({
   plugins: [preact(), cspPlugin(), swVersionPlugin(), ...(command === 'serve' && !isPreview ? [basicSsl()] : [])],
   server: { host: true },
   build: { target: 'es2022', sourcemap: false },
-  test: { environment: 'node', include: ['tests/**/*.test.ts'] },
+  // PBKDF2 de 600 mil iterações por teste: 5 s (padrão) estoura com a máquina ocupada.
+  test: { environment: 'node', include: ['tests/**/*.test.ts'], testTimeout: 30_000 },
 }));

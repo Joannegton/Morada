@@ -1,8 +1,8 @@
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { DuplicatePackageError, type Session } from '../../db/session';
 import { normalizeManualCode, parseLabel, type ParsedLabel } from '../../domain/label';
 import { unitLabel } from '../../domain/packages';
-import { isRecentReceipt } from '../../domain/same-unit';
+import { canUndoReceipt, isRecentReceipt, UNDO_WINDOW_MS } from '../../domain/same-unit';
 import { CARRIER_LABEL, type Carrier } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { NoticeActions } from '../components/NoticeActions';
@@ -16,12 +16,25 @@ export function Receive({ session }: { session: Session }) {
   const [block, setBlock] = useState(session.settings.lastBlock);
   const [recipient, setRecipient] = useState('');
   const [manual, setManual] = useState('');
-  const [justSaved, setJustSaved] = useState<{ block: string; unit: string } | null>(null);
+  const [justSaved, setJustSaved] = useState<{ id: string; block: string; unit: string; at: number } | null>(null);
+  const [undoable, setUndoable] = useState(false);
   const unitInput = useRef<HTMLInputElement>(null);
   const form = useRef<HTMLFormElement>(null);
   // Último apto salvo e horário: só em memória, nunca persistido.
-  const lastReceipt = useRef<{ block: string; unit: string; at: number } | null>(null);
+  const lastReceipt = useRef<{ id: string; block: string; unit: string; at: number } | null>(null);
   const [sameUnit, setSameUnit] = useState<{ block: string; unit: string } | null>(null);
+
+  // Timer só existe enquanto o "Desfazer" está visível; limpo ao trocar de registro ou desmontar.
+  const savedId = justSaved?.id;
+  useEffect(() => {
+    if (!justSaved || !canUndoReceipt(justSaved.at, Date.now())) {
+      setUndoable(false);
+      return;
+    }
+    setUndoable(true);
+    const t = setTimeout(() => setUndoable(false), Math.max(0, UNDO_WINDOW_MS - (Date.now() - justSaved.at)));
+    return () => clearTimeout(t);
+  }, [savedId]);
 
   const today = new Date().toDateString();
   const receivedToday = session.list().filter((p) => new Date(p.receivedAt).toDateString() === today);
@@ -52,6 +65,24 @@ export function Receive({ session }: { session: Session }) {
     setTimeout(() => form.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus(), 50);
   };
 
+  const undo = async () => {
+    if (!justSaved) return;
+    const id = justSaved.id; // o pacote mostrado no painel, nunca "o último" calculado depois
+    try {
+      await session.close(id, 'cancelado', 'Desfeito logo após o registro');
+    } catch (e) {
+      setUndoable(false); // ex.: outra aba já entregou; não oferece de novo
+      throw e; // AsyncButton mostra o erro
+    }
+    // "Mesmo apto" só some se oferecia justamente o apto desfeito (um novo registro no meio é mantido).
+    if (lastReceipt.current?.id === id) {
+      lastReceipt.current = null;
+      setSameUnit(null);
+    }
+    setJustSaved((cur) => (cur?.id === id ? null : cur));
+    notify('Registro desfeito.');
+  };
+
   const onScan = (text: string) => {
     const label = parseLabel(text);
     if (!label) {
@@ -67,8 +98,9 @@ export function Receive({ session }: { session: Session }) {
     try {
       const saved = await session.receive({ ...draft, unit, block, recipientName: recipient });
       notify(`✓ ${unitLabel(saved)}`);
-      setJustSaved({ block: saved.block, unit: saved.unit });
-      lastReceipt.current = { block: saved.block, unit: saved.unit, at: Date.now() };
+      const at = Date.now();
+      setJustSaved({ id: saved.id, block: saved.block, unit: saved.unit, at });
+      lastReceipt.current = { id: saved.id, block: saved.block, unit: saved.unit, at };
       setDraft(null);
     } catch (e) {
       if (e instanceof DuplicatePackageError) {
@@ -150,7 +182,14 @@ export function Receive({ session }: { session: Session }) {
         <>
           {justSaved && (
             <section class="card notice">
-              <strong role="status">✓ Registrado: {unitLabel(justSaved)}</strong>
+              <div class="notice__top">
+                <strong role="status">✓ Registrado: {unitLabel(justSaved)}</strong>
+                {undoable && (
+                  <AsyncButton class="btn notice__undo" onClick={undo}>
+                    Desfazer
+                  </AsyncButton>
+                )}
+              </div>
               <NoticeActions
                 key={`${justSaved.block}|${justSaved.unit}`}
                 session={session}
