@@ -2,6 +2,7 @@ import { useRef, useState } from 'preact/hooks';
 import { DuplicatePackageError, type Session } from '../../db/session';
 import { normalizeManualCode, parseLabel, type ParsedLabel } from '../../domain/label';
 import { unitLabel } from '../../domain/packages';
+import { isRecentReceipt } from '../../domain/same-unit';
 import { CARRIER_LABEL, type Carrier } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { NoticeActions } from '../components/NoticeActions';
@@ -17,6 +18,10 @@ export function Receive({ session }: { session: Session }) {
   const [manual, setManual] = useState('');
   const [justSaved, setJustSaved] = useState<{ block: string; unit: string } | null>(null);
   const unitInput = useRef<HTMLInputElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  // Último apto salvo e horário: só em memória, nunca persistido.
+  const lastReceipt = useRef<{ block: string; unit: string; at: number } | null>(null);
+  const [sameUnit, setSameUnit] = useState<{ block: string; unit: string } | null>(null);
 
   const today = new Date().toDateString();
   const receivedToday = session.list().filter((p) => new Date(p.receivedAt).toDateString() === today);
@@ -33,7 +38,18 @@ export function Receive({ session }: { session: Session }) {
     setDraft(label);
     setUnit('');
     setRecipient('');
+    // Janela avaliada na leitura da etiqueta ("recente na hora da leitura"): se o formulário ficar
+    // aberto além de 2 min o botão continua; ele só preenche com um toque, então não lança sozinho.
+    const last = lastReceipt.current;
+    setSameUnit(last && isRecentReceipt(last.at, Date.now()) ? { block: last.block, unit: last.unit } : null);
     setTimeout(() => unitInput.current?.focus(), 50);
+  };
+
+  const useSameUnit = () => {
+    if (!sameUnit) return;
+    setBlock(sameUnit.block);
+    setUnit(sameUnit.unit);
+    setTimeout(() => form.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus(), 50);
   };
 
   const onScan = (text: string) => {
@@ -52,6 +68,7 @@ export function Receive({ session }: { session: Session }) {
       const saved = await session.receive({ ...draft, unit, block, recipientName: recipient });
       notify(`✓ ${unitLabel(saved)}`);
       setJustSaved({ block: saved.block, unit: saved.unit });
+      lastReceipt.current = { block: saved.block, unit: saved.unit, at: Date.now() };
       setDraft(null);
     } catch (e) {
       if (e instanceof DuplicatePackageError) {
@@ -71,10 +88,15 @@ export function Receive({ session }: { session: Session }) {
       </p>
 
       {draft ? (
-        <form class="card sheet" onSubmit={(e) => e.preventDefault()}>
+        <form ref={form} class="card sheet" onSubmit={(e) => e.preventDefault()}>
           <p class="sheet__code">
             <span class="tag">{CARRIER_LABEL[draft.carrier]}</span> {draft.code}
           </p>
+          {sameUnit && (
+            <button type="button" class="btn btn--block same-unit" onClick={useSameUnit}>
+              Mesmo apto ({unitLabel(sameUnit)})
+            </button>
+          )}
           <div class="row">
             <label class="field field--grow">
               Apartamento

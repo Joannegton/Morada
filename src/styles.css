@@ -200,3 +200,5 @@ dialog.sheet-modal[open] { display: flex; flex-direction: column; gap: 10px; }
 dialog.sheet-modal::backdrop { background: rgba(0, 0, 0, 0.5); }
 dialog.sheet-modal h2 { margin: 0; font-size: 1.15rem; }
 dialog.sheet-modal p { margin: 0; }
+/* Mesmo apto (ID-005) */
+.same-unit { min-height: 56px; }
