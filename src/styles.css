@@ -202,3 +202,18 @@ dialog.sheet-modal h2 { margin: 0; font-size: 1.15rem; }
 dialog.sheet-modal p { margin: 0; }
 /* Mesmo apto (ID-005) */
 .same-unit { min-height: 56px; }
+
+.summary {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.35rem 1rem;
+  margin: 0;
+}
+.summary dt {
+  color: var(--muted, inherit);
+}
+.summary dd {
+  margin: 0;
+  font-weight: 700;
+  text-align: right;
+}

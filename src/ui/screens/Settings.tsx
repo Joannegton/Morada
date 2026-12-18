@@ -4,6 +4,7 @@ import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import { validateNewPin } from '../../crypto/vault';
 import { toCsv } from '../../domain/csv';
+import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
@@ -38,6 +39,20 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
     notify(`${rows.length} registros exportados.`);
   };
 
+  const periodField = (
+    <label class="field">
+      Período
+      <select value={days} onChange={(e) => setDays(Number(e.currentTarget.value))}>
+        <option value={1}>Hoje (24h)</option>
+        <option value={7}>Últimos 7 dias</option>
+        <option value={30}>Últimos 30 dias</option>
+        <option value={3650}>Tudo</option>
+      </select>
+    </label>
+  );
+  const now = Date.now();
+  const summary = summarize(session.list(), now - days * 86_400_000, now);
+
   const changePin = async () => {
     const { droppedContacts: n } = await session.changePin(newPin);
     setNewPin('');
@@ -66,17 +81,30 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
 
       <ContactsCard session={session} />
 
+      <div class="card stack" data-testid="resumo">
+        <h3>Resumo</h3>
+        {periodField}
+        <dl class="summary">
+          <dt>Recebidas</dt>
+          <dd>{summary.received}</dd>
+          <dt>Entregues</dt>
+          <dd>{summary.delivered}</dd>
+          <dt>Devolvidas</dt>
+          <dd>{summary.returned}</dd>
+          <dt>Canceladas</dt>
+          <dd>{summary.cancelled}</dd>
+          <dt>Ainda na portaria</dt>
+          <dd>{summary.waiting}</dd>
+          <dt>Paradas há 7+ dias</dt>
+          <dd>{summary.stale}</dd>
+          <dt>Tempo médio até a retirada</dt>
+          <dd>{summary.avgPickupMs === null ? '—' : formatDuration(summary.avgPickupMs)}</dd>
+        </dl>
+      </div>
+
       <div class="card stack">
         <h3>Planilha</h3>
-        <label class="field">
-          Período
-          <select value={days} onChange={(e) => setDays(Number(e.currentTarget.value))}>
-            <option value={1}>Hoje (24h)</option>
-            <option value={7}>Últimos 7 dias</option>
-            <option value={30}>Últimos 30 dias</option>
-            <option value={3650}>Tudo</option>
-          </select>
-        </label>
+        {periodField}
         <ConfirmWithPin
           session={session}
           label="Baixar planilha (Excel / CSV)"
