@@ -3,9 +3,9 @@ import { criarPin, informarOperador, PIN } from './helpers';
 
 const MIN = 60_000;
 
-async function esperaTelaDePin(page: Page) {
-  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible();
+async function esperaTelaDePin(page: Page, timeout = 5_000) {
+  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeVisible({ timeout });
+  await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible({ timeout });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -106,8 +106,12 @@ test('tecla segurada (repeat) não adia o bloqueio por inatividade', async ({ pa
   await informarOperador(page);
   await expect(page.getByText('Etiqueta não lê? Digite o código')).toBeVisible();
 
-  await page.clock.runFor(4 * MIN);
+  // runFor(5 min) dispara ~20 checagens de 15 s e, sob carga, estourava o timeout do teste
+  // (30 s). fastForward salta o tempo e dispara o intervalo uma vez, o que basta: a checagem
+  // compara Date.now() com a última atividade. Margem larga: se a tecla repetida adiasse a
+  // atividade, o bloqueio só viria aos 9 min.
+  await page.clock.fastForward(4 * MIN);
   await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', repeat: true })));
-  await page.clock.runFor(MIN + 30_000);
-  await esperaTelaDePin(page);
+  await page.clock.fastForward(2 * MIN);
+  await esperaTelaDePin(page, 15_000);
 });
