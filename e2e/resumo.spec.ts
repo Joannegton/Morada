@@ -39,6 +39,6 @@ test('resumo: números do período em Ajustes', async ({ page }) => {
   await expect(valor('Canceladas')).toHaveText('0');
   await expect(valor('Ainda na portaria')).toHaveText('1');
   await expect(valor('Paradas há 7+ dias')).toHaveText('0');
-  await expect(valor('Tempo médio')).toContainText(/min/);
+  await expect(valor('Tempo médio')).toHaveText('menos de 1 min');
   await expect(resumo).not.toContainText('José');
 });

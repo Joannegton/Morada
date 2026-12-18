@@ -22,6 +22,7 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
   useSessionVersion(session);
   const notify = useNotify();
   const [days, setDays] = useState(30);
+  const [summaryDays, setSummaryDays] = useState(30);
   const [newPin, setNewPin] = useState('');
   const [newPin2, setNewPin2] = useState('');
   const [wipeText, setWipeText] = useState('');
@@ -39,10 +40,10 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
     notify(`${rows.length} registros exportados.`);
   };
 
-  const periodField = (
+  const periodField = (label: string, value: number, onChange: (n: number) => void) => (
     <label class="field">
-      Período
-      <select value={days} onChange={(e) => setDays(Number(e.currentTarget.value))}>
+      {label}
+      <select value={value} onChange={(e) => onChange(Number(e.currentTarget.value))}>
         <option value={1}>Hoje (24h)</option>
         <option value={7}>Últimos 7 dias</option>
         <option value={30}>Últimos 30 dias</option>
@@ -51,7 +52,7 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
     </label>
   );
   const now = Date.now();
-  const summary = summarize(session.list(), now - days * 86_400_000, now);
+  const summary = summarize(session.list(), now - summaryDays * 86_400_000, now);
 
   const changePin = async () => {
     const { droppedContacts: n } = await session.changePin(newPin);
@@ -83,7 +84,8 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
 
       <div class="card stack" data-testid="resumo">
         <h3>Resumo</h3>
-        {periodField}
+        {periodField('Período do resumo', summaryDays, setSummaryDays)}
+        <h4>No período</h4>
         <dl class="summary">
           <dt>Recebidas</dt>
           <dd>{summary.received}</dd>
@@ -93,18 +95,21 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           <dd>{summary.returned}</dd>
           <dt>Canceladas</dt>
           <dd>{summary.cancelled}</dd>
-          <dt>Ainda na portaria</dt>
-          <dd>{summary.waiting}</dd>
-          <dt>Paradas há 7+ dias</dt>
-          <dd>{summary.stale}</dd>
           <dt>Tempo médio até a retirada</dt>
           <dd>{summary.avgPickupMs === null ? '—' : formatDuration(summary.avgPickupMs)}</dd>
+        </dl>
+        <h4>Agora na portaria</h4>
+        <dl class="summary">
+          <dt>Ainda na portaria</dt>
+          <dd>{summary.waitingNow}</dd>
+          <dt>Paradas há 7+ dias</dt>
+          <dd>{summary.staleNow}</dd>
         </dl>
       </div>
 
       <div class="card stack">
         <h3>Planilha</h3>
-        {periodField}
+        {periodField('Período da planilha', days, setDays)}
         <ConfirmWithPin
           session={session}
           label="Baixar planilha (Excel / CSV)"

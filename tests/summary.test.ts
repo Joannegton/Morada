@@ -26,15 +26,15 @@ function pkg(status: PackageStatus, receivedAgo: number, pickedAfter?: number): 
 describe('summarize', () => {
   it('período vazio', () => {
     expect(summarize([], 0, NOW)).toEqual({
-      received: 0, delivered: 0, returned: 0, cancelled: 0, waiting: 0, stale: 0, avgPickupMs: null,
+      received: 0, delivered: 0, returned: 0, cancelled: 0, waitingNow: 0, staleNow: 0, avgPickupMs: null,
     });
   });
 
   it('só pendentes: sem média e conta paradas há 7+ dias', () => {
     const r = summarize([pkg('aguardando', 1 * H), pkg('aguardando', 7 * D), pkg('aguardando', 8 * D)], 0, NOW);
     expect(r.received).toBe(3);
-    expect(r.waiting).toBe(3);
-    expect(r.stale).toBe(2);
+    expect(r.waitingNow).toBe(3);
+    expect(r.staleNow).toBe(2);
     expect(r.avgPickupMs).toBeNull();
   });
 
@@ -50,8 +50,15 @@ describe('summarize', () => {
       0,
       NOW,
     );
-    expect(r).toMatchObject({ received: 5, delivered: 2, returned: 1, cancelled: 1, waiting: 1, stale: 0 });
+    expect(r).toMatchObject({ received: 5, delivered: 2, returned: 1, cancelled: 1, waitingNow: 1, staleNow: 0 });
     expect(r.avgPickupMs).toBe(2 * H);
+  });
+
+  it('"Hoje" com encomenda aguardando há 10 dias: fora do fluxo, dentro do estado atual', () => {
+    const r = summarize([pkg('aguardando', 10 * D)], NOW - D, NOW);
+    expect(r.received).toBe(0);
+    expect(r.waitingNow).toBe(1);
+    expect(r.staleNow).toBe(1);
   });
 
   it('borda do período: recebido exatamente em since entra; antes não', () => {
@@ -69,5 +76,8 @@ describe('formatDuration', () => {
     expect(formatDuration(3 * H)).toBe('3 h');
     expect(formatDuration(D + 3 * H)).toBe('1 dia 3 h');
     expect(formatDuration(2 * D)).toBe('2 dias');
+    expect(formatDuration(59_500)).toBe('1 min');
+    expect(formatDuration(29_999)).toBe('menos de 1 min');
+    expect(formatDuration(D)).toBe('1 dia');
   });
 });
