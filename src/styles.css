@@ -221,4 +221,4 @@ dialog.sheet-modal p { margin: 0; }
 .notice__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .notice__undo { min-height: 48px; min-width: 88px; }
 /* Lembrete de backup (ID-004) */
-.backup-reminder { border-color: var(--warn, var(--muted)); }
+.backup-reminder { border-color: var(--warn-text); }

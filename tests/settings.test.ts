@@ -47,7 +47,12 @@ describe('parseSettings', () => {
     it('aceita data ISO válida', () => {
       expect(parseSettings({ lastBackupAt: iso }, 'strict').lastBackupAt).toBe(iso);
     });
-    it.each([['texto', 'ontem'], ['número', 5], ['vazio', ''], ['futuro distante', '2999-01-01T00:00:00Z']])(
+    it('guarda a forma ISO normalizada, não o texto original', () => {
+      const out = parseSettings({ lastBackupAt: '2026-01-01 (texto)' }, 'strict').lastBackupAt;
+      expect(out).toBe(new Date(Date.parse('2026-01-01 (texto)')).toISOString());
+      expect(out).not.toContain('texto');
+    });
+    it.each([['texto', 'ontem'], ['número', 5], ['vazio', ''], ['futuro distante', '2999-01-01T00:00:00Z'], ['parênteses gigante', '2026-01-01 (' + 'a'.repeat(1_000_000) + ')']])(
       'estrito lança e tolerante descarta: %s',
       (_n, v) => {
         expect(() => parseSettings({ lastBackupAt: v }, 'strict')).toThrow(UserError);

@@ -43,9 +43,11 @@ export function parseSettings(raw: unknown, mode: 'strict' | 'lenient'): Setting
   const backupAt = (): string | undefined => {
     const v = r.lastBackupAt;
     if (v === undefined) return undefined;
-    if (typeof v === 'string') {
+    // Limite antes de interpretar (Date.parse aceita texto entre parênteses de qualquer tamanho)
+    // e devolve sempre a forma ISO normalizada, nunca o texto original do arquivo.
+    if (typeof v === 'string' && v.length <= 40) {
       const t = Date.parse(v);
-      if (Number.isFinite(t) && t <= Date.now() + MAX_FUTURE_MS) return v;
+      if (Number.isFinite(t) && t <= Date.now() + MAX_FUTURE_MS) return new Date(t).toISOString();
     }
     return invalid('lastBackupAt');
   };
