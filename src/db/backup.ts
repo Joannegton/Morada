@@ -13,6 +13,10 @@ import type { Db, StoredRecord } from './database';
 
 const FORMAT = 'portaria-encomendas-backup';
 export const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
+// O aparelho herda as iterações do arquivo ao restaurar. O app sempre gravou 600k; não usar
+// KDF_ITERATIONS direto para não rejeitar backups antigos se o padrão subir no futuro.
+export const MIN_BACKUP_ITERATIONS = 600_000;
+export const MAX_BACKUP_ITERATIONS = 2_000_000;
 
 interface SerializedRecord {
   id: string;
@@ -47,7 +51,12 @@ function toBase64(bytes: Uint8Array): string {
 
 function fromBase64(text: unknown): Bytes {
   if (typeof text !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new InvalidBackupError('base64');
-  const binary = atob(text);
+  let binary: string;
+  try {
+    binary = atob(text);
+  } catch {
+    throw new InvalidBackupError('base64');
+  }
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
   return out;
@@ -104,19 +113,40 @@ export function parseBackup(text: string): ParsedBackup {
   } catch {
     throw new InvalidBackupError('não é JSON');
   }
-  const f = raw as Partial<BackupFile>;
-  if (f?.format !== FORMAT || f.version !== 1 || !f.vault) throw new InvalidBackupError('formato desconhecido');
-  const { salt, iterations, verifier } = f.vault;
-  if (typeof iterations !== 'number' || iterations < 100_000 || iterations > 10_000_000) {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new InvalidBackupError('formato desconhecido');
+  const f = raw as Record<string, unknown>;
+  if (f.format !== FORMAT || f.version !== 1) throw new InvalidBackupError('formato desconhecido');
+  const vault = f.vault;
+  if (typeof vault !== 'object' || vault === null || Array.isArray(vault)) throw new InvalidBackupError('cofre ausente');
+  const { salt, iterations, verifier } = vault as Record<string, unknown>;
+  if (
+    typeof iterations !== 'number' ||
+    !Number.isInteger(iterations) ||
+    iterations < MIN_BACKUP_ITERATIONS ||
+    iterations > MAX_BACKUP_ITERATIONS
+  ) {
     throw new InvalidBackupError('iterações');
   }
+  if (typeof verifier !== 'object' || verifier === null || Array.isArray(verifier)) {
+    throw new InvalidBackupError('verificador ausente');
+  }
+  const saltBytes = fromBase64(salt);
+  if (saltBytes.length !== 16) throw new InvalidBackupError('salt');
+  const { iv: verifierIv, data: verifierData } = verifier as Record<string, unknown>;
+  const verifierIvBytes = fromBase64(verifierIv);
+  if (verifierIvBytes.length !== 12) throw new InvalidBackupError('iv do verificador');
+  const verifierDataBytes = fromBase64(verifierData);
+  if (verifierDataBytes.length === 0) throw new InvalidBackupError('verificador vazio');
   if (!Array.isArray(f.packages) || !Array.isArray(f.signatures)) throw new InvalidBackupError('listas');
+  if (f.createdAt !== undefined && (typeof f.createdAt !== 'string' || Number.isNaN(Date.parse(f.createdAt)))) {
+    throw new InvalidBackupError('data');
+  }
   return {
     header: {
       version: 1,
-      salt: fromBase64(salt),
+      salt: saltBytes,
       iterations,
-      verifier: { iv: fromBase64(verifier.iv), data: fromBase64(verifier.data).buffer },
+      verifier: { iv: verifierIvBytes, data: verifierDataBytes.buffer },
     },
     settings: f.settings ? de(f.settings) : null,
     packages: f.packages.map(de),
@@ -191,15 +221,26 @@ export async function restoreBackup(db: Db, backup: ParsedBackup, pin: string): 
 
   const tx = db.transaction(['meta', 'packages', 'signatures'], 'readwrite');
   const meta = tx.objectStore('meta');
-  const ops: Promise<unknown>[] = [
-    meta.clear(),
-    tx.objectStore('packages').clear(),
-    tx.objectStore('signatures').clear(),
-    meta.put(backup.header, 'vault'),
-    ...backup.packages.map((r) => tx.objectStore('packages').put(r)),
-    ...signatures.map((r) => tx.objectStore('signatures').put(r)),
-  ];
-  if (backup.settings) ops.push(meta.put(backup.settings, 'settings'));
-  await Promise.all([...ops, tx.done]);
+  const ops: Promise<unknown>[] = [tx.done];
+  try {
+    const add = (op: Promise<unknown>) => void ops.push(op); // registra cada pedido antes do próximo
+    add(meta.clear());
+    add(tx.objectStore('packages').clear());
+    add(tx.objectStore('signatures').clear());
+    add(meta.put(backup.header, 'vault'));
+    for (const r of backup.packages) add(tx.objectStore('packages').put(r));
+    for (const r of signatures) add(tx.objectStore('signatures').put(r));
+    if (backup.settings) add(meta.put(backup.settings, 'settings'));
+    await Promise.all(ops);
+  } catch (e) {
+    for (const op of ops) op.catch(() => undefined); // evita rejeição não tratada dos pedidos abortados
+    // Um erro síncrono no meio das operações deixaria a transação confirmar só com os clear().
+    try {
+      tx.abort();
+    } catch {
+      // já finalizada
+    }
+    throw e;
+  }
   return key;
 }

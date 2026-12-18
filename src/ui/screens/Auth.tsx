@@ -167,19 +167,31 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
     try {
       setBackup(parseBackup(await file.text()));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Arquivo inválido.');
+      setError(e instanceof UserError ? e.message : 'Arquivo inválido.');
     }
   };
 
   const restore = async () => {
     if (!backup) return;
+    let key: CryptoKey;
     try {
-      const key = await restoreBackup(db, backup, pin);
+      key = await restoreBackup(db, backup, pin);
+    } catch (e) {
+      if (e instanceof WrongPinError) return setError('PIN incorreto para este backup.');
+      if (e instanceof UserError) return setError(e.message);
+      if (e instanceof DOMException && e.name === 'QuotaExceededError') {
+        return setError('Sem espaço no aparelho. Libere espaço e tente de novo.');
+      }
+      console.error(e instanceof Error ? e.name : typeof e);
+      return setError('Não foi possível restaurar. Os dados deste aparelho não foram alterados.');
+    }
+    // Daqui em diante os dados já foram substituídos.
+    try {
       await writeLockout(db, { failures: 0, lockedUntil: 0 });
       await onKey(key);
     } catch (e) {
-      if (e instanceof WrongPinError) return setError('PIN incorreto para este backup.');
-      throw e;
+      console.error(e instanceof Error ? e.name : typeof e);
+      setError('Backup restaurado, mas não foi possível entrar. Feche e abra o app e use o PIN do backup.');
     }
   };
 
