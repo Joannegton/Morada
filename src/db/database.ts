@@ -48,7 +48,7 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
   await db.put('meta', state, 'lockout');
 }
 
-/** Apaga tudo (usado em "Apagar todos os dados" e antes de restaurar um backup). */
+/** Apaga tudo (usado em "Apagar todos os dados"; a restauração de backup limpa na própria transação). */
 export async function wipe(db: Db): Promise<void> {
   const tx = db.transaction(['meta', 'packages', 'signatures'], 'readwrite');
   await Promise.all([

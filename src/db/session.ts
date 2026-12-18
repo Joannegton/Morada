@@ -19,11 +19,9 @@ import {
   type NewPackageInput,
 } from '../domain/packages';
 import { DEFAULT_SETTINGS, type PackageRecord, type Settings } from '../domain/types';
+import { parseSettings } from '../domain/settings';
 import type { Db, StoredRecord } from './database';
-
-const pkgContext = (id: string) => `pkg:${id}`;
-const sigContext = (id: string) => `sig:${id}`;
-const SETTINGS_CONTEXT = 'settings';
+import { pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 
 async function sealPackage(key: CryptoKey, p: PackageRecord): Promise<StoredRecord> {
   return { id: p.id, ...(await encryptJson(key, p, pkgContext(p.id))) };
@@ -55,7 +53,7 @@ export class Session {
   static async open(db: Db, key: CryptoKey): Promise<Session> {
     const stored = (await db.get('meta', 'settings')) as StoredRecord | undefined;
     const settings = stored
-      ? { ...DEFAULT_SETTINGS, ...(await decryptJson<Partial<Settings>>(key, stored, SETTINGS_CONTEXT)) }
+      ? parseSettings(await decryptJson<unknown>(key, stored, SETTINGS_CONTEXT), 'lenient')
       : { ...DEFAULT_SETTINGS };
     const records = await db.getAll('packages');
     const packages = new Map<string, PackageRecord>();

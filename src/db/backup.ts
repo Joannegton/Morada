@@ -1,5 +1,9 @@
 import { UserError } from '../errors';
-import { decryptJson, openVault, type Bytes, type VaultHeader } from '../crypto/vault';
+import { decryptBytes, decryptJson, openVault, type Bytes, type VaultHeader } from '../crypto/vault';
+import { parsePackage } from '../domain/package-parse';
+import { parseSettings } from '../domain/settings';
+import type { PackageRecord } from '../domain/types';
+import { pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import type { Db, StoredRecord } from './database';
 
 /**
@@ -41,7 +45,7 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function fromBase64(text: string): Bytes {
+function fromBase64(text: unknown): Bytes {
   if (typeof text !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new InvalidBackupError('base64');
   const binary = atob(text);
   const out = new Uint8Array(binary.length);
@@ -59,9 +63,9 @@ function de(r: unknown): StoredRecord {
   if (typeof r !== 'object' || r === null) throw new InvalidBackupError('registro');
   const { id, iv, data } = r as Record<string, unknown>;
   if (typeof id !== 'string' || id.length === 0 || id.length > 64) throw new InvalidBackupError('id');
-  const ivBytes = fromBase64(iv as string);
+  const ivBytes = fromBase64(iv);
   if (ivBytes.length !== 12) throw new InvalidBackupError('iv');
-  return { id, iv: ivBytes, data: fromBase64(data as string).buffer };
+  return { id, iv: ivBytes, data: fromBase64(data).buffer };
 }
 
 export async function exportBackup(db: Db): Promise<Blob> {
@@ -121,14 +125,69 @@ export function parseBackup(text: string): ParsedBackup {
   };
 }
 
+function assertUniqueIds(records: StoredRecord[], what: string): void {
+  if (new Set(records.map((r) => r.id)).size !== records.length) throw new InvalidBackupError(`${what} repetidas`);
+}
+
+/**
+ * Decifra e valida tudo o que será gravado. Nenhuma transação aberta aqui: falhar não altera o aparelho.
+ * Devolve os ids de assinatura referenciados por alguma encomenda.
+ */
+async function verifyRecords(key: CryptoKey, backup: ParsedBackup): Promise<Set<string>> {
+  assertUniqueIds(backup.packages, 'encomendas');
+  assertUniqueIds(backup.signatures, 'assinaturas');
+  const referenced = new Set<string>();
+
+  for (const r of backup.packages) {
+    let p: unknown;
+    try {
+      p = await decryptJson<unknown>(key, r, pkgContext(r.id));
+    } catch {
+      throw new InvalidBackupError('encomenda corrompida');
+    }
+    let pkg: PackageRecord;
+    try {
+      pkg = parsePackage(p);
+    } catch {
+      throw new InvalidBackupError('encomenda corrompida');
+    }
+    if (pkg.id !== r.id) throw new InvalidBackupError('encomenda corrompida');
+    if (pkg.signatureId !== undefined) referenced.add(pkg.signatureId);
+  }
+
+  const available = new Set(backup.signatures.map((s) => s.id));
+  for (const id of referenced) {
+    if (!available.has(id)) throw new InvalidBackupError('assinatura ausente');
+  }
+
+  for (const s of backup.signatures) {
+    try {
+      await decryptBytes(key, s, sigContext(s.id));
+    } catch {
+      throw new InvalidBackupError('assinatura corrompida');
+    }
+  }
+
+  if (backup.settings) {
+    try {
+      parseSettings(await decryptJson<unknown>(key, backup.settings, SETTINGS_CONTEXT), 'strict');
+    } catch {
+      throw new InvalidBackupError('ajustes corrompidos');
+    }
+  }
+  return referenced;
+}
+
 /**
  * Restaura substituindo todos os dados do aparelho.
  * Antes de apagar qualquer coisa, confere o PIN e decifra todos os registros:
  * se algo estiver corrompido, o aparelho continua intacto.
+ * Assinaturas que nenhuma encomenda referencia não são gravadas.
  */
 export async function restoreBackup(db: Db, backup: ParsedBackup, pin: string): Promise<CryptoKey> {
   const key = await openVault(pin, backup.header);
-  for (const p of backup.packages) await decryptJson(key, p, `pkg:${p.id}`);
+  const referenced = await verifyRecords(key, backup);
+  const signatures = backup.signatures.filter((s) => referenced.has(s.id));
 
   const tx = db.transaction(['meta', 'packages', 'signatures'], 'readwrite');
   const meta = tx.objectStore('meta');
@@ -138,7 +197,7 @@ export async function restoreBackup(db: Db, backup: ParsedBackup, pin: string): 
     tx.objectStore('signatures').clear(),
     meta.put(backup.header, 'vault'),
     ...backup.packages.map((r) => tx.objectStore('packages').put(r)),
-    ...backup.signatures.map((r) => tx.objectStore('signatures').put(r)),
+    ...signatures.map((r) => tx.objectStore('signatures').put(r)),
   ];
   if (backup.settings) ops.push(meta.put(backup.settings, 'settings'));
   await Promise.all([...ops, tx.done]);
