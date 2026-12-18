@@ -6,6 +6,7 @@ import { validateNewPin } from '../../crypto/vault';
 import { toCsv } from '../../domain/csv';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
+import { ContactsCard } from '../components/ContactsCard';
 import { PinField } from '../components/PinField';
 
 interface Props {
@@ -62,6 +63,8 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           Bloquear agora
         </button>
       </div>
+
+      <ContactsCard session={session} />
 
       <div class="card stack">
         <h3>Planilha</h3>

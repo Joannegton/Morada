@@ -170,3 +170,14 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .toast--error { background: var(--danger); color: #fff; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---------- telefones (Ajustes) ---------- */
+.contact { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
+.contact__title { font-weight: 700; }
+.contact__entry { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.contact__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.contact__actions .btn { min-height: 48px; }
+.form-error { color: var(--danger); font-weight: 600; font-size: 0.9rem; margin: 0; }
+.contact-form { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.contact-form__buttons { display: flex; gap: 10px; }
+.contact-form__buttons .btn { flex: 1; }

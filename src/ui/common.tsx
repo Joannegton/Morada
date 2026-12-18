@@ -1,5 +1,6 @@
 import { createContext, type ComponentChildren } from 'preact';
-import { UserError } from '../errors';
+import { UnreadableContactsError, UserError } from '../errors';
+import type { ContactRecord } from '../domain/contacts';
 import { remainingSeconds } from '../domain/countdown';
 import { useCallback, useContext, useEffect, useReducer, useRef, useState } from 'preact/hooks';
 import type { Session } from '../db/session';
@@ -141,4 +142,42 @@ export function AsyncButton({
       {busy ? 'Aguarde…' : children}
     </button>
   );
+}
+
+// ---------- telefones ----------
+
+/** Lista de telefones por apartamento. `unreadable` = há registros que não decifram (a saída é apagar todos). */
+export function useContacts(session: Session) {
+  const [list, setList] = useState<ContactRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [unreadable, setUnreadable] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const reload = useCallback(async () => {
+    try {
+      const next = await session.listContacts();
+      if (!alive.current) return;
+      setList(next);
+      setUnreadable(false);
+      setFailed(false);
+    } catch (e) {
+      if (!alive.current) return;
+      setList([]);
+      setUnreadable(e instanceof UnreadableContactsError);
+      setFailed(!(e instanceof UnreadableContactsError));
+      if (!(e instanceof UnreadableContactsError)) console.error(e);
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [session]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { list, reload, loading, unreadable, failed };
 }
