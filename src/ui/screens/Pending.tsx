@@ -1,11 +1,20 @@
 import { useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
+import { needsBackupReminder } from '../../domain/backupReminder';
 import { daysWaiting, formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
 import { NoticeSheet } from '../components/NoticeSheet';
 import { useNotify, useSessionVersion } from '../common';
 import type { PickupTarget } from './Pickup';
 
-export function Pending({ session, onPickup }: { session: Session; onPickup: (t: PickupTarget) => void }) {
+export function Pending({
+  session,
+  onPickup,
+  onGoSettings,
+}: {
+  session: Session;
+  onPickup: (t: PickupTarget) => void;
+  onGoSettings: () => void;
+}) {
   useSessionVersion(session);
   const notify = useNotify();
   const now = new Date();
@@ -25,6 +34,14 @@ export function Pending({ session, onPickup }: { session: Session; onPickup: (t:
 
   return (
     <section class="screen">
+      {needsBackupReminder(session.settings.lastBackupAt, session.list().length > 0, now) && (
+        <div class="card row row--between backup-reminder" role="status">
+          <span>Faça o backup semanal</span>
+          <button type="button" class="btn btn--small" onClick={onGoSettings}>
+            Ir para Ajustes
+          </button>
+        </div>
+      )}
       <div class="card row row--between">
         <p>
           <strong>{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}

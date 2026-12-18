@@ -2,6 +2,8 @@ import { UserError } from '../errors';
 import { cleanText, LIMITS, normalizeBlock } from './packages';
 import { DEFAULT_SETTINGS, type Settings } from './types';
 
+const MAX_FUTURE_MS = 365 * 24 * 3600 * 1000;
+
 const intInRange = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 
@@ -37,7 +39,20 @@ export function parseSettings(raw: unknown, mode: 'strict' | 'lenient'): Setting
     return DEFAULT_SETTINGS[field];
   };
 
+  /** Data ISO válida e não além de 1 ano no futuro; ausente fica de fora do objeto. */
+  const backupAt = (): string | undefined => {
+    const v = r.lastBackupAt;
+    if (v === undefined) return undefined;
+    if (typeof v === 'string') {
+      const t = Date.parse(v);
+      if (Number.isFinite(t) && t <= Date.now() + MAX_FUTURE_MS) return v;
+    }
+    return invalid('lastBackupAt');
+  };
+  const lastBackupAt = backupAt();
+
   return {
+    ...(lastBackupAt !== undefined && { lastBackupAt }),
     retentionDays: int('retentionDays', 1, 3650),
     autoLockMinutes: int('autoLockMinutes', 1, 60),
     lastBlock: text('lastBlock', normalizeBlock),

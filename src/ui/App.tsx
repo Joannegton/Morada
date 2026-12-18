@@ -185,6 +185,7 @@ function Main({
               setPickupTarget(t);
               setTab('retirar');
             }}
+            onGoSettings={() => setTab('ajustes')}
           />
         )}
         {tab === 'historico' && <History session={session} />}

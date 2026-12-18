@@ -48,6 +48,8 @@ export interface Settings {
   lastBlock: string;
   lastOperator: string;
   autoLockMinutes: number;
+  /** Quando o último backup foi baixado (ISO). Ausente = nunca. */
+  lastBackupAt?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

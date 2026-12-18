@@ -24,6 +24,6 @@ export async function criarPinEOperador(page: Page) {
 
 /** Abre a aba "Ajustes" (depois do operador informado). */
 export async function irParaAjustes(page: Page) {
-  await page.getByRole('button', { name: 'Ajustes' }).click();
+  await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Trocar PIN' })).toBeVisible();
 }

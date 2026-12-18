@@ -10,6 +10,12 @@ import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
 import { PinField } from '../components/PinField';
 
+function formatDate(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
 interface Props {
   session: Session;
   db: Db;
@@ -126,11 +132,17 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           Os dados ficam só neste aparelho. Faça backup toda semana. O arquivo é criptografado e só abre com o PIN
           atual.
         </p>
+        <p>
+          <strong>{s.lastBackupAt ? `Último backup: ${formatDate(s.lastBackupAt)}` : 'Nenhum backup feito'}</strong>
+        </p>
         <ConfirmWithPin
           session={session}
           label="Baixar backup"
           ariaLabel="PIN atual para baixar o backup"
-          onConfirmed={async () => downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`)}
+          onConfirmed={async () => {
+            downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`);
+            await session.updateSettings({ lastBackupAt: new Date().toISOString() });
+          }}
         />
         {persisted === false && (
           <AsyncButton

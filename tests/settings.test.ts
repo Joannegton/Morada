@@ -37,6 +37,25 @@ describe('parseSettings', () => {
     expect(parseSettings(null, 'lenient')).toEqual(DEFAULT_SETTINGS);
   });
 
+  describe('lastBackupAt', () => {
+    const iso = new Date(Date.now() - 86_400_000).toISOString();
+    it('ajustes antigos sem o campo seguem válidos e não ganham a chave', () => {
+      for (const mode of ['strict', 'lenient'] as const) {
+        expect(parseSettings({ retentionDays: 30 }, mode)).not.toHaveProperty('lastBackupAt');
+      }
+    });
+    it('aceita data ISO válida', () => {
+      expect(parseSettings({ lastBackupAt: iso }, 'strict').lastBackupAt).toBe(iso);
+    });
+    it.each([['texto', 'ontem'], ['número', 5], ['vazio', ''], ['futuro distante', '2999-01-01T00:00:00Z']])(
+      'estrito lança e tolerante descarta: %s',
+      (_n, v) => {
+        expect(() => parseSettings({ lastBackupAt: v }, 'strict')).toThrow(UserError);
+        expect(parseSettings({ lastBackupAt: v }, 'lenient')).not.toHaveProperty('lastBackupAt');
+      },
+    );
+  });
+
   it('aceita os limites das faixas', () => {
     expect(parseSettings({ retentionDays: 1, autoLockMinutes: 60 }, 'strict')).toMatchObject({ retentionDays: 1, autoLockMinutes: 60 });
     expect(parseSettings({ retentionDays: 3650, autoLockMinutes: 1 }, 'strict')).toMatchObject({ retentionDays: 3650, autoLockMinutes: 1 });

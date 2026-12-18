@@ -66,6 +66,23 @@ describe('restauração de backup: validação antes de apagar', () => {
     expect(restored.settings).toEqual({ ...DEFAULT_SETTINGS, lastOperator: 'Ana' });
   });
 
+  it('restaura backup antigo sem lastBackupAt e backup com lastBackupAt', async () => {
+    const { key, backup } = await makeBackup();
+    const old = { retentionDays: 90, autoLockMinutes: 5, lastBlock: '', lastOperator: 'Ana' };
+    backup.settings = { id: 'settings', ...(await encryptJson(key, old, SETTINGS_CONTEXT)) };
+    const { dest } = await destinationWithData();
+    const restored = await Session.open(dest, await restoreBackup(dest, backup, PIN));
+    expect(restored.settings.retentionDays).toBe(90);
+    expect(restored.settings.lastBackupAt).toBeUndefined();
+
+    const at = new Date().toISOString();
+    backup.settings = { id: 'settings', ...(await encryptJson(key, { ...old, lastBackupAt: at }, SETTINGS_CONTEXT)) };
+    const dest2 = await freshDb();
+    await initializeVault(dest2, DEST_PIN);
+    const again = await Session.open(dest2, await restoreBackup(dest2, backup, PIN));
+    expect(again.settings.lastBackupAt).toBe(at);
+  });
+
   it('restaura backup com settings: null e zera ajustes do destino', async () => {
     const { backup } = await makeBackup();
     backup.settings = null;

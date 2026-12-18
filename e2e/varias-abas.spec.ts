@@ -67,7 +67,7 @@ test('apagar tudo numa aba leva a outra desbloqueada para a configuração', asy
   await entrar(p2, PIN);
   await expect(p2.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
   await informarOperador(p2, 'Outro Porteiro');
-  await expect(p2.getByRole('button', { name: 'Ajustes' })).toBeVisible();
+  await expect(p2.getByRole('button', { name: 'Ajustes', exact: true })).toBeVisible();
 
   await irParaAjustes(p1);
   const c = p1.locator('.card', { hasText: 'Apagar todos os dados' });
