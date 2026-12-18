@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { decryptJson, encryptBytes, encryptJson, openVault, WrongPinError } from '../src/crypto/vault';
 import { openDatabase, readVaultHeader } from '../src/db/database';
 import { initializeVault, Session } from '../src/db/session';
-import { exportBackup, InvalidBackupError, parseBackup, restoreBackup, type ParsedBackup } from '../src/db/backup';
-import { pkgContext, SETTINGS_CONTEXT, sigContext } from '../src/db/contexts';
+import { exportBackup, InvalidBackupError, MAX_BACKUP_CONTACTS, parseBackup, restoreBackup, type ParsedBackup } from '../src/db/backup';
+import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from '../src/db/contexts';
 import { DEFAULT_SETTINGS } from '../src/domain/types';
 
 let n = 0;
@@ -242,5 +242,223 @@ describe('parseBackup: arquivo malformado sempre vira InvalidBackupError', () =>
       withTop({ settings: 5 }), withTop({ settings: { id: 'a', iv: b64(12), data: 7 } }),
     ];
     for (const s of shapes) expect(() => parseBackup(s), s).toThrow(InvalidBackupError);
+  });
+});
+
+const CID1 = '11111111-1111-4111-8111-111111111111';
+const CID2 = '22222222-2222-4222-8222-222222222222';
+const CID3 = '33333333-3333-4333-8333-333333333333';
+const contact = (id: string, unit: string, updatedAt = '2026-01-01T10:00:00.000Z', phone = '11987654321') => ({
+  id,
+  block: '',
+  unit,
+  entries: [{ phone }],
+  updatedAt,
+});
+const sealContact = async (key: CryptoKey, id: string, value: unknown, aadId = id) => ({
+  id,
+  ...(await encryptJson(key, value, contactContext(aadId))),
+});
+
+async function makeBackupWithContacts() {
+  const db = await freshDb();
+  const key = await initializeVault(db, PIN);
+  const session = await Session.open(db, key);
+  await session.setOperator('Ana');
+  const p = await session.receive(input);
+  await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
+  await session.saveContact('', '101', [{ phone: '11987654321' }]);
+  await session.saveContact('A', '202', [{ phone: '21912345678', label: 'Mãe' }]);
+  const text = await (await exportBackup(db)).text();
+  return { key, text, backup: parseBackup(text) };
+}
+
+async function expectContactsIntact(dest: Awaited<ReturnType<typeof freshDb>>, dbBefore: number) {
+  expect(await dest.getAll('contacts')).toHaveLength(dbBefore);
+}
+
+async function destinationWithContact() {
+  const d = await destinationWithData();
+  const s = await Session.open(d.dest, await openVault(DEST_PIN, d.header));
+  await s.saveContact('', '999', [{ phone: '31988887777' }]);
+  return d;
+}
+
+describe('backup v2: telefones', () => {
+  it('ida e volta: restaura só os contatos da origem', async () => {
+    const { backup } = await makeBackupWithContacts();
+    const { dest } = await destinationWithContact();
+    const restored = await Session.open(dest, await restoreBackup(dest, backup, PIN));
+    const list = await restored.listContacts();
+    expect(list.map((c) => c.unit).sort()).toEqual(['101', '202']);
+    expect(await dest.getAll('contacts')).toHaveLength(2);
+  });
+
+  it('arquivo é version 2 e telefone não aparece em claro', async () => {
+    const { text } = await makeBackupWithContacts();
+    expect(JSON.parse(text).version).toBe(2);
+    expect(text).not.toContain('11987654321');
+    expect(text).not.toContain('21912345678');
+    expect(text).not.toContain('Mãe');
+  });
+
+  it('exporta v2 com contacts vazio quando não há contatos', async () => {
+    const { backup } = await makeBackup();
+    expect(backup.contacts).toEqual([]);
+    const db = await freshDb();
+    await initializeVault(db, PIN);
+    const f = JSON.parse(await (await exportBackup(db)).text());
+    expect(f.version).toBe(2);
+    expect(f.contacts).toEqual([]);
+  });
+
+  it('backup v1 restaura e esvazia os contatos do destino', async () => {
+    const { backup } = await makeBackup();
+    const { dest } = await destinationWithContact();
+    expect(await dest.getAll('contacts')).toHaveLength(1);
+    await restoreBackup(dest, backup, PIN);
+    expect(await dest.getAll('contacts')).toHaveLength(0);
+  });
+
+  it('aptos duplicados: fica só o mais recente', async () => {
+    const { key, backup } = await makeBackup();
+    backup.contacts = [
+      await sealContact(key, CID1, contact(CID1, '101', '2026-01-01T10:00:00.000Z', '11911111111')),
+      await sealContact(key, CID2, contact(CID2, '101', '2026-02-01T10:00:00.000Z', '11922222222')),
+    ];
+    const { dest } = await destinationWithData();
+    const restored = await Session.open(dest, await restoreBackup(dest, backup, PIN));
+    expect(await dest.getAll('contacts')).toHaveLength(1);
+    expect((await restored.getContact('', '101'))?.entries[0]?.phone).toBe('11922222222');
+  });
+
+  const failures: [string, (key: CryptoKey, b: ParsedBackup) => Promise<void>][] = [
+    ['contato adulterado', async (_k, b) => {
+      new Uint8Array(b.contacts[0]!.data)[0]! ^= 0xff;
+    }],
+    ['id trocado', async (_k, b) => {
+      b.contacts[0] = { ...b.contacts[0]!, id: CID3 };
+    }],
+    ['id interno diferente', async (k, b) => {
+      b.contacts[0] = await sealContact(k, CID1, contact(CID3, '101'));
+    }],
+    ['telefone não normalizado', async (k, b) => {
+      b.contacts[0] = await sealContact(k, CID1, contact(CID1, '101', undefined, '(11) 98765-4321'));
+    }],
+    ['3 entradas', async (k, b) => {
+      b.contacts[0] = await sealContact(k, CID1, { ...contact(CID1, '101'), entries: [{ phone: '11911111111' }, { phone: '11922222222' }, { phone: '11933333333' }] });
+    }],
+    ['campo extra', async (k, b) => {
+      b.contacts[0] = await sealContact(k, CID1, { ...contact(CID1, '101'), extra: 1 });
+    }],
+    ['unit vazio', async (k, b) => {
+      b.contacts[0] = await sealContact(k, CID1, contact(CID1, ''));
+    }],
+    ['ids duplicados', async (_k, b) => {
+      b.contacts[1] = { ...b.contacts[0]! };
+    }],
+    ['chave de outro cofre', async (_k, b) => {
+      const other = await openVault(DEST_PIN, (await readVaultHeader(await (async () => {
+        const d = await freshDb();
+        await initializeVault(d, DEST_PIN);
+        return d;
+      })()))!);
+      b.contacts[0] = await sealContact(other, CID1, contact(CID1, '101'));
+    }],
+  ];
+
+  it.each(failures)('recusa %s e preserva o destino inclusive contatos', async (_nome, mutate) => {
+    const { key, backup } = await makeBackup();
+    backup.contacts = [
+      await sealContact(key, CID1, contact(CID1, '101')),
+      await sealContact(key, CID2, contact(CID2, '202')),
+    ];
+    await mutate(key, backup);
+    const { dest, p, header } = await destinationWithContact();
+    await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
+    await expectDestinationIntact(dest, p.id, header);
+    await expectContactsIntact(dest, 1);
+  });
+});
+
+describe('parseBackup v2: contatos', () => {
+  const b64 = (n: number) => btoa('x'.repeat(n));
+  const rec = (patch: Record<string, unknown> = {}) => ({ id: CID1, iv: b64(12), data: b64(32), ...patch });
+  const good = (contacts: unknown = [], version: unknown = 2) => ({
+    format: 'portaria-encomendas-backup',
+    version,
+    createdAt: new Date().toISOString(),
+    vault: { version: 1, salt: b64(16), iterations: 600_000, verifier: { iv: b64(12), data: b64(20) } },
+    settings: null,
+    packages: [],
+    signatures: [],
+    contacts,
+  });
+  const parse = (o: unknown) => parseBackup(JSON.stringify(o));
+
+  it('aceita [] e um contato válido', () => {
+    expect(parse(good([])).contacts).toEqual([]);
+    expect(parse(good([rec()])).contacts).toHaveLength(1);
+  });
+
+  it('aceita 17 e 2048 bytes e exatamente o máximo de itens', () => {
+    expect(parse(good([rec({ data: b64(17) })])).contacts).toHaveLength(1);
+    expect(parse(good([rec({ data: b64(2048) })])).contacts).toHaveLength(1);
+    const many = Array.from({ length: MAX_BACKUP_CONTACTS }, (_, i) =>
+      rec({ id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` }),
+    );
+    expect(parse(good(many)).contacts).toHaveLength(MAX_BACKUP_CONTACTS);
+  });
+
+  it('rejeita MAX+1 contatos', () => {
+    const many = Array.from({ length: MAX_BACKUP_CONTACTS + 1 }, () => rec());
+    expect(() => parse(good(many))).toThrow(InvalidBackupError);
+  });
+
+  it('rejeita v2 sem contacts, null ou objeto', () => {
+    const noKey: Record<string, unknown> = good();
+    delete noKey.contacts;
+    expect(() => parse(noKey)).toThrow(InvalidBackupError);
+    expect(() => parse(good(null))).toThrow(InvalidBackupError);
+    expect(() => parse(good({}))).toThrow(InvalidBackupError);
+  });
+
+  it('rejeita v1 com chave contacts e aceita v1 sem ela', () => {
+    expect(() => parse(good([], 1))).toThrow(InvalidBackupError);
+    const v1: Record<string, unknown> = good([], 1);
+    delete v1.contacts;
+    expect(parse(v1).contacts).toEqual([]);
+  });
+
+  it('rejeita id inválido, iv curto e tamanhos de data fora da faixa', () => {
+    const bad = [
+      rec({ id: 'abc' }),
+      rec({ id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' }),
+      rec({ id: 'a'.repeat(65) }),
+      rec({ iv: b64(8) }),
+      rec({ data: '' }),
+      rec({ data: b64(16) }),
+      rec({ data: b64(2049) }),
+      rec({ data: '@@@' }),
+    ];
+    for (const r of bad) expect(() => parse(good([r])), JSON.stringify(r).slice(0, 80)).toThrow(InvalidBackupError);
+  });
+
+  it('data gigante é recusado pelo tamanho do texto, antes de decodificar', () => {
+    // 'A' repetido é base64 válido: se fosse decodificado, a mensagem seria 'contato', não 'tamanho'.
+    expect(() => parse(good([rec({ data: 'A'.repeat(4_000_000) })]))).toThrow('tamanho');
+    expect(() => parse(good([rec({ iv: 'A'.repeat(100) })]))).toThrow('tamanho');
+  });
+
+  it('versão mais nova pede atualização; 0 e "2" são formato desconhecido', () => {
+    expect(() => parse(good([], 3))).toThrow('atualize o app');
+    expect(() => parse(good([], 0))).toThrow('formato desconhecido');
+    expect(() => parse(good([], '2'))).toThrow('formato desconhecido');
+  });
+
+  it('formas inválidas de item viram InvalidBackupError', () => {
+    for (const c of [[null], [5], [{ id: 'x', iv: 'A', data: 'A' }]]) {
+      expect(() => parse(good(c))).toThrow(InvalidBackupError);
+    }
   });
 });

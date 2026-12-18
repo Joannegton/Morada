@@ -1,9 +1,11 @@
 import { UserError } from '../errors';
 import { decryptBytes, decryptJson, openVault, type Bytes, type VaultHeader } from '../crypto/vault';
+import { parseContactRecord, pickLatestPerUnit } from '../domain/contacts';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
+import type { ContactRecord } from '../domain/contacts';
 import type { PackageRecord } from '../domain/types';
-import { pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
@@ -14,6 +16,9 @@ import type { Db, StoredRecord } from './database';
  */
 
 const FORMAT = 'portaria-encomendas-backup';
+export const BACKUP_VERSION = 2;
+export const MAX_BACKUP_CONTACTS = 5000;
+export const MAX_CONTACT_CIPHERTEXT_BYTES = 2048;
 export const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
 // O aparelho herda as iterações do arquivo ao restaurar. O app sempre gravou 600k; não usar
 // KDF_ITERATIONS direto para não rejeitar backups antigos se o padrão subir no futuro.
@@ -28,12 +33,13 @@ interface SerializedRecord {
 
 interface BackupFile {
   format: typeof FORMAT;
-  version: 1;
+  version: typeof BACKUP_VERSION;
   createdAt: string;
   vault: { version: 1; salt: string; iterations: number; verifier: { iv: string; data: string } };
   settings: SerializedRecord | null;
   packages: SerializedRecord[];
   signatures: SerializedRecord[];
+  contacts: SerializedRecord[];
 }
 
 export class InvalidBackupError extends UserError {
@@ -51,8 +57,11 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function fromBase64(text: unknown): Bytes {
-  if (typeof text !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new InvalidBackupError('base64');
+/** `maxBytes`: recusa pelo tamanho do texto ANTES de decodificar (arquivo malicioso não trava a aba). */
+function fromBase64(text: unknown, maxBytes?: number): Bytes {
+  if (typeof text !== 'string') throw new InvalidBackupError('base64');
+  if (maxBytes !== undefined && text.length > Math.ceil(maxBytes / 3) * 4) throw new InvalidBackupError('tamanho');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new InvalidBackupError('base64');
   let binary: string;
   try {
     binary = atob(text);
@@ -74,25 +83,40 @@ function de(r: unknown): StoredRecord {
   if (typeof r !== 'object' || r === null) throw new InvalidBackupError('registro');
   const { id, iv, data } = r as Record<string, unknown>;
   if (typeof id !== 'string' || id.length === 0 || id.length > 64) throw new InvalidBackupError('id');
-  const ivBytes = fromBase64(iv);
+  const ivBytes = fromBase64(iv, 12);
   if (ivBytes.length !== 12) throw new InvalidBackupError('iv');
   return { id, iv: ivBytes, data: fromBase64(data).buffer };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Contato: id UUID minúsculo e tamanho limitado (tag GCM de 16 bytes + ao menos 1 byte). */
+function deContact(r: unknown): StoredRecord {
+  if (typeof r !== 'object' || r === null) throw new InvalidBackupError('contato');
+  const { id, iv, data } = r as Record<string, unknown>;
+  if (typeof id !== 'string' || !UUID_RE.test(id)) throw new InvalidBackupError('id do contato');
+  const ivBytes = fromBase64(iv, 12);
+  if (ivBytes.length !== 12) throw new InvalidBackupError('iv');
+  const dataBytes = fromBase64(data, MAX_CONTACT_CIPHERTEXT_BYTES);
+  if (dataBytes.length < 17 || dataBytes.length > MAX_CONTACT_CIPHERTEXT_BYTES) throw new InvalidBackupError('contato');
+  return { id, iv: ivBytes, data: dataBytes.buffer };
+}
+
 export async function exportBackup(db: Db): Promise<Blob> {
   // Retrato único: uma transação só, para nunca misturar dados de antes e depois de uma troca de PIN.
-  const tx = db.transaction(['meta', 'packages', 'signatures'], 'readonly');
-  const [header, settings, packages, signatures] = await Promise.all([
+  const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts'], 'readonly');
+  const [header, settings, packages, signatures, contacts] = await Promise.all([
     tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
     tx.objectStore('packages').getAll(),
     tx.objectStore('signatures').getAll(),
+    tx.objectStore('contacts').getAll(),
     tx.done,
-  ]).then(([h, s, p, g]) => [h, s, p, g] as const);
+  ]).then(([h, s, p, g, c]) => [h, s, p, g, c] as const);
   if (!header) throw new UserError('Nada para exportar.');
   const file: BackupFile = {
     format: FORMAT,
-    version: 1,
+    version: BACKUP_VERSION,
     createdAt: new Date().toISOString(),
     vault: {
       version: 1,
@@ -103,6 +127,7 @@ export async function exportBackup(db: Db): Promise<Blob> {
     settings: settings ? ser(settings) : null,
     packages: packages.map(ser),
     signatures: signatures.map(ser),
+    contacts: contacts.map(ser),
   };
   return new Blob([JSON.stringify(file)], { type: 'application/json' });
 }
@@ -112,6 +137,7 @@ export interface ParsedBackup {
   settings: StoredRecord | null;
   packages: StoredRecord[];
   signatures: StoredRecord[];
+  contacts: StoredRecord[];
   createdAt: string;
 }
 
@@ -124,7 +150,11 @@ export function parseBackup(text: string): ParsedBackup {
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new InvalidBackupError('formato desconhecido');
   const f = raw as Record<string, unknown>;
-  if (f.format !== FORMAT || f.version !== 1) throw new InvalidBackupError('formato desconhecido');
+  if (f.format !== FORMAT) throw new InvalidBackupError('formato desconhecido');
+  if (typeof f.version === 'number' && Number.isInteger(f.version) && f.version > BACKUP_VERSION) {
+    throw new InvalidBackupError('versão mais nova; atualize o app');
+  }
+  if (f.version !== 1 && f.version !== BACKUP_VERSION) throw new InvalidBackupError('formato desconhecido');
   const vault = f.vault;
   if (typeof vault !== 'object' || vault === null || Array.isArray(vault)) throw new InvalidBackupError('cofre ausente');
   const { salt, iterations, verifier } = vault as Record<string, unknown>;
@@ -147,6 +177,11 @@ export function parseBackup(text: string): ParsedBackup {
   const verifierDataBytes = fromBase64(verifierData);
   if (verifierDataBytes.length === 0) throw new InvalidBackupError('verificador vazio');
   if (!Array.isArray(f.packages) || !Array.isArray(f.signatures)) throw new InvalidBackupError('listas');
+  if (f.version === 1 && 'contacts' in f) throw new InvalidBackupError('listas');
+  if (f.version === BACKUP_VERSION) {
+    if (!Array.isArray(f.contacts)) throw new InvalidBackupError('listas');
+    if (f.contacts.length > MAX_BACKUP_CONTACTS) throw new InvalidBackupError('contatos demais');
+  }
   if (f.createdAt !== undefined && (typeof f.createdAt !== 'string' || Number.isNaN(Date.parse(f.createdAt)))) {
     throw new InvalidBackupError('data');
   }
@@ -160,6 +195,7 @@ export function parseBackup(text: string): ParsedBackup {
     settings: f.settings ? de(f.settings) : null,
     packages: f.packages.map(de),
     signatures: f.signatures.map(de),
+    contacts: f.version === BACKUP_VERSION ? (f.contacts as unknown[]).map(deContact) : [],
     createdAt: typeof f.createdAt === 'string' ? f.createdAt : '',
   };
 }
@@ -170,11 +206,17 @@ function assertUniqueIds(records: StoredRecord[], what: string): void {
 
 /**
  * Decifra e valida tudo o que será gravado. Nenhuma transação aberta aqui: falhar não altera o aparelho.
- * Devolve os ids de assinatura referenciados por alguma encomenda.
+ * Devolve os ids de assinatura referenciados por alguma encomenda e os contatos a manter (um por apartamento).
  */
-async function verifyRecords(key: CryptoKey, backup: ParsedBackup): Promise<Set<string>> {
+interface VerifiedBackup {
+  referenced: Set<string>;
+  keptContactIds: Set<string>;
+}
+
+async function verifyRecords(key: CryptoKey, backup: ParsedBackup): Promise<VerifiedBackup> {
   assertUniqueIds(backup.packages, 'encomendas');
   assertUniqueIds(backup.signatures, 'assinaturas');
+  assertUniqueIds(backup.contacts, 'contatos');
   const referenced = new Set<string>();
 
   for (const r of backup.packages) {
@@ -214,7 +256,19 @@ async function verifyRecords(key: CryptoKey, backup: ParsedBackup): Promise<Set<
       throw new InvalidBackupError('ajustes corrompidos');
     }
   }
-  return referenced;
+
+  const parsedContacts: ContactRecord[] = [];
+  for (const r of backup.contacts) {
+    try {
+      const c = parseContactRecord(await decryptJson<unknown>(key, r, contactContext(r.id)));
+      if (c.id !== r.id) throw new Error('id');
+      parsedContacts.push(c);
+    } catch {
+      throw new InvalidBackupError('contato corrompido');
+    }
+  }
+  const keptContactIds = new Set(pickLatestPerUnit(parsedContacts).map((c) => c.id));
+  return { referenced, keptContactIds };
 }
 
 /**
@@ -230,8 +284,9 @@ export async function restoreBackup(
   coord: TabCoordinator = browserCoordinator(),
 ): Promise<CryptoKey> {
   const key = await openVault(pin, backup.header);
-  const referenced = await verifyRecords(key, backup);
+  const { referenced, keptContactIds } = await verifyRecords(key, backup);
   const signatures = backup.signatures.filter((s) => referenced.has(s.id));
+  const contacts = backup.contacts.filter((c) => keptContactIds.has(c.id));
 
   // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
   await coord.withWriteLock(() =>
@@ -244,6 +299,7 @@ export async function restoreBackup(
       add(meta.put(backup.header, 'vault'));
       for (const r of backup.packages) add(tx.objectStore('packages').put(r));
       for (const r of signatures) add(tx.objectStore('signatures').put(r));
+      for (const r of contacts) add(tx.objectStore('contacts').put(r));
       if (backup.settings) add(meta.put(backup.settings, 'settings'));
     }),
   );
