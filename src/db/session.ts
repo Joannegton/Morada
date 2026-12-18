@@ -22,6 +22,9 @@ import { DEFAULT_SETTINGS, type PackageRecord, type Settings } from '../domain/t
 import { parseSettings } from '../domain/settings';
 import type { Db, StoredRecord } from './database';
 import { pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { attemptPin, lockedUntil, type PinAttempt } from './pin';
+
+export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
 
 async function sealPackage(key: CryptoKey, p: PackageRecord): Promise<StoredRecord> {
   return { id: p.id, ...(await encryptJson(key, p, pkgContext(p.id))) };
@@ -173,6 +176,16 @@ export class Session {
     for (const id of expiredIds) this.packages.delete(id);
     this.emit();
     return expired.length;
+  }
+
+  /** Confere o PIN atual contra o cabeçalho gravado; conta no bloqueio progressivo; não troca a chave da sessão. */
+  async checkPin(pin: string): Promise<PinCheck> {
+    const r = await attemptPin(this.db, pin);
+    return r.ok ? { ok: true } : r;
+  }
+
+  lockedUntil(): Promise<number> {
+    return lockedUntil(this.db);
   }
 
   /** Troca o PIN recifrando tudo com a chave nova, numa transação só. */

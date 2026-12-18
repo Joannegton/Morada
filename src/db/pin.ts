@@ -1,0 +1,52 @@
+import { UserError } from '../errors';
+import { openVault, WrongPinError } from '../crypto/vault';
+import { lockoutDelayMs, readLockout, readVaultHeader, writeLockout, type Db } from './database';
+
+export type PinAttempt =
+  | { ok: true; key: CryptoKey }
+  | { ok: false; reason: 'wrong'; failures: number; lockedUntil: number }
+  | { ok: false; reason: 'locked'; lockedUntil: number };
+
+// Serializa o passo "ler bloqueio + gravar falha" por banco, para tentativas simultâneas não perderem contagem.
+const reservations = new WeakMap<Db, Promise<unknown>>();
+function serialized<T>(db: Db, task: () => Promise<T>): Promise<T> {
+  const run = (reservations.get(db) ?? Promise.resolve()).then(task, task);
+  reservations.set(db, run.catch(() => {}));
+  return run;
+}
+
+/**
+ * Confere o PIN contra o cabeçalho gravado, com bloqueio progressivo persistido.
+ * A falha é gravada ANTES de derivar a chave (pessimista) e zerada se o PIN estiver certo.
+ * Durante o bloqueio não deriva a chave nem soma falha.
+ */
+export async function attemptPin(db: Db, pin: string, now: () => number = Date.now): Promise<PinAttempt> {
+  const reserved = await serialized(db, async () => {
+    const state = await readLockout(db);
+    if (state.lockedUntil > now()) return { locked: true as const, lockedUntil: state.lockedUntil };
+    const header = await readVaultHeader(db);
+    if (!header) throw new UserError('Dados não encontrados. Feche e abra o app.');
+    const failures = state.failures + 1;
+    const lockedUntil = now() + lockoutDelayMs(failures);
+    await writeLockout(db, { failures, lockedUntil });
+    return { locked: false as const, header, failures, lockedUntil, previous: state };
+  });
+  if (reserved.locked) return { ok: false, reason: 'locked', lockedUntil: reserved.lockedUntil };
+
+  try {
+    const key = await openVault(pin, reserved.header);
+    await writeLockout(db, { failures: 0, lockedUntil: 0 });
+    return { ok: true, key };
+  } catch (e) {
+    if (!(e instanceof WrongPinError)) {
+      // Falha interna (não é PIN errado): não penaliza o usuário.
+      await writeLockout(db, reserved.previous).catch(() => {});
+      throw e;
+    }
+    return { ok: false, reason: 'wrong', failures: reserved.failures, lockedUntil: reserved.lockedUntil };
+  }
+}
+
+export async function lockedUntil(db: Db): Promise<number> {
+  return (await readLockout(db)).lockedUntil;
+}

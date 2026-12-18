@@ -1,4 +1,3 @@
-import { UserError } from '../../errors';
 import { useEffect, useState } from 'preact/hooks';
 import { exportBackup } from '../../db/backup';
 import { wipe, type Db } from '../../db/database';
@@ -6,6 +5,8 @@ import type { Session } from '../../db/session';
 import { validateNewPin } from '../../crypto/vault';
 import { toCsv } from '../../domain/csv';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
+import { ConfirmWithPin } from '../components/ConfirmWithPin';
+import { PinField } from '../components/PinField';
 
 interface Props {
   session: Session;
@@ -37,9 +38,6 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
   };
 
   const changePin = async () => {
-    const problem = validateNewPin(newPin);
-    if (problem) throw new UserError(problem);
-    if (newPin !== newPin2) throw new UserError('Os PINs não conferem.');
     await session.changePin(newPin);
     setNewPin('');
     setNewPin2('');
@@ -72,9 +70,13 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
             <option value={3650}>Tudo</option>
           </select>
         </label>
-        <AsyncButton class="btn btn--primary" onClick={exportCsv}>
-          Baixar planilha (Excel / CSV)
-        </AsyncButton>
+        <ConfirmWithPin
+          session={session}
+          label="Baixar planilha (Excel / CSV)"
+          ariaLabel="PIN atual para baixar a planilha"
+          buttonClass="btn btn--primary"
+          onConfirmed={exportCsv}
+        />
         <p class="muted">A planilha sai sem criptografia. Guarde em local seguro e apague quando não precisar mais.</p>
       </div>
 
@@ -84,12 +86,12 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           Os dados ficam só neste aparelho. Faça backup toda semana. O arquivo é criptografado e só abre com o PIN
           atual.
         </p>
-        <AsyncButton
-          class="btn"
-          onClick={async () => downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`)}
-        >
-          Baixar backup
-        </AsyncButton>
+        <ConfirmWithPin
+          session={session}
+          label="Baixar backup"
+          ariaLabel="PIN atual para baixar o backup"
+          onConfirmed={async () => downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`)}
+        />
         {persisted === false && (
           <AsyncButton
             class="btn btn--ghost"
@@ -132,25 +134,16 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
 
       <div class="card stack">
         <h3>Trocar PIN</h3>
-        <input
-          type="password"
-          inputMode="numeric"
-          autoComplete="new-password"
-          placeholder="Novo PIN"
-          value={newPin}
-          onInput={(e) => setNewPin(e.currentTarget.value)}
+        <PinField value={newPin} onInput={setNewPin} placeholder="Novo PIN" ariaLabel="Novo PIN" isNew />
+        <PinField value={newPin2} onInput={setNewPin2} placeholder="Repita o novo PIN" ariaLabel="Repita o novo PIN" isNew />
+        <ConfirmWithPin
+          session={session}
+          label="Trocar PIN"
+          ariaLabel="PIN atual para trocar o PIN"
+          disabled={!newPin || !newPin2}
+          validate={() => validateNewPin(newPin) ?? (newPin !== newPin2 ? 'Os PINs não conferem.' : null)}
+          onConfirmed={changePin}
         />
-        <input
-          type="password"
-          inputMode="numeric"
-          autoComplete="new-password"
-          placeholder="Repita o novo PIN"
-          value={newPin2}
-          onInput={(e) => setNewPin2(e.currentTarget.value)}
-        />
-        <AsyncButton class="btn" onClick={changePin} disabled={!newPin || !newPin2}>
-          Trocar PIN
-        </AsyncButton>
       </div>
 
       <div class="card stack card--danger">
@@ -158,19 +151,21 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
         <p class="muted">Remove todas as encomendas e assinaturas deste aparelho. Não tem como desfazer.</p>
         <input
           placeholder="Digite APAGAR para confirmar"
+          aria-label="Digite APAGAR"
           value={wipeText}
           onInput={(e) => setWipeText(e.currentTarget.value)}
         />
-        <AsyncButton
-          class="btn btn--danger"
+        <ConfirmWithPin
+          session={session}
+          label="Apagar tudo"
+          ariaLabel="PIN atual para apagar tudo"
+          buttonClass="btn btn--danger"
           disabled={wipeText !== 'APAGAR'}
-          onClick={async () => {
+          onConfirmed={async () => {
             await wipe(db);
             onWiped();
           }}
-        >
-          Apagar tudo
-        </AsyncButton>
+        />
       </div>
     </section>
   );

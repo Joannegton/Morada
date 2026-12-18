@@ -1,5 +1,6 @@
 import { createContext, type ComponentChildren } from 'preact';
 import { UserError } from '../errors';
+import { remainingSeconds } from '../domain/countdown';
 import { useCallback, useContext, useEffect, useReducer, useRef, useState } from 'preact/hooks';
 import type { Session } from '../db/session';
 
@@ -54,6 +55,28 @@ export function errorMessage(error: unknown): string {
 export function useSessionVersion(session: Session): void {
   const [, force] = useReducer((x: number) => x + 1, 0);
   useEffect(() => session.subscribe(() => force(0)), [session]);
+}
+
+/**
+ * Segundos que faltam até `until` (timestamp em ms), calculados com Date.now() a cada render.
+ * O intervalo de 1 s só existe enquanto há espera e para quando a contagem chega a 0.
+ */
+export function useCountdown(until: number): number {
+  const [, tick] = useReducer((x: number) => x + 1, 0);
+  const waiting = until > Date.now();
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => {
+      tick(0);
+      if (Date.now() >= until) clearInterval(t);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [waiting, until]);
+  return remainingSeconds(until, Date.now());
+}
+
+export function pinErrorText(r: { failures: number }): string {
+  return r.failures >= 5 ? 'PIN incorreto. Aguarde para tentar de novo.' : 'PIN incorreto.';
 }
 
 // ---------- utilidades ----------

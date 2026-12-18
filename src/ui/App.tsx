@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { shouldLockAfterBackground, shouldLockForInactivity } from '../domain/autolock';
 import { readVaultHeader, type Db } from '../db/database';
 import { Session } from '../db/session';
-import type { VaultHeader } from '../crypto/vault';
 import { ToastProvider, useNotify } from './common';
 import { Operator, Setup, Unlock } from './screens/Auth';
 import { History } from './screens/History';
@@ -14,7 +13,7 @@ import { Settings } from './screens/Settings';
 type Phase =
   | { name: 'loading' }
   | { name: 'setup' }
-  | { name: 'locked'; header: VaultHeader }
+  | { name: 'locked' }
   | { name: 'operator'; session: Session }
   | { name: 'ready'; session: Session }
   | { name: 'fatal'; message: string };
@@ -33,7 +32,7 @@ function Root({ db }: { db: Db }) {
 
   const reset = useCallback(async () => {
     const header = await readVaultHeader(db);
-    setPhase(header ? { name: 'locked', header } : { name: 'setup' });
+    setPhase(header ? { name: 'locked' } : { name: 'setup' });
   }, [db]);
 
   useEffect(() => {
@@ -65,7 +64,7 @@ function Root({ db }: { db: Db }) {
     case 'setup':
       return <Setup db={db} onKey={onKey} />;
     case 'locked':
-      return <Unlock db={db} header={phase.header} onKey={onKey} onWiped={lock} />;
+      return <Unlock db={db} onKey={onKey} onWiped={lock} />;
     case 'operator':
       return (
         <Operator
