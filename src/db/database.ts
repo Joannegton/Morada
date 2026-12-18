@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { Bytes, VaultHeader } from '../crypto/vault';
+import { atomicWrite } from './atomic';
 
 /** Registro cifrado como fica gravado no IndexedDB: só IV + bytes opacos. */
 export interface StoredRecord {
@@ -13,7 +14,7 @@ export interface LockoutState {
   lockedUntil: number;
 }
 
-interface PortariaSchema extends DBSchema {
+export interface PortariaSchema extends DBSchema {
   meta: {
     key: 'vault' | 'lockout' | 'settings';
     value: VaultHeader | LockoutState | StoredRecord;
@@ -50,13 +51,11 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
 
 /** Apaga tudo (usado em "Apagar todos os dados"; a restauração de backup limpa na própria transação). */
 export async function wipe(db: Db): Promise<void> {
-  const tx = db.transaction(['meta', 'packages', 'signatures'], 'readwrite');
-  await Promise.all([
-    tx.objectStore('meta').clear(),
-    tx.objectStore('packages').clear(),
-    tx.objectStore('signatures').clear(),
-    tx.done,
-  ]);
+  await atomicWrite(db, ['meta', 'packages', 'signatures'], (tx, add) => {
+    add(tx.objectStore('meta').clear());
+    add(tx.objectStore('packages').clear());
+    add(tx.objectStore('signatures').clear());
+  });
 }
 
 /**

@@ -48,7 +48,11 @@ function Root({ db }: { db: Db }) {
 
   // Ao bloquear, a sessão (chave + dados decifrados) é descartada.
   // A sessão sai da tela de forma síncrona, antes de qualquer await (o IndexedDB pode falhar).
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
   const lock = useCallback(() => {
+    const current = phaseRef.current;
+    if (current.name === 'operator' || current.name === 'ready') current.session.dispose();
     setPhase({ name: 'loading' });
     reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
   }, [reset]);

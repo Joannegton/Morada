@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { exportBackup } from '../../db/backup';
-import { wipe, type Db } from '../../db/database';
+import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import { validateNewPin } from '../../crypto/vault';
 import { toCsv } from '../../domain/csv';
@@ -162,7 +162,7 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           buttonClass="btn btn--danger"
           disabled={wipeText !== 'APAGAR'}
           onConfirmed={async () => {
-            await wipe(db);
+            await session.wipe();
             onWiped();
           }}
         />

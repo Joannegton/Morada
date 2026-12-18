@@ -4,6 +4,7 @@ import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
 import type { PackageRecord } from '../domain/types';
 import { pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { atomicWrite } from './atomic';
 import type { Db, StoredRecord } from './database';
 
 /**
@@ -78,9 +79,16 @@ function de(r: unknown): StoredRecord {
 }
 
 export async function exportBackup(db: Db): Promise<Blob> {
-  const header = (await db.get('meta', 'vault')) as VaultHeader | undefined;
+  // Retrato único: uma transação só, para nunca misturar dados de antes e depois de uma troca de PIN.
+  const tx = db.transaction(['meta', 'packages', 'signatures'], 'readonly');
+  const [header, settings, packages, signatures] = await Promise.all([
+    tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
+    tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
+    tx.objectStore('packages').getAll(),
+    tx.objectStore('signatures').getAll(),
+    tx.done,
+  ]).then(([h, s, p, g]) => [h, s, p, g] as const);
   if (!header) throw new UserError('Nada para exportar.');
-  const settings = (await db.get('meta', 'settings')) as StoredRecord | undefined;
   const file: BackupFile = {
     format: FORMAT,
     version: 1,
@@ -92,8 +100,8 @@ export async function exportBackup(db: Db): Promise<Blob> {
       verifier: { iv: toBase64(header.verifier.iv), data: toBase64(new Uint8Array(header.verifier.data)) },
     },
     settings: settings ? ser(settings) : null,
-    packages: (await db.getAll('packages')).map(ser),
-    signatures: (await db.getAll('signatures')).map(ser),
+    packages: packages.map(ser),
+    signatures: signatures.map(ser),
   };
   return new Blob([JSON.stringify(file)], { type: 'application/json' });
 }
@@ -219,11 +227,8 @@ export async function restoreBackup(db: Db, backup: ParsedBackup, pin: string): 
   const referenced = await verifyRecords(key, backup);
   const signatures = backup.signatures.filter((s) => referenced.has(s.id));
 
-  const tx = db.transaction(['meta', 'packages', 'signatures'], 'readwrite');
-  const meta = tx.objectStore('meta');
-  const ops: Promise<unknown>[] = [tx.done];
-  try {
-    const add = (op: Promise<unknown>) => void ops.push(op); // registra cada pedido antes do próximo
+  await atomicWrite(db, ['meta', 'packages', 'signatures'], (tx, add) => {
+    const meta = tx.objectStore('meta');
     add(meta.clear());
     add(tx.objectStore('packages').clear());
     add(tx.objectStore('signatures').clear());
@@ -231,16 +236,6 @@ export async function restoreBackup(db: Db, backup: ParsedBackup, pin: string): 
     for (const r of backup.packages) add(tx.objectStore('packages').put(r));
     for (const r of signatures) add(tx.objectStore('signatures').put(r));
     if (backup.settings) add(meta.put(backup.settings, 'settings'));
-    await Promise.all(ops);
-  } catch (e) {
-    for (const op of ops) op.catch(() => undefined); // evita rejeição não tratada dos pedidos abortados
-    // Um erro síncrono no meio das operações deixaria a transação confirmar só com os clear().
-    try {
-      tx.abort();
-    } catch {
-      // já finalizada
-    }
-    throw e;
-  }
+  });
   return key;
 }
