@@ -1,0 +1,92 @@
+import { useEffect, useState } from 'preact/hooks';
+import type { Session } from '../../db/session';
+import type { ContactEntry } from '../../domain/contacts';
+import { noticeLinks } from '../../domain/notice';
+import { useNotify } from '../common';
+
+type Load = { state: 'loading' } | { state: 'error' } | { state: 'ok'; entries: ContactEntry[] };
+
+/** Prévia do aviso + WhatsApp (1 link por telefone), copiar e compartilhar. */
+export function NoticeActions({
+  session,
+  block,
+  unit,
+  count,
+  firstLinkRef,
+}: {
+  session: Session;
+  block: string;
+  unit: string;
+  count: number;
+  firstLinkRef?: (el: HTMLAnchorElement | null) => void;
+}) {
+  const notify = useNotify();
+  const [load, setLoad] = useState<Load>({ state: 'loading' });
+
+  useEffect(() => {
+    let alive = true;
+    setLoad({ state: 'loading' });
+    session
+      .getContact(block, unit)
+      .then((c) => alive && setLoad({ state: 'ok', entries: c?.entries ?? [] }))
+      .catch(() => alive && setLoad({ state: 'error' }));
+    return () => {
+      alive = false;
+    };
+  }, [session, block, unit]);
+
+  const entries = load.state === 'ok' ? load.entries : [];
+  const notice = noticeLinks(count, block, unit, entries);
+  const canShare = typeof navigator.share === 'function';
+
+  // Chamadas direto no onClick, sem await antes (exigência de gesto do usuário no celular).
+  const copy = () => {
+    navigator.clipboard.writeText(notice.text).then(
+      () => notify('Aviso copiado.'),
+      () => notify('Não foi possível copiar. Selecione o texto acima.', 'warn'),
+    );
+  };
+  const share = () => {
+    navigator.share({ text: notice.text }).catch((e: unknown) => {
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      notify('Não foi possível compartilhar.', 'error');
+    });
+  };
+
+  return (
+    <div class="notice__actions">
+      <p class="notice__text">{notice.text}</p>
+      {load.state === 'loading' && (
+        <button type="button" class="btn btn--primary btn--block" disabled>
+          Carregando…
+        </button>
+      )}
+      {load.state === 'error' && <p role="alert">Não foi possível ler o telefone. Use "Copiar aviso".</p>}
+      {load.state === 'ok' &&
+        notice.links.map((l, i) => (
+          <a
+            key={l.key}
+            ref={i === 0 ? firstLinkRef : undefined}
+            class="btn btn--primary btn--block"
+            href={l.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerpolicy="no-referrer"
+          >
+            {l.label}
+          </a>
+        ))}
+      {load.state === 'ok' && entries.length === 0 && (
+        <p class="muted">Sem telefone cadastrado. Você escolhe o contato no WhatsApp.</p>
+      )}
+      <button type="button" class="btn btn--block" onClick={copy}>
+        Copiar aviso
+      </button>
+      {canShare && (
+        <button type="button" class="btn btn--block" onClick={share}>
+          Compartilhar
+        </button>
+      )}
+    </div>
+  );
+}

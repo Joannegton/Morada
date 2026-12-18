@@ -1,5 +1,7 @@
 import type { Session } from '../../db/session';
 import { daysWaiting, formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
+import { useState } from 'preact/hooks';
+import { NoticeSheet } from '../components/NoticeSheet';
 import { useNotify, useSessionVersion } from '../common';
 import type { PickupTarget } from './Pickup';
 
@@ -8,6 +10,8 @@ export function Pending({ session, onPickup }: { session: Session; onPickup: (t:
   const notify = useNotify();
   const now = new Date();
   const groups = groupPendingByUnit(session.list());
+  const [notifyKey, setNotifyKey] = useState<string | null>(null);
+  const notifyGroup = groups.find((g) => g.key === notifyKey);
   const total = groups.reduce((n, g) => n + g.packages.length, 0);
 
   const copyNotice = async () => {
@@ -27,7 +31,7 @@ export function Pending({ session, onPickup }: { session: Session; onPickup: (t:
           {groups.length === 1 ? 'apartamento' : 'apartamentos'}
         </p>
         <button type="button" class="btn" onClick={copyNotice} disabled={total === 0}>
-          Copiar aviso
+          Copiar lista geral
         </button>
       </div>
 
@@ -35,7 +39,7 @@ export function Pending({ session, onPickup }: { session: Session; onPickup: (t:
         {groups.map((g) => {
           const oldest = Math.max(...g.packages.map((p) => daysWaiting(p, now)));
           return (
-            <li key={g.key}>
+            <li key={g.key} class="list__row">
               <button type="button" class="list__button" onClick={() => onPickup({ block: g.block, unit: g.unit })}>
                 <span>
                   <strong>{unitLabel(g)}</strong>
@@ -46,10 +50,29 @@ export function Pending({ session, onPickup }: { session: Session; onPickup: (t:
                 </span>
                 {oldest >= 7 && <span class="tag tag--warn">há {oldest} dias</span>}
               </button>
+              <button
+                type="button"
+                class="btn"
+                aria-label={`Avisar ${unitLabel(g)}`}
+                aria-haspopup="dialog"
+                onClick={() => setNotifyKey(g.key)}
+              >
+                Avisar
+              </button>
             </li>
           );
         })}
       </ul>
+      {notifyGroup && (
+        <NoticeSheet
+          session={session}
+          block={notifyGroup.block}
+          unit={notifyGroup.unit}
+          title={`Avisar ${unitLabel(notifyGroup)}`}
+          count={notifyGroup.packages.length}
+          onClose={() => setNotifyKey(null)}
+        />
+      )}
       {total === 0 && <p class="muted center">Nenhuma encomenda aguardando retirada.</p>}
     </section>
   );

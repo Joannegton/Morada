@@ -4,6 +4,7 @@ import { normalizeManualCode, parseLabel, type ParsedLabel } from '../../domain/
 import { unitLabel } from '../../domain/packages';
 import { CARRIER_LABEL, type Carrier } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
+import { NoticeActions } from '../components/NoticeActions';
 import { AsyncButton, useNotify, useSessionVersion } from '../common';
 
 export function Receive({ session }: { session: Session }) {
@@ -14,6 +15,7 @@ export function Receive({ session }: { session: Session }) {
   const [block, setBlock] = useState(session.settings.lastBlock);
   const [recipient, setRecipient] = useState('');
   const [manual, setManual] = useState('');
+  const [justSaved, setJustSaved] = useState<{ block: string; unit: string } | null>(null);
   const unitInput = useRef<HTMLInputElement>(null);
 
   const today = new Date().toDateString();
@@ -27,6 +29,7 @@ export function Receive({ session }: { session: Session }) {
       return;
     }
     feedback('ok');
+    setJustSaved(null);
     setDraft(label);
     setUnit('');
     setRecipient('');
@@ -48,6 +51,7 @@ export function Receive({ session }: { session: Session }) {
     try {
       const saved = await session.receive({ ...draft, unit, block, recipientName: recipient });
       notify(`✓ ${unitLabel(saved)}`);
+      setJustSaved({ block: saved.block, unit: saved.unit });
       setDraft(null);
     } catch (e) {
       if (e instanceof DuplicatePackageError) {
@@ -121,6 +125,16 @@ export function Receive({ session }: { session: Session }) {
           </div>
         </form>
       ) : (
+        <>
+          {justSaved && (
+            <section class="card notice" role="status">
+              <strong>✓ Registrado: {unitLabel(justSaved)}</strong>
+              <NoticeActions session={session} block={justSaved.block} unit={justSaved.unit} count={1} />
+              <button type="button" class="btn btn--block btn--ghost" onClick={() => setJustSaved(null)}>
+                Pronto
+              </button>
+            </section>
+          )}
         <details class="card">
           <summary>Etiqueta não lê? Digite o código</summary>
           <form
@@ -144,6 +158,7 @@ export function Receive({ session }: { session: Session }) {
             <button class="btn">Usar</button>
           </form>
         </details>
+        </>
       )}
     </section>
   );
