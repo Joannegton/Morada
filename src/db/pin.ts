@@ -1,6 +1,7 @@
 import { UserError } from '../errors';
 import { openVault, WrongPinError } from '../crypto/vault';
-import { lockoutDelayMs, readLockout, readVaultHeader, writeLockout, type Db } from './database';
+import { browserCoordinator, type TabCoordinator } from './coordination';
+import { lockoutDelayMs, readLockout, readVaultHeader, writeLockout, type Db, type LockoutState } from './database';
 
 export type PinAttempt =
   | { ok: true; key: CryptoKey }
@@ -20,8 +21,14 @@ function serialized<T>(db: Db, task: () => Promise<T>): Promise<T> {
  * A falha é gravada ANTES de derivar a chave (pessimista) e zerada se o PIN estiver certo.
  * Durante o bloqueio não deriva a chave nem soma falha.
  */
-export async function attemptPin(db: Db, pin: string, now: () => number = Date.now): Promise<PinAttempt> {
-  const reserved = await serialized(db, async () => {
+export async function attemptPin(
+  db: Db,
+  pin: string,
+  now: () => number = Date.now,
+  coord: TabCoordinator = browserCoordinator(),
+): Promise<PinAttempt> {
+  // Só a reserva (ler/gravar bloqueio) fica na trava entre abas; o PBKDF2 roda fora dela.
+  const reserved = await serialized(db, () => coord.withWriteLock(async () => {
     const state = await readLockout(db);
     if (state.lockedUntil > now()) return { locked: true as const, lockedUntil: state.lockedUntil };
     const header = await readVaultHeader(db);
@@ -30,21 +37,41 @@ export async function attemptPin(db: Db, pin: string, now: () => number = Date.n
     const lockedUntil = now() + lockoutDelayMs(failures);
     await writeLockout(db, { failures, lockedUntil });
     return { locked: false as const, header, failures, lockedUntil, previous: state };
-  });
+  }));
   if (reserved.locked) return { ok: false, reason: 'locked', lockedUntil: reserved.lockedUntil };
 
   try {
     const key = await openVault(pin, reserved.header);
-    await writeLockout(db, { failures: 0, lockedUntil: 0 });
+    await resetLockout(db, coord);
     return { ok: true, key };
   } catch (e) {
     if (!(e instanceof WrongPinError)) {
-      // Falha interna (não é PIN errado): não penaliza o usuário.
-      await writeLockout(db, reserved.previous).catch(() => {});
+      // Falha interna (não é PIN errado): devolve só a falha que esta tentativa reservou.
+      await releaseReservation(db, reserved, coord).catch(() => {});
       throw e;
     }
     return { ok: false, reason: 'wrong', failures: reserved.failures, lockedUntil: reserved.lockedUntil };
   }
+}
+
+/** Zera o bloqueio (PIN certo ou backup restaurado), na trava entre abas. */
+export function resetLockout(db: Db, coord: TabCoordinator = browserCoordinator()): Promise<void> {
+  return coord.withWriteLock(() => writeLockout(db, { failures: 0, lockedUntil: 0 }));
+}
+
+/** Desfaz a reserva desta tentativa sobre o estado ATUAL (outra aba pode ter somado falhas desde então). */
+function releaseReservation(
+  db: Db,
+  r: { failures: number; lockedUntil: number; previous: LockoutState },
+  coord: TabCoordinator,
+): Promise<void> {
+  return coord.withWriteLock(async () => {
+    const now = await readLockout(db);
+    await writeLockout(db, {
+      failures: Math.max(0, now.failures - 1),
+      lockedUntil: now.lockedUntil === r.lockedUntil ? r.previous.lockedUntil : now.lockedUntil,
+    });
+  });
 }
 
 export async function lockedUntil(db: Db): Promise<number> {

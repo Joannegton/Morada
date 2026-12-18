@@ -1,8 +1,8 @@
 import { UserError } from '../../errors';
 import { useEffect, useState } from 'preact/hooks';
 import { MAX_BACKUP_BYTES, parseBackup, restoreBackup, type ParsedBackup } from '../../db/backup';
-import { wipe, writeLockout, type Db } from '../../db/database';
-import { attemptPin, lockedUntil } from '../../db/pin';
+import { wipeAll, type Db } from '../../db/database';
+import { attemptPin, lockedUntil, resetLockout } from '../../db/pin';
 import { initializeVault } from '../../db/session';
 import { validateNewPin, WrongPinError } from '../../crypto/vault';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
@@ -80,7 +80,7 @@ export function Unlock({ db, onKey, onWiped }: { db: Db; onKey: OnKey; onWiped: 
   };
 
   const doWipe = async () => {
-    await wipe(db);
+    await wipeAll(db);
     onWiped();
   };
 
@@ -188,7 +188,7 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
     }
     // Daqui em diante os dados já foram substituídos.
     try {
-      await writeLockout(db, { failures: 0, lockedUntil: 0 });
+      await resetLockout(db);
       await onKey(key);
     } catch (e) {
       console.error(e instanceof Error ? e.name : typeof e);

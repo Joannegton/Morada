@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { shouldLockAfterBackground, shouldLockForInactivity } from '../domain/autolock';
-import { readVaultHeader, type Db } from '../db/database';
+import { browserCoordinator } from '../db/coordination';
+import { readVaultHeader, watchClose, type Db } from '../db/database';
 import { Session } from '../db/session';
+import { VaultChangedError } from '../errors';
 import { ToastProvider, useNotify } from './common';
 import { Operator, Setup, Unlock } from './screens/Auth';
 import { History } from './screens/History';
@@ -16,6 +18,7 @@ type Phase =
   | { name: 'locked' }
   | { name: 'operator'; session: Session }
   | { name: 'ready'; session: Session }
+  | { name: 'closed' }
   | { name: 'fatal'; message: string };
 
 export function App({ db }: { db: Db }) {
@@ -30,8 +33,12 @@ function Root({ db }: { db: Db }) {
   const [phase, setPhase] = useState<Phase>({ name: 'loading' });
   const notify = useNotify();
 
+  // Só o reset mais recente vale: um aviso de outra janela durante o carregamento refaz a leitura.
+  const resetVersion = useRef(0);
   const reset = useCallback(async () => {
+    const version = ++resetVersion.current;
     const header = await readVaultHeader(db);
+    if (version !== resetVersion.current) return;
     setPhase(header ? { name: 'locked' } : { name: 'setup' });
   }, [db]);
 
@@ -53,9 +60,38 @@ function Root({ db }: { db: Db }) {
   const lock = useCallback(() => {
     const current = phaseRef.current;
     if (current.name === 'operator' || current.name === 'ready') current.session.dispose();
+    phaseRef.current = { name: 'loading' }; // síncrono: um segundo aviso logo em seguida não repete o bloqueio
     setPhase({ name: 'loading' });
     reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
   }, [reset]);
+
+  // Outra janela trocou o PIN, restaurou ou apagou: com sessão aberta, bloqueia antes de gravar de novo;
+  // na tela de PIN/setup só relê o estado (apagado -> setup, criado -> PIN).
+  const changedElsewhere = useCallback(() => {
+    const current = phaseRef.current;
+    if (current.name === 'operator' || current.name === 'ready') {
+      lock();
+      notify('O app foi alterado em outra janela. Entre de novo.', 'error');
+    } else if (current.name === 'setup' || current.name === 'locked' || current.name === 'loading') {
+      reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
+    }
+  }, [lock, reset, notify]);
+
+  useEffect(() => browserCoordinator().listen(changedElsewhere), [changedElsewhere]);
+
+  const openSession = phase.name === 'operator' || phase.name === 'ready' ? phase.session : null;
+  useEffect(() => openSession?.onInvalidated(changedElsewhere), [openSession, changedElsewhere]);
+
+  // Outra aba atualizou o banco (versionchange) ou o navegador o fechou: só recarregando.
+  useEffect(
+    () =>
+      watchClose(db, () => {
+        const current = phaseRef.current;
+        if (current.name === 'operator' || current.name === 'ready') current.session.dispose();
+        setPhase({ name: 'closed' });
+      }),
+    [db],
+  );
 
   // Auto-lock vale em qualquer fase com sessão aberta (operador e pronto).
   useAutoLock(phase.name === 'operator' || phase.name === 'ready' ? phase.session : null, lock);
@@ -63,6 +99,17 @@ function Root({ db }: { db: Db }) {
   switch (phase.name) {
     case 'loading':
       return <main class="auth">Carregando…</main>;
+    case 'closed':
+      return (
+        <main class="auth">
+          <p class="error" role="alert">
+            O app foi atualizado em outra janela. Recarregue.
+          </p>
+          <button type="button" class="btn btn--primary" onClick={() => location.reload()}>
+            Recarregar
+          </button>
+        </main>
+      );
     case 'fatal':
       return <main class="auth error">{phase.message}</main>;
     case 'setup':
@@ -74,7 +121,12 @@ function Root({ db }: { db: Db }) {
         <Operator
           initial={phase.session.operator}
           onDone={async (name) => {
-            await phase.session.setOperator(name);
+            try {
+              await phase.session.setOperator(name);
+            } catch (e) {
+              if (e instanceof VaultChangedError) return; // a sessão já avisou e bloqueou (evita mensagem dupla)
+              throw e;
+            }
             const s = phase.session;
             setPhase((p) => (p.name === 'operator' && p.session === s ? { name: 'ready', session: s } : p));
           }}

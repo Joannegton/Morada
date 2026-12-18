@@ -124,3 +124,28 @@ export async function openVault(pin: string, header: VaultHeader): Promise<Crypt
   }
   return key;
 }
+
+function sameBytes(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** Cabeçalhos iguais (salt e verificador, byte a byte). Síncrono: serve para conferir dentro de uma transação. */
+export function sameVaultHeader(a: VaultHeader, b: VaultHeader): boolean {
+  return (
+    sameBytes(a.salt, b.salt) &&
+    sameBytes(a.verifier.iv, b.verifier.iv) &&
+    sameBytes(new Uint8Array(a.verifier.data), new Uint8Array(b.verifier.data))
+  );
+}
+
+/** Diz se a chave decifra o verificador do cabeçalho (a chave ainda pertence a este cofre). Nunca lança. */
+export async function keyOpensHeader(key: CryptoKey, header: VaultHeader): Promise<boolean> {
+  try {
+    const plain = await decryptBytes(key, header.verifier, VERIFIER_AAD);
+    return decoder.decode(plain) === VERIFIER_TEXT;
+  } catch {
+    return false;
+  }
+}

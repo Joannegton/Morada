@@ -8,3 +8,11 @@ export class UserError extends Error {
     this.name = 'UserError';
   }
 }
+
+/** Outra janela trocou o PIN, restaurou ou apagou os dados: a sessão desta janela não vale mais. */
+export class VaultChangedError extends UserError {
+  constructor() {
+    super('Os dados foram alterados em outra janela. Entre de novo.');
+    this.name = 'VaultChangedError';
+  }
+}

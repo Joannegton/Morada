@@ -279,16 +279,29 @@ describe('encerramento da sessão', () => {
     expect(await db.count('packages')).toBe(0);
   });
 
-  it('changePin em andamento termina quando dispose() é chamado', async () => {
+  it('changePin que já entrou na seção crítica termina mesmo com dispose()', async () => {
     const { db, session } = await setup();
     const p = await session.receive(input('Y1'));
-    const swap = session.changePin(NEW_PIN);
-    const late = session.receive(input('Y2'));
-    await new Promise((r) => setTimeout(r, 0)); // changePin já começou (derivação de chave em andamento)
-    session.dispose();
-    await swap;
-    await expect(late).rejects.toThrow('Sessão encerrada.');
+    const original = IDBObjectStore.prototype.getAll;
+    let late!: Promise<unknown>;
+    vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+      session.dispose(); // já dentro da seção crítica, lendo os dados para recifrar
+      late = session.receive(input('Y2')).catch((e: unknown) => e);
+      return original.apply(this, args as Parameters<typeof original>);
+    });
+    await session.changePin(NEW_PIN);
+    expect(((await late) as Error).message).toBe('Sessão encerrada.');
     const reopened = await expectAllReadable(db, NEW_PIN);
+    expect(reopened.list().map((x) => x.id)).toEqual([p.id]);
+  });
+
+  it('dispose() durante a derivação da chave nova: changePin rejeita e o banco segue com o PIN antigo', async () => {
+    const { db, session } = await setup();
+    const p = await session.receive(input('Y3'));
+    const swap = session.changePin(NEW_PIN).catch((e: unknown) => e); // PBKDF2 antes de entrar na trava
+    session.dispose();
+    expect(((await swap) as Error).message).toBe('Sessão encerrada.');
+    const reopened = await expectAllReadable(db, PIN);
     expect(reopened.list().map((x) => x.id)).toEqual([p.id]);
   });
 });

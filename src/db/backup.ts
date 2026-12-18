@@ -5,6 +5,7 @@ import { parseSettings } from '../domain/settings';
 import type { PackageRecord } from '../domain/types';
 import { pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import { atomicWrite } from './atomic';
+import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
 
 /**
@@ -222,20 +223,29 @@ async function verifyRecords(key: CryptoKey, backup: ParsedBackup): Promise<Set<
  * se algo estiver corrompido, o aparelho continua intacto.
  * Assinaturas que nenhuma encomenda referencia não são gravadas.
  */
-export async function restoreBackup(db: Db, backup: ParsedBackup, pin: string): Promise<CryptoKey> {
+export async function restoreBackup(
+  db: Db,
+  backup: ParsedBackup,
+  pin: string,
+  coord: TabCoordinator = browserCoordinator(),
+): Promise<CryptoKey> {
   const key = await openVault(pin, backup.header);
   const referenced = await verifyRecords(key, backup);
   const signatures = backup.signatures.filter((s) => referenced.has(s.id));
 
-  await atomicWrite(db, ['meta', 'packages', 'signatures'], (tx, add) => {
-    const meta = tx.objectStore('meta');
-    add(meta.clear());
-    add(tx.objectStore('packages').clear());
-    add(tx.objectStore('signatures').clear());
-    add(meta.put(backup.header, 'vault'));
-    for (const r of backup.packages) add(tx.objectStore('packages').put(r));
-    for (const r of signatures) add(tx.objectStore('signatures').put(r));
-    if (backup.settings) add(meta.put(backup.settings, 'settings'));
-  });
+  // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
+  await coord.withWriteLock(() =>
+    atomicWrite(db, ['meta', 'packages', 'signatures'], (tx, add) => {
+      const meta = tx.objectStore('meta');
+      add(meta.clear());
+      add(tx.objectStore('packages').clear());
+      add(tx.objectStore('signatures').clear());
+      add(meta.put(backup.header, 'vault'));
+      for (const r of backup.packages) add(tx.objectStore('packages').put(r));
+      for (const r of signatures) add(tx.objectStore('signatures').put(r));
+      if (backup.settings) add(meta.put(backup.settings, 'settings'));
+    }),
+  );
+  coord.announce('restored');
   return key;
 }

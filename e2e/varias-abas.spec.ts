@@ -1,0 +1,80 @@
+import { expect, test, type Page } from '@playwright/test';
+import { criarPinEOperador, informarOperador, irParaAjustes, PIN } from './helpers';
+
+// Cada entrada com PIN roda PBKDF2 (600k) em tempo real: dá folga ao teste.
+test.setTimeout(180_000);
+
+const NOVO_PIN = '739204';
+
+async function receberEncomenda(page: Page, codigo: string, apto: string, totalHoje: number) {
+  await page.getByText('Etiqueta não lê? Digite o código').click();
+  await page.getByPlaceholder('Código da etiqueta').fill(codigo);
+  await page.getByRole('button', { name: 'Usar' }).click();
+  await page.getByLabel('Apartamento').fill(apto);
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText('Recebidas hoje:')).toHaveText(`Recebidas hoje: ${totalHoje}`);
+}
+
+async function entrar(page: Page, pin: string) {
+  await page.getByPlaceholder('PIN', { exact: true }).fill(pin);
+  await page.getByRole('button', { name: 'Entrar' }).click();
+}
+
+test('trocar o PIN numa aba bloqueia a outra; com o PIN novo tudo decifra', async ({ context }) => {
+  const p1 = await context.newPage();
+  await criarPinEOperador(p1);
+  await receberEncomenda(p1, 'BR123456789XX', '101', 1);
+
+  const p2 = await context.newPage();
+  await p2.goto('/');
+  await entrar(p2, PIN);
+  await expect(p2.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
+  await informarOperador(p2, 'Outro Porteiro');
+  await p2.getByRole('button', { name: /Na portaria/ }).click();
+  await expect(p2.getByText(/101/).first()).toBeVisible();
+
+  await irParaAjustes(p1);
+  const c = p1.locator('.card', { hasText: 'Trocar PIN' });
+  await c.getByPlaceholder('Novo PIN', { exact: true }).fill(NOVO_PIN);
+  await c.getByPlaceholder('Repita o novo PIN').fill(NOVO_PIN);
+  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByRole('button', { name: 'Trocar PIN' }).click();
+  await expect(p1.getByRole('status')).toContainText('PIN alterado.', { timeout: 30_000 });
+
+  // A outra aba volta sozinha para a tela de PIN.
+  await expect(p2.getByPlaceholder('PIN', { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(p2.getByRole('status')).toContainText('O app foi alterado em outra janela. Entre de novo.');
+
+  await entrar(p2, PIN);
+  await expect(p2.getByRole('alert')).toHaveText('PIN incorreto.', { timeout: 30_000 });
+  await entrar(p2, NOVO_PIN);
+  await expect(p2.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
+  await informarOperador(p2, 'Outro Porteiro');
+  await p2.getByRole('button', { name: /Na portaria/ }).click();
+  await expect(p2.getByText(/101/).first()).toBeVisible();
+
+  // A aba que trocou o PIN continua gravando.
+  await p1.getByRole('button', { name: 'Receber' }).click();
+  await receberEncomenda(p1, 'BR987654321XX', '202', 2);
+});
+
+test('apagar tudo numa aba leva a outra desbloqueada para a configuração', async ({ context }) => {
+  const p1 = await context.newPage();
+  await criarPinEOperador(p1);
+
+  const p2 = await context.newPage();
+  await p2.goto('/');
+  await entrar(p2, PIN);
+  await expect(p2.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
+  await informarOperador(p2, 'Outro Porteiro');
+  await expect(p2.getByRole('button', { name: 'Ajustes' })).toBeVisible();
+
+  await irParaAjustes(p1);
+  const c = p1.locator('.card', { hasText: 'Apagar todos os dados' });
+  await c.getByPlaceholder('Digite APAGAR para confirmar').fill('APAGAR');
+  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByRole('button', { name: 'Apagar tudo' }).click();
+  await expect(p1.getByRole('button', { name: 'Começar' })).toBeVisible({ timeout: 30_000 });
+
+  await expect(p2.getByRole('button', { name: 'Começar' })).toBeVisible({ timeout: 10_000 });
+});
