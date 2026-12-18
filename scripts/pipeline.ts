@@ -6,6 +6,8 @@
  *   npm run pipeline -- "descrição"       uma tarefa específica
  *   npm run pipeline -- --manutencao      dependências, npm audit, cobertura de testes
  *   npm run pipeline -- --vezes 3         repete com as próximas features (cada uma vira um PR)
+ *   npm run pipeline -- --local           sem push/PR: commit na branch e relatório em relatorios/
+ *                                         (automático quando GITHUB_TOKEN não está definido)
  *
  * Requer: ANTHROPIC_API_KEY e GITHUB_TOKEN (permissão "Pull requests: write" e "Contents: write")
  * no ambiente, e o remoto "origin" apontando para o GitHub.
@@ -14,7 +16,7 @@
  */
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk';
 import { execSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = process.cwd();
@@ -22,6 +24,8 @@ const MAIN = process.env.PIPELINE_MAIN_BRANCH ?? 'main';
 const MAX_TENTATIVAS = Number(process.env.PIPELINE_MAX_TENTATIVAS ?? 3);
 const ORCAMENTO_ETAPA_USD = Number(process.env.PIPELINE_ORCAMENTO_ETAPA_USD ?? 3);
 const ORCAMENTO_TOTAL_USD = Number(process.env.PIPELINE_ORCAMENTO_TOTAL_USD ?? 25);
+
+const LOCAL = process.argv.includes('--local') || !process.env.GITHUB_TOKEN;
 
 let custoTotal = 0;
 
@@ -174,6 +178,7 @@ function garantirRepositorioLimpo() {
     throw new Error('Há alterações não commitadas. Faça commit ou descarte antes de rodar o pipeline.');
   }
   sh(`git checkout ${MAIN}`);
+  if (LOCAL) return;
   try {
     sh(`git pull --ff-only origin ${MAIN}`);
   } catch {
@@ -314,7 +319,6 @@ async function executarFeature(args: string[]): Promise<void> {
   sh('git add -A');
   const msgCommit = `${feature.id === 'MANUT' ? 'chore' : 'feat'}: ${feature.titulo}\n\n${feature.id}\n\nCo-Authored-By: Claude <noreply@anthropic.com>`;
   spawnSync('git', ['commit', '-m', msgCommit], { cwd: ROOT, stdio: 'inherit' });
-  sh(`git push -u origin ${branch}`);
 
   const status = (ok: boolean) => (ok ? '✅' : '❌');
   const lista = (itens: string[]) => (itens.length ? itens.map((i) => `- ${i}`).join('\n') : '- nenhum');
@@ -334,8 +338,16 @@ async function executarFeature(args: string[]): Promise<void> {
     .filter(Boolean)
     .join('\n\n');
 
-  const url = await abrirPR(branch, `${feature.id}: ${feature.titulo}`, corpo, !tudoOk);
-  log(`PR aberto: ${url}`);
+  if (LOCAL) {
+    const arquivo = join(ROOT, 'relatorios', `${branch.replace('/', '-')}.md`);
+    mkdirSync(join(ROOT, 'relatorios'), { recursive: true });
+    writeFileSync(arquivo, corpo, 'utf8');
+    log(`Modo local: commit na branch ${branch}, sem push. Relatório em ${arquivo}`);
+  } else {
+    sh(`git push -u origin ${branch}`);
+    const url = await abrirPR(branch, `${feature.id}: ${feature.titulo}`, corpo, !tudoOk);
+    log(`PR aberto: ${url}`);
+  }
   sh(`git checkout ${MAIN}`);
 }
 
