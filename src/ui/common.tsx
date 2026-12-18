@@ -1,0 +1,119 @@
+import { createContext, type ComponentChildren } from 'preact';
+import { UserError } from '../errors';
+import { useCallback, useContext, useEffect, useReducer, useRef, useState } from 'preact/hooks';
+import type { Session } from '../db/session';
+
+// ---------- avisos (toast) ----------
+
+type ToastKind = 'ok' | 'warn' | 'error';
+interface Toast {
+  id: number;
+  kind: ToastKind;
+  text: string;
+}
+
+const ToastContext = createContext<(text: string, kind?: ToastKind) => void>(() => {});
+
+export function ToastProvider({ children }: { children: ComponentChildren }) {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const seq = useRef(0);
+  const notify = useCallback((text: string, kind: ToastKind = 'ok') => {
+    const id = ++seq.current;
+    setToasts((t) => [...t.slice(-2), { id, kind, text }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 6000 : 3000);
+  }, []);
+  return (
+    <ToastContext.Provider value={notify}>
+      {children}
+      <div class="toasts" role="status" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} class={`toast toast--${t.kind}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+export const useNotify = () => useContext(ToastContext);
+
+/** Mensagem segura para o usuário: nunca mostra stack trace nem detalhes internos. */
+export function errorMessage(error: unknown): string {
+  if (error instanceof UserError) return error.message;
+  console.error(error);
+  if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+    return 'Sem espaço no aparelho. Exporte um backup e reduza o prazo de retenção.';
+  }
+  return 'Algo deu errado. Tente novamente.';
+}
+
+// ---------- sessão ----------
+
+/** Re-renderiza o componente sempre que a sessão mudar. */
+export function useSessionVersion(session: Session): void {
+  const [, force] = useReducer((x: number) => x + 1, 0);
+  useEffect(() => session.subscribe(() => force(0)), [session]);
+}
+
+// ---------- utilidades ----------
+
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export function fileStamp(now = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}`;
+}
+
+export function formatDateTime(iso: string | undefined): string {
+  return iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—';
+}
+
+/** Botão que trava enquanto a ação assíncrona roda (evita clique duplo gravando duas vezes). */
+export function AsyncButton({
+  onClick,
+  children,
+  class: cls = 'btn',
+  disabled,
+  type = 'button',
+}: {
+  onClick: () => Promise<void>;
+  children: ComponentChildren;
+  class?: string;
+  disabled?: boolean;
+  type?: 'button' | 'submit';
+}) {
+  const [busy, setBusy] = useState(false);
+  const notify = useNotify();
+  return (
+    <button
+      type={type}
+      class={cls}
+      disabled={disabled || busy}
+      aria-busy={busy}
+      onClick={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+          await onClick();
+        } catch (err) {
+          notify(errorMessage(err), 'error');
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {busy ? 'Aguarde…' : children}
+    </button>
+  );
+}

@@ -1,0 +1,56 @@
+import type { Session } from '../../db/session';
+import { daysWaiting, formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
+import { useNotify, useSessionVersion } from '../common';
+import type { PickupTarget } from './Pickup';
+
+export function Pending({ session, onPickup }: { session: Session; onPickup: (t: PickupTarget) => void }) {
+  useSessionVersion(session);
+  const notify = useNotify();
+  const now = new Date();
+  const groups = groupPendingByUnit(session.list());
+  const total = groups.reduce((n, g) => n + g.packages.length, 0);
+
+  const copyNotice = async () => {
+    try {
+      await navigator.clipboard.writeText(formatPendingNotice(groups, now));
+      notify('Aviso copiado. Cole no grupo do condomínio.');
+    } catch {
+      notify('Não foi possível copiar.', 'error');
+    }
+  };
+
+  return (
+    <section class="screen">
+      <div class="card row row--between">
+        <p>
+          <strong>{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}
+          {groups.length === 1 ? 'apartamento' : 'apartamentos'}
+        </p>
+        <button type="button" class="btn" onClick={copyNotice} disabled={total === 0}>
+          Copiar aviso
+        </button>
+      </div>
+
+      <ul class="list">
+        {groups.map((g) => {
+          const oldest = Math.max(...g.packages.map((p) => daysWaiting(p, now)));
+          return (
+            <li key={g.key}>
+              <button type="button" class="list__button" onClick={() => onPickup({ block: g.block, unit: g.unit })}>
+                <span>
+                  <strong>{unitLabel(g)}</strong>
+                  <br />
+                  <small class="muted">
+                    {g.packages.length} {g.packages.length === 1 ? 'encomenda' : 'encomendas'}
+                  </small>
+                </span>
+                {oldest >= 7 && <span class="tag tag--warn">há {oldest} dias</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {total === 0 && <p class="muted center">Nenhuma encomenda aguardando retirada.</p>}
+    </section>
+  );
+}

@@ -1,0 +1,82 @@
+# Portaria Encomendas
+
+App web (PWA) para a portaria registrar encomendas lendo o código da etiqueta, avisar os moradores e dar baixa com **assinatura na tela**. Substitui o caderno.
+
+- **Receber:** aponta a câmera para a etiqueta → digita o apto → salva. Uns 3 a 5 segundos por pacote.
+- **Retirar:** busca o apto (ou lê a etiqueta) → nome de quem retira → assinatura com o dedo → confirma.
+- **Na portaria:** encomendas pendentes por apartamento, alerta de paradas há 7+ dias e botão **Copiar aviso** para o grupo do condomínio (só apto e quantidade, sem nomes).
+- **Histórico:** busca por código, apto ou nome. Mostra a assinatura e a trilha de auditoria. Permite corrigir apto, marcar como devolvida ou cancelar com motivo.
+- **Ajustes:** planilha CSV (abre no Excel/Sheets), backup criptografado, troca de PIN, retenção e bloqueio automático.
+
+Funciona sem internet depois do primeiro acesso.
+
+## Como rodar
+
+Requisitos: Node 20+.
+
+```bash
+npm install
+npm run dev        # https://<ip-do-pc>:5173 — abra no celular na mesma rede (aceite o certificado de teste)
+npm test           # testes unitários
+npm run build      # gera dist/ (typecheck + build)
+```
+
+A câmera só funciona em **HTTPS** (ou `localhost`). Por isso o `dev` usa certificado autoassinado.
+
+## Publicar (grátis)
+
+O `dist/` é estático. Opções sem custo e com HTTPS:
+
+- **Cloudflare Pages** ou **Netlify**: build `npm run build`, pasta `dist`. O arquivo `public/_headers` já aplica os cabeçalhos de segurança (CSP, HSTS, `frame-ancestors 'none'`, Permissions-Policy).
+- **GitHub Pages**: funciona (`base: './'`), mas não lê `_headers`. A CSP continua valendo pela meta tag.
+
+No celular da portaria: abrir o endereço no Chrome → menu → **Adicionar à tela inicial**.
+
+## Segurança
+
+| Ameaça | Proteção |
+|---|---|
+| Celular perdido ou usado por outra pessoa | PIN de 6+ dígitos (rejeita sequências e repetidos), bloqueio automático por inatividade e ao voltar do segundo plano, atraso progressivo após 5 erros |
+| Alguém copia o banco do navegador | Tudo cifrado com **AES-GCM 256**. Chave derivada do PIN com **PBKDF2-SHA256, 600 mil iterações**, não extraível e só em memória. O PIN nunca é gravado. |
+| Troca ou adulteração de registros cifrados | O ID do registro entra como AAD no AES-GCM; trocar um registro por outro falha na decifragem |
+| XSS / scripts de terceiros | Zero CDN. CSP `script-src 'self'` sem inline. Nada usa `innerHTML` (Preact escapa tudo). |
+| Etiqueta com conteúdo malicioso | Código lido é limitado em tamanho e caracteres (`[A-Za-z0-9-_.]`). O JSON do QR só é lido no campo `id`. |
+| Planilha com fórmula injetada (CSV injection) | Células começando com `= + - @` viram texto |
+| Backup vazado | O backup é a cópia **já cifrada**. Sem o PIN da época, é inútil. A restauração valida PIN e integridade **antes** de apagar algo. |
+| Clique duplo gravando duas vezes | Botões travam durante a gravação. Código duplicado pendente é bloqueado. Entrega em lote é uma transação única. |
+
+**Limites honestos:**
+
+- Um PIN numérico pode ser quebrado por força bruta **se** alguém extrair o banco do aparelho. O PBKDF2 torna isso lento, não impossível. A primeira barreira continua sendo o bloqueio de tela do celular.
+- O atraso após PIN errado é uma barreira de uso. Quem tem acesso às ferramentas de desenvolvedor contorna isso. A proteção real é a criptografia.
+- A assinatura na tela é um **registro de retirada** (quem, quando, com imagem da assinatura). Não é assinatura digital com certificado ICP-Brasil.
+- **Esqueceu o PIN = perdeu os dados**, a menos que tenha um backup com o PIN antigo. É de propósito.
+
+## LGPD / privacidade
+
+- **Minimização:** guarda só apto, bloco, nome na etiqueta (opcional), código da encomenda, nome de quem retirou e a assinatura. Nada de CPF, RG ou telefone.
+- **Dados só no aparelho:** não há servidor, analytics nem envio para terceiros.
+- **Retenção:** registros baixados são apagados automaticamente após o prazo configurado (padrão 180 dias). Pendentes nunca são apagados sozinhos.
+- **Transparência:** recomenda-se que o síndico informe os moradores (ex.: aviso no mural) que a retirada é registrada com nome e assinatura, por quanto tempo, e quem tem acesso.
+- A planilha exportada **não é cifrada**: trate como documento sensível.
+
+## Estrutura
+
+```
+src/
+  crypto/vault.ts        PIN → chave, cifra/decifra (Web Crypto)
+  db/database.ts         IndexedDB (idb), bloqueio por tentativas
+  db/session.ts          sessão desbloqueada: leitura/gravação cifrada, troca de PIN, retenção
+  db/backup.ts           exportar/validar/restaurar backup
+  domain/                regras puras (etiqueta, encomenda, CSV), testadas sem navegador
+  ui/                    telas Preact + leitor de código (ZXing, carregado sob demanda) + assinatura
+public/sw.js             service worker (offline), sem cache de dados
+public/_headers          cabeçalhos HTTP de segurança
+tests/                   Vitest (domínio, criptografia, persistência, backup)
+```
+
+## Próximos passos possíveis
+
+- Sincronizar entre aparelhos da portaria (troca de turno com celulares diferentes). Exige backend com autenticação, por exemplo Supabase com RLS.
+- Cadastro de moradores por apto para sugerir o apartamento a partir do nome da etiqueta.
+- Foto do pacote na chegada (prova de avaria).
