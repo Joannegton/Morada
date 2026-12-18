@@ -8,6 +8,7 @@ import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
+import { UnitListCard } from '../components/UnitListCard';
 import { PinField } from '../components/PinField';
 
 function formatDate(iso: string): string {
@@ -87,6 +88,8 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
       </div>
 
       <ContactsCard session={session} />
+
+      <UnitListCard session={session} />
 
       <div class="card stack" data-testid="resumo">
         <h3>Resumo</h3>

@@ -1,5 +1,6 @@
 import { UserError } from '../errors';
 import { cleanText, LIMITS, normalizeBlock } from './packages';
+import { normalizeUnitKeys } from './unit-list';
 import { DEFAULT_SETTINGS, type Settings } from './types';
 
 const MAX_FUTURE_MS = 365 * 24 * 3600 * 1000;
@@ -53,8 +54,19 @@ export function parseSettings(raw: unknown, mode: 'strict' | 'lenient'): Setting
   };
   const lastBackupAt = backupAt();
 
+  /** Lista de aptos: ausente ou vazia fica de fora; presente é validada e sempre devolvida normalizada. */
+  const unitList = (): string[] | undefined => {
+    const v = r.unitList;
+    if (v === undefined) return undefined;
+    const keys = normalizeUnitKeys(v);
+    if (keys === null) return invalid('unitList');
+    return keys.length > 0 ? keys : undefined;
+  };
+  const units = unitList();
+
   return {
     ...(lastBackupAt !== undefined && { lastBackupAt }),
+    ...(units !== undefined && { unitList: units }),
     retentionDays: int('retentionDays', 1, 3650),
     autoLockMinutes: int('autoLockMinutes', 1, 60),
     lastBlock: text('lastBlock', normalizeBlock),

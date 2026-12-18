@@ -50,6 +50,8 @@ export interface Settings {
   autoLockMinutes: number;
   /** Quando o último backup foi baixado (ISO). Ausente = nunca. */
   lastBackupAt?: string;
+  /** Aptos válidos do condomínio, como "BLOCO|APTO" (só números, nenhum dado de morador). Ausente = sem lista. */
+  unitList?: string[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {

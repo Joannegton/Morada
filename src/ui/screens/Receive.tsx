@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { DuplicatePackageError, type Session } from '../../db/session';
 import { normalizeManualCode, parseLabel, type ParsedLabel } from '../../domain/label';
-import { unitLabel } from '../../domain/packages';
+import { normalizeBlock, normalizeUnit, unitLabel } from '../../domain/packages';
 import { canUndoReceipt, isRecentReceipt, UNDO_WINDOW_MS } from '../../domain/same-unit';
+import { isUnitInList } from '../../domain/unit-list';
 import { CARRIER_LABEL, type Carrier } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { NoticeActions } from '../components/NoticeActions';
@@ -22,6 +23,7 @@ export function Receive({ session }: { session: Session }) {
   const form = useRef<HTMLFormElement>(null);
   // Último apto salvo e horário: só em memória, nunca persistido.
   const lastReceipt = useRef<{ id: string; block: string; unit: string; at: number } | null>(null);
+  const [askOutside, setAskOutside] = useState(false);
   const [sameUnit, setSameUnit] = useState<{ block: string; unit: string } | null>(null);
 
   // Timer só existe enquanto o "Desfazer" está visível; limpo ao trocar de registro ou desmontar.
@@ -49,6 +51,7 @@ export function Receive({ session }: { session: Session }) {
     feedback('ok');
     setJustSaved(null);
     setDraft(label);
+    setAskOutside(false);
     setUnit('');
     setRecipient('');
     // Janela avaliada na leitura da etiqueta ("recente na hora da leitura"): se o formulário ficar
@@ -62,6 +65,7 @@ export function Receive({ session }: { session: Session }) {
     if (!sameUnit) return;
     setBlock(sameUnit.block);
     setUnit(sameUnit.unit);
+    setAskOutside(false);
     setTimeout(() => form.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus(), 50);
   };
 
@@ -93,8 +97,26 @@ export function Receive({ session }: { session: Session }) {
     open(label);
   };
 
+  const list = session.settings.unitList;
+  const outside = !!list && list.length > 0 && !isUnitInList(list, block, unit);
+
+  /** Com lista preenchida, apto fora dela pede confirmação antes de gravar. */
+  const trySave = async () => {
+    if (outside && !askOutside) {
+      setAskOutside(true);
+      return;
+    }
+    await save();
+  };
+
+  const fixUnit = () => {
+    setAskOutside(false);
+    setTimeout(() => unitInput.current?.focus(), 50);
+  };
+
   const save = async () => {
     if (!draft) return;
+    setAskOutside(false);
     try {
       const saved = await session.receive({ ...draft, unit, block, recipientName: recipient });
       notify(`✓ ${unitLabel(saved)}`);
@@ -135,7 +157,10 @@ export function Receive({ session }: { session: Session }) {
               <input
                 ref={unitInput}
                 value={unit}
-                onInput={(e) => setUnit(e.currentTarget.value)}
+                onInput={(e) => {
+                  setUnit(e.currentTarget.value);
+                  setAskOutside(false);
+                }}
                 inputMode="numeric"
                 autoComplete="off"
                 maxLength={10}
@@ -144,7 +169,10 @@ export function Receive({ session }: { session: Session }) {
             </label>
             <label class="field field--small">
               Bloco
-              <input value={block} onInput={(e) => setBlock(e.currentTarget.value)} autoComplete="off" maxLength={10} />
+              <input value={block} onInput={(e) => {
+                  setBlock(e.currentTarget.value);
+                  setAskOutside(false);
+                }} autoComplete="off" maxLength={10} />
             </label>
           </div>
           <label class="field">
@@ -169,14 +197,30 @@ export function Receive({ session }: { session: Session }) {
               ))}
             </select>
           </label>
-          <div class="row">
-            <button type="button" class="btn btn--ghost" onClick={() => setDraft(null)}>
-              Descartar
-            </button>
-            <AsyncButton type="submit" class="btn btn--primary field--grow" onClick={save} disabled={!unit.trim()}>
-              Salvar
-            </AsyncButton>
-          </div>
+          {askOutside && outside ? (
+            <div class="stack" role="alert" data-testid="apto-fora">
+              <p>
+                <strong>Apto {unitLabel({ block: normalizeBlock(block), unit: normalizeUnit(unit) })} não está na lista. Salvar mesmo assim?</strong>
+              </p>
+              <div class="row">
+                <button type="button" class="btn field--grow" onClick={fixUnit}>
+                  Corrigir
+                </button>
+                <AsyncButton type="button" class="btn btn--primary field--grow" onClick={save}>
+                  Salvar mesmo assim
+                </AsyncButton>
+              </div>
+            </div>
+          ) : (
+            <div class="row">
+              <button type="button" class="btn btn--ghost" onClick={() => setDraft(null)}>
+                Descartar
+              </button>
+              <AsyncButton type="submit" class="btn btn--primary field--grow" onClick={trySave} disabled={!unit.trim()}>
+                Salvar
+              </AsyncButton>
+            </div>
+          )}
         </form>
       ) : (
         <>
