@@ -52,9 +52,11 @@ export function errorMessage(error: unknown): string {
 // ---------- sessão ----------
 
 /** Re-renderiza o componente sempre que a sessão mudar. */
-export function useSessionVersion(session: Session): void {
-  const [, force] = useReducer((x: number) => x + 1, 0);
+/** Re-renderiza quando a sessão muda; devolve um contador útil como dependência de useMemo. */
+export function useSessionVersion(session: Session): number {
+  const [version, force] = useReducer((x: number) => x + 1, 0);
   useEffect(() => session.subscribe(() => force(0)), [session]);
+  return version;
 }
 
 /**

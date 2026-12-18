@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { filterHistory, listBlocks } from '../../domain/history-filter';
 import { unitLabel } from '../../domain/packages';
@@ -8,14 +8,16 @@ import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../co
 const PAGE = 100;
 
 export function History({ session }: { session: Session }) {
-  useSessionVersion(session);
+  const version = useSessionVersion(session);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<PackageStatus | ''>('');
   const [block, setBlock] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const blocks = listBlocks(session.list());
-  const results = filterHistory(session.list(), { query, status, block });
+  // Evita refazer a lista e o filtro em renders que não mudam dados nem critérios.
+  const all = useMemo(() => session.list(), [session, version]);
+  const blocks = useMemo(() => listBlocks(all), [all]);
+  const results = useMemo(() => filterHistory(all, { query, status, block }), [all, query, status, block]);
 
   const opened = openId ? session.get(openId) : undefined;
   if (opened) return <Detail session={session} pkg={opened} onClose={() => setOpenId(null)} />;
@@ -28,7 +30,7 @@ export function History({ session }: { session: Session }) {
           type="search"
           value={query}
           onInput={(e) => setQuery(e.currentTarget.value)}
-          placeholder="Código, apto ou nome"
+          placeholder="Código, apto, nome ou quem retirou"
           autoComplete="off"
           aria-label="Buscar no histórico"
         />
@@ -66,7 +68,11 @@ export function History({ session }: { session: Session }) {
         ))}
       </ul>
       {results.length > PAGE && <p class="muted center">Mostrando {PAGE} de {results.length}. Refine a busca.</p>}
-      {results.length === 0 && <p class="muted center">Nada encontrado.</p>}
+      {results.length === 0 && (
+        <p class="muted center" role="status">
+          Nada encontrado.
+        </p>
+      )}
     </section>
   );
 }

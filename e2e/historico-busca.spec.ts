@@ -32,7 +32,7 @@ test('histórico: busca por quem retirou e filtro por bloco', async ({ page }) =
   await page.getByRole('button', { name: /Confirmar retirada/ }).click();
 
   await page.getByRole('button', { name: /Histórico/ }).click();
-  const busca = page.getByPlaceholder('Código, apto ou nome');
+  const busca = page.getByPlaceholder('Código, apto, nome ou quem retirou');
   const itens = page.locator('.list__button');
   await expect(itens).toHaveCount(2);
 
