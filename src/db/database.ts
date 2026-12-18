@@ -22,18 +22,30 @@ export interface PortariaSchema extends DBSchema {
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
+  contacts: { key: string; value: StoredRecord };
 }
 
 export type Db = IDBPDatabase<PortariaSchema>;
 
 export const DB_NAME = 'portaria-encomendas';
 
-export function openDatabase(name: string = DB_NAME): Promise<Db> {
-  return openDB<PortariaSchema>(name, 1, {
-    upgrade(db) {
-      db.createObjectStore('meta');
-      db.createObjectStore('packages', { keyPath: 'id' });
-      db.createObjectStore('signatures', { keyPath: 'id' });
+export const DB_VERSION = 2;
+
+/** Abre (e migra, por versão, sem tocar nos dados) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
+export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => void } = {}): Promise<Db> {
+  return openDB<PortariaSchema>(name, DB_VERSION, {
+    upgrade(db, oldVersion) {
+      if (oldVersion < 1) {
+        db.createObjectStore('meta');
+        db.createObjectStore('packages', { keyPath: 'id' });
+        db.createObjectStore('signatures', { keyPath: 'id' });
+      }
+      if (oldVersion < 2) {
+        db.createObjectStore('contacts', { keyPath: 'id' });
+      }
+    },
+    blocked() {
+      opts.onBlocked?.();
     },
   });
 }
@@ -56,10 +68,11 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
  * A trava não é reentrante; pegá-la aqui de novo travaria a própria aba.
  */
 export async function wipe(db: Db): Promise<void> {
-  await atomicWrite(db, ['meta', 'packages', 'signatures'], (tx, add) => {
+  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts'], (tx, add) => {
     add(tx.objectStore('meta').clear());
     add(tx.objectStore('packages').clear());
     add(tx.objectStore('signatures').clear());
+    add(tx.objectStore('contacts').clear());
   });
 }
 

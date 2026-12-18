@@ -9,6 +9,14 @@ export class UserError extends Error {
   }
 }
 
+/** Há telefones gravados que não decifram ou são inválidos; a saída é apagar todos. */
+export class UnreadableContactsError extends UserError {
+  constructor() {
+    super('Há telefones ilegíveis. Use "Apagar todos os telefones".');
+    this.name = 'UnreadableContactsError';
+  }
+}
+
 /** Outra janela trocou o PIN, restaurou ou apagou os dados: a sessão desta janela não vale mais. */
 export class VaultChangedError extends UserError {
   constructor() {

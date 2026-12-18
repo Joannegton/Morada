@@ -9,7 +9,7 @@ import {
   type TabCoordinator,
   type VaultChange,
 } from '../src/db/coordination';
-import { openDatabase, readLockout, readVaultHeader, watchClose, wipeAll, writeLockout, type Db } from '../src/db/database';
+import { DB_VERSION, openDatabase, readLockout, readVaultHeader, watchClose, wipeAll, writeLockout, type Db } from '../src/db/database';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
 import { attemptPin } from '../src/db/pin';
 import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
@@ -504,10 +504,58 @@ describe('watchClose', () => {
     const db = await openDatabase(name);
     const cb = vi.fn();
     const stop = watchClose(db, cb);
-    const upgraded = await openDB(name, 2, { upgrade() {} });
+    const upgraded = await openDB(name, DB_VERSION + 1, { upgrade() {} });
     expect(cb).toHaveBeenCalledTimes(1);
-    expect(upgraded.version).toBe(2);
+    expect(upgraded.version).toBe(DB_VERSION + 1);
     upgraded.close();
     stop();
   });
+});
+
+describe('telefones por apartamento em várias abas', () => {
+  const PHONE_A = '11987654321';
+  const PHONE_B = '1134567890';
+
+  it('salvo em A aparece em B', async () => {
+    const { a, b } = await twoTabs();
+    await a.saveContact('', '302', [{ phone: PHONE_A }]);
+    expect((await b.getContact('', '302'))?.entries).toEqual([{ phone: PHONE_A }]);
+    expect(await b.listContacts()).toHaveLength(1);
+  });
+
+  it('duas abas salvando o mesmo apto terminam com 1 registro', async () => {
+    const { db, a, b } = await twoTabs();
+    await Promise.all([a.saveContact('', '302', [{ phone: PHONE_A }]), b.saveContact('', '302', [{ phone: PHONE_B }])]);
+    expect(await db.count('contacts')).toBe(1);
+    expect(await a.listContacts()).toHaveLength(1);
+  });
+
+  it('PIN trocado em A: saveContact em B rejeita sem gravar', async () => {
+    const { db, a, b } = await twoTabs();
+    await a.changePin(NEW_PIN);
+    await expect(b.saveContact('', '302', [{ phone: PHONE_A }])).rejects.toBeInstanceOf(VaultChangedError);
+    expect(await db.count('contacts')).toBe(0);
+  });
+
+  it('contato salvo por outra aba entre a leitura e o commit da troca de PIN não fica na chave antiga', async () => {
+    const { db, a, b } = await twoTabs(() => passthroughCoordinator);
+    await a.saveContact('', '1', [{ phone: PHONE_A }]);
+    const original = crypto.subtle.encrypt.bind(crypto.subtle);
+    let fired = false;
+    vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...args: Parameters<typeof original>) => {
+      const aad = (args[0] as AesGcmParams).additionalData;
+      const context = aad ? new TextDecoder().decode(aad as BufferSource) : '';
+      if (!fired && context.startsWith('contact:')) {
+        fired = true; // A já leu tudo e está recifrando: B grava com a chave antiga agora
+        await b.saveContact('', '9', [{ phone: PHONE_B }]);
+      }
+      return original(...args);
+    });
+    await a.changePin(NEW_PIN);
+    vi.restoreAllMocks();
+    expect(fired).toBe(true);
+
+    const reopened = await expectAllReadable(db, NEW_PIN);
+    expect((await reopened.listContacts()).map((c) => c.unit)).toEqual(['1', '9']);
+  }, 30_000);
 });

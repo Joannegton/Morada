@@ -38,10 +38,14 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
   };
 
   const changePin = async () => {
-    await session.changePin(newPin);
+    const { droppedContacts: n } = await session.changePin(newPin);
     setNewPin('');
     setNewPin2('');
-    notify('PIN alterado. Backups antigos continuam com o PIN antigo.');
+    notify(
+      n > 0
+        ? `PIN alterado. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
+        : 'PIN alterado. Backups antigos continuam com o PIN antigo.',
+    );
   };
 
   return (

@@ -235,9 +235,10 @@ export async function restoreBackup(
 
   // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
   await coord.withWriteLock(() =>
-    atomicWrite(db, ['meta', 'packages', 'signatures'], (tx, add) => {
+    atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts'], (tx, add) => {
       const meta = tx.objectStore('meta');
       add(meta.clear());
+      add(tx.objectStore('contacts').clear()); // telefones de outro cofre não podem sobrar (backup v1 não os traz)
       add(tx.objectStore('packages').clear());
       add(tx.objectStore('signatures').clear());
       add(meta.put(backup.header, 'vault'));

@@ -1,6 +1,6 @@
 import { unwrap, type IDBPTransaction, type StoreNames } from 'idb';
 import type { VaultHeader } from '../crypto/vault';
-import type { Db, PortariaSchema } from './database';
+import type { Db, PortariaSchema, StoredRecord } from './database';
 
 export type StoreName = StoreNames<PortariaSchema>;
 export type WriteTx = IDBPTransaction<PortariaSchema, StoreName[], 'readwrite'>;
@@ -13,6 +13,17 @@ export type WriteTx = IDBPTransaction<PortariaSchema, StoreName[], 'readwrite'>;
 export interface VaultGuard {
   accept: (header: VaultHeader | undefined) => boolean;
   reject: () => Error;
+  /**
+   * Opcional: depois do cabeçalho, lê estes stores inteiros na mesma transação e só chama `fill`
+   * se `accept` aprovar (síncrono). Senão aborta e rejeita com `reject()`. Os stores devem estar na transação.
+   */
+  snapshot?: {
+    stores: StoreName[];
+    /** Chaves do store meta lidas uma a uma; os registros existentes entram em data.meta. */
+    metaKeys?: string[];
+    accept: (data: Record<string, StoredRecord[]>) => boolean;
+    reject: () => Error;
+  };
 }
 
 const noop = () => undefined;
@@ -44,17 +55,67 @@ export async function atomicWrite(
   try {
     if (guard) {
       await new Promise<void>((resolve, reject) => {
+        const fail = (e: Error) => {
+          tx.abort(); // antes de qualquer gravação
+          reject(e);
+        };
+        const proceed = () => {
+          try {
+            runFill();
+            resolve();
+          } catch (e) {
+            reject(e);
+          }
+        };
         const req = unwrap(tx.objectStore('meta')).get('vault');
         req.onerror = () => reject(req.error ?? new Error('Falha ao ler o cabeçalho.'));
         req.onsuccess = () => {
           try {
             if (!guard.accept(req.result as VaultHeader | undefined)) {
-              tx.abort(); // antes de qualquer gravação
-              reject(guard.reject());
+              fail(guard.reject());
               return;
             }
-            runFill();
-            resolve();
+            const snap = guard.snapshot;
+            if (!snap) {
+              proceed();
+              return;
+            }
+            const data: Record<string, StoredRecord[]> = {};
+            const metaKeys = snap.metaKeys ?? [];
+            if (metaKeys.length > 0) data.meta = [];
+            let pending = snap.stores.length + metaKeys.length;
+            if (pending === 0) {
+              proceed();
+              return;
+            }
+            const done = () => {
+              try {
+                if (--pending > 0) return;
+                if (!snap.accept(data)) {
+                  fail(snap.reject());
+                  return;
+                }
+                proceed();
+              } catch (e) {
+                reject(e);
+              }
+            };
+            for (const name of snap.stores) {
+              const r = unwrap(tx.objectStore(name)).getAll();
+              r.onerror = () => reject(r.error ?? new Error('Falha ao ler o banco.'));
+              r.onsuccess = () => {
+                data[name] = r.result as StoredRecord[];
+                done();
+              };
+            }
+            for (const k of metaKeys) {
+              const r = unwrap(tx.objectStore('meta')).get(k);
+              r.onerror = () => reject(r.error ?? new Error('Falha ao ler o banco.'));
+              r.onsuccess = () => {
+                if (r.result) data.meta!.push(r.result as StoredRecord);
+                done();
+              };
+            }
           } catch (e) {
             reject(e);
           }

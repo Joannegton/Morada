@@ -1,4 +1,4 @@
-import { UserError, VaultChangedError } from '../errors';
+import { UnreadableContactsError, UserError, VaultChangedError } from '../errors';
 import {
   createVault,
   decryptBytes,
@@ -18,20 +18,37 @@ import {
   markDelivered,
   cleanText,
   LIMITS,
+  normalizeBlock,
+  normalizeUnit,
+  unitKey,
   type NewPackageInput,
 } from '../domain/packages';
 import { DEFAULT_SETTINGS, type PackageRecord, type Settings } from '../domain/types';
 import { parseSettings } from '../domain/settings';
-import { atomicWrite, type StoreName, type WriteTx } from './atomic';
+import { normalizeContactEntries, parseContactRecord, pickLatestPerUnit, type ContactEntry, type ContactRecord } from '../domain/contacts';
+import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { readVaultHeader, wipe, type Db, type StoredRecord } from './database';
-import { pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import { attemptPin, lockedUntil, type PinAttempt } from './pin';
 
 export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
 
-async function sealPackage(key: CryptoKey, p: PackageRecord): Promise<StoredRecord> {
-  return { id: p.id, ...(await encryptJson(key, p, pkgContext(p.id))) };
+async function seal(key: CryptoKey, id: string, context: string, value: unknown): Promise<StoredRecord> {
+  return { id, ...(await encryptJson(key, value, context)) };
+}
+
+const sealPackage = (key: CryptoKey, p: PackageRecord) => seal(key, p.id, pkgContext(p.id), p);
+
+/** Interno: algo mudou no banco entre a leitura e o commit da troca de PIN. */
+class ChangedWhileRekeying extends Error {}
+
+/** Identifica o conteúdo cifrado (id + IV: cada gravação usa IV novo) para detectar mudança. */
+function fingerprint(records: StoredRecord[]): string {
+  return records
+    .map((r) => `${r.id}:${Array.from(r.iv, (b) => b.toString(16).padStart(2, '0')).join('')}`)
+    .sort()
+    .join(',');
 }
 
 export class DuplicatePackageError extends UserError {
@@ -117,6 +134,25 @@ export class Session {
     });
   }
 
+  /** Todos os apartamentos com telefone, ordenados por bloco e apto. Lê do banco a cada chamada. */
+  listContacts(): Promise<ContactRecord[]> {
+    return this.exclusive(async () =>
+      pickLatestPerUnit(await this.readContactsStrict()).sort(
+        (a, b) =>
+          a.block.localeCompare(b.block, 'pt-BR', { numeric: true }) ||
+          a.unit.localeCompare(b.unit, 'pt-BR', { numeric: true }),
+      ),
+    );
+  }
+
+  /** Tolerante: ignora registros ilegíveis (a tela não pode travar por causa deles). */
+  getContact(block: string, unit: string): Promise<ContactRecord | undefined> {
+    return this.exclusive(async () => {
+      const key = this.contactKey(block, unit);
+      return pickLatestPerUnit((await this.readContactsLenient()).records.filter((c) => unitKey(c.block, c.unit) === key))[0];
+    });
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -145,6 +181,53 @@ export class Session {
     return this.exclusive(() => this.writeSettings(patch));
   }
 
+  /** Grava os telefones do apto (lista vazia remove). Devolve o registro gravado, ou null se removeu. */
+  saveContact(block: string, unit: string, entries: ContactEntry[]): Promise<ContactRecord | null> {
+    return this.exclusive(async () => {
+      const key = this.contactKey(block, unit);
+      const clean = normalizeContactEntries(entries);
+      // Registros ilegíveis são ignorados (não dá para saber a que apto pertencem); "Apagar todos" os remove.
+      const same = (await this.readContactsLenient()).records.filter((c) => unitKey(c.block, c.unit) === key);
+      if (clean.length === 0) {
+        await this.deleteContacts(same);
+        return null;
+      }
+      const latest = pickLatestPerUnit(same)[0];
+      const record: ContactRecord = {
+        id: latest?.id ?? crypto.randomUUID(),
+        block: normalizeBlock(block),
+        unit: normalizeUnit(unit),
+        entries: clean,
+        updatedAt: new Date().toISOString(),
+      };
+      const sealed = await seal(this.key, record.id, contactContext(record.id), record);
+      const duplicates = same.filter((c) => c.id !== record.id);
+      await this.write(['contacts'], (tx, add) => {
+        add(tx.objectStore('contacts').put(sealed));
+        for (const d of duplicates) add(tx.objectStore('contacts').delete(d.id));
+      });
+      return record;
+    });
+  }
+
+  /** Apaga os telefones do apto (todos os registros dele). Idempotente. Ignora ilegíveis de outros aptos. */
+  removeContact(block: string, unit: string): Promise<void> {
+    return this.exclusive(async () => {
+      const key = this.contactKey(block, unit);
+      const { records } = await this.readContactsLenient();
+      await this.deleteContacts(records.filter((c) => unitKey(c.block, c.unit) === key));
+    });
+  }
+
+  /** Apaga todos os telefones sem ler nem decifrar nada (funciona mesmo com registros ilegíveis). */
+  clearContacts(): Promise<void> {
+    return this.exclusive(() =>
+      this.write(['contacts'], (tx, add) => {
+        add(tx.objectStore('contacts').clear());
+      }),
+    );
+  }
+
   receive(input: NewPackageInput): Promise<PackageRecord> {
     return this.exclusive(async () => {
       // Duplicidade conferida contra o banco (outra aba pode ter registrado a mesma etiqueta).
@@ -155,7 +238,7 @@ export class Session {
       const latest = await this.readSettings();
       if (record.block !== latest.lastBlock) {
         const nextSettings = { ...latest, lastBlock: record.block };
-        const sealedSettings = { id: SETTINGS_CONTEXT, ...(await encryptJson(this.key, nextSettings, SETTINGS_CONTEXT)) };
+        const sealedSettings = await seal(this.key, SETTINGS_CONTEXT, SETTINGS_CONTEXT, nextSettings);
         await this.write(['packages', 'meta'], (tx, add) => {
           add(tx.objectStore('packages').put(sealed));
           add(tx.objectStore('meta').put(sealedSettings, 'settings'));
@@ -245,39 +328,81 @@ export class Session {
    * Troca o PIN recifrando tudo com a chave nova, numa transação só, na fila de escrita.
    * Lê tudo do banco (não da memória): outra janela pode ter gravado desde que esta sessão abriu.
    */
-  async changePin(newPin: string): Promise<void> {
+  async changePin(newPin: string): Promise<{ droppedContacts: number }> {
     // PBKDF2 (lento) antes de entrar na trava: não segura as outras abas durante a derivação.
     const { header, key } = await createVault(newPin);
     return this.exclusive(async () => {
-      const oldKey = this.key;
-
-      const plainPackages: PackageRecord[] = [];
-      for (const r of await this.db.getAll('packages')) {
-        plainPackages.push(await decryptJson<PackageRecord>(oldKey, r, pkgContext(r.id)));
+      // Sem trava entre abas, outra janela pode gravar entre a leitura e o commit: a transação confere
+      // que nada mudou e, se mudou, relê tudo e tenta de novo uma vez.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await this.rekey(header, key);
+        } catch (e) {
+          if (!(e instanceof ChangedWhileRekeying)) throw e;
+          if (attempt >= 1) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
+        }
       }
-      const settingsNow = await this.readSettings();
-      const packages = await Promise.all(plainPackages.map((p) => sealPackage(key, p)));
-      const signatures: StoredRecord[] = [];
-      for (const s of await this.db.getAll('signatures')) {
-        const plain = await decryptBytes(oldKey, s, sigContext(s.id));
-        signatures.push({ id: s.id, ...(await encryptBytes(key, plain, sigContext(s.id))) });
-      }
-      const settings = { id: SETTINGS_CONTEXT, ...(await encryptJson(key, settingsNow, SETTINGS_CONTEXT)) };
+    });
+  }
 
-      await this.write(['meta', 'packages', 'signatures'], (tx, add) => {
+  /** Uma tentativa de troca de chave (dentro da fila): lê, recifra e grava com conferência no commit. */
+  private async rekey(header: VaultHeader, key: CryptoKey): Promise<{ droppedContacts: number }> {
+    const oldKey = this.key;
+    const rawPackages = await this.db.getAll('packages');
+    const rawSignatures = await this.db.getAll('signatures');
+    const rawContacts = await this.db.getAll('contacts');
+
+    const plainPackages: PackageRecord[] = [];
+    for (const r of rawPackages) {
+      plainPackages.push(await decryptJson<PackageRecord>(oldKey, r, pkgContext(r.id)));
+    }
+    // Telefone ilegível não trava a troca: é descartado (apagado na mesma transação) e contado.
+    const { records: plainContacts, unreadable } = await this.decryptContactsLenient(rawContacts);
+    const rawSettings = (await this.db.get('meta', 'settings')) as StoredRecord | undefined;
+    const settingsNow = await this.parseStoredSettings(rawSettings);
+    const packages = await Promise.all(plainPackages.map((p) => sealPackage(key, p)));
+    const signatures: StoredRecord[] = [];
+    for (const s of rawSignatures) {
+      const plain = await decryptBytes(oldKey, s, sigContext(s.id));
+      signatures.push({ id: s.id, ...(await encryptBytes(key, plain, sigContext(s.id))) });
+    }
+    const contacts: StoredRecord[] = [];
+    for (const c of plainContacts) {
+      contacts.push(await seal(key, c.id, contactContext(c.id), c));
+    }
+    const settings = await seal(key, SETTINGS_CONTEXT, SETTINGS_CONTEXT, settingsNow);
+
+    const seen: Record<string, string> = {
+      packages: fingerprint(rawPackages),
+      signatures: fingerprint(rawSignatures),
+      contacts: fingerprint(rawContacts),
+      meta: fingerprint(rawSettings ? [rawSettings] : []),
+    };
+    await this.write(
+      ['meta', 'packages', 'signatures', 'contacts'],
+      (tx, add) => {
         add(tx.objectStore('meta').put(header, 'vault'));
         add(tx.objectStore('meta').put(settings, 'settings'));
         for (const r of packages) add(tx.objectStore('packages').put(r));
         for (const r of signatures) add(tx.objectStore('signatures').put(r));
-      });
-      // só depois de confirmado: se falhar, a chave antiga e o estado em memória continuam valendo
-      this.key = key;
-      this.header = header;
-      this.packages = new Map(plainPackages.map((p) => [p.id, p]));
-      this.currentSettings = settingsNow;
-      this.coord.announce('pin-changed');
-      this.emit();
-    });
+        for (const r of contacts) add(tx.objectStore('contacts').put(r));
+        for (const r of unreadable) add(tx.objectStore('contacts').delete(r.id));
+      },
+      {
+        stores: ['packages', 'signatures', 'contacts'],
+        metaKeys: ['settings'],
+        accept: (data) => Object.keys(seen).every((name) => fingerprint(data[name] ?? []) === seen[name]),
+        reject: () => new ChangedWhileRekeying(),
+      },
+    );
+    // só depois de confirmado: se falhar, a chave antiga e o estado em memória continuam valendo
+    this.key = key;
+    this.header = header;
+    this.packages = new Map(plainPackages.map((p) => [p.id, p]));
+    this.currentSettings = settingsNow;
+    this.coord.announce('pin-changed');
+    this.emit();
+    return { droppedContacts: unreadable.length };
   }
 
   // ---------- internos ----------
@@ -333,10 +458,15 @@ export class Session {
    * Toda gravação da sessão: a transação inclui o store meta e confere o cabeçalho do cofre dentro dela
    * antes de gravar (fecha a janela entre a conferência e o commit quando não há trava entre abas).
    */
-  private write(stores: StoreName[], fill: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void): Promise<void> {
+  private write(
+    stores: StoreName[],
+    fill: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void,
+    snapshot?: VaultGuard['snapshot'],
+  ): Promise<void> {
     return atomicWrite(this.db, stores.includes('meta') ? stores : ['meta', ...stores], fill, {
       accept: (h) => !!h && sameVaultHeader(h, this.header),
       reject: () => this.invalidate(),
+      snapshot,
     });
   }
 
@@ -355,9 +485,51 @@ export class Session {
     return list;
   }
 
+  private contactKey(block: string, unit: string): string {
+    if (!normalizeUnit(unit)) throw new UserError('Informe o apartamento.');
+    return unitKey(block, unit);
+  }
+
+  /** Decifra e valida os contatos; o que não decifra, não valida ou tem id diferente da chave do store vai em `unreadable`. */
+  private async decryptContactsLenient(stored: StoredRecord[]): Promise<{ records: ContactRecord[]; unreadable: StoredRecord[] }> {
+    const records: ContactRecord[] = [];
+    const unreadable: StoredRecord[] = [];
+    for (const r of stored) {
+      try {
+        const record = parseContactRecord(await decryptJson<unknown>(this.key, r, contactContext(r.id)));
+        if (record.id !== r.id) throw new UserError('Contato inválido: id.');
+        records.push(record);
+      } catch {
+        unreadable.push(r);
+      }
+    }
+    return { records, unreadable };
+  }
+
+  private async readContactsLenient(): Promise<{ records: ContactRecord[]; unreadable: StoredRecord[] }> {
+    return this.decryptContactsLenient(await this.db.getAll('contacts'));
+  }
+
+  /** Estrita: qualquer registro ilegível vira UnreadableContactsError (a tela oferece apagar todos). */
+  private async readContactsStrict(): Promise<ContactRecord[]> {
+    const { records, unreadable } = await this.readContactsLenient();
+    if (unreadable.length > 0) throw new UnreadableContactsError();
+    return records;
+  }
+
+  private async deleteContacts(records: ContactRecord[]): Promise<void> {
+    if (records.length === 0) return;
+    await this.write(['contacts'], (tx, add) => {
+      for (const r of records) add(tx.objectStore('contacts').delete(r.id));
+    });
+  }
+
   /** Ajustes como estão no banco agora (outra janela pode ter mudado algo desde que a sessão abriu). */
   private async readSettings(): Promise<Settings> {
-    const stored = (await this.db.get('meta', 'settings')) as StoredRecord | undefined;
+    return this.parseStoredSettings((await this.db.get('meta', 'settings')) as StoredRecord | undefined);
+  }
+
+  private async parseStoredSettings(stored: StoredRecord | undefined): Promise<Settings> {
     return stored
       ? parseSettings(await decryptJson<unknown>(this.key, stored, SETTINGS_CONTEXT), 'lenient')
       : { ...DEFAULT_SETTINGS };
@@ -380,9 +552,9 @@ export class Session {
 
   private async writeSettings(patch: Partial<Settings>): Promise<void> {
     const next = { ...(await this.readSettings()), ...patch };
-    const sealed = await encryptJson(this.key, next, SETTINGS_CONTEXT);
+    const sealed = await seal(this.key, SETTINGS_CONTEXT, SETTINGS_CONTEXT, next);
     await this.write(['meta'], (tx, add) => {
-      add(tx.objectStore('meta').put({ id: SETTINGS_CONTEXT, ...sealed }, 'settings'));
+      add(tx.objectStore('meta').put(sealed, 'settings'));
     });
     this.currentSettings = next;
     this.emit();
