@@ -62,10 +62,14 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
   const summary = summarize(session.list(), now - summaryDays * 86_400_000, now);
 
   const changePin = async (currentPin: string) => {
-    await session.changePin(currentPin, newPin);
+    const { droppedContacts: n } = await session.changePin(currentPin, newPin);
     setNewPin('');
     setNewPin2('');
-    notify('PIN alterado. Backups antigos continuam com o PIN antigo.');
+    notify(
+      n > 0
+        ? `PIN alterado. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
+        : 'PIN alterado. Backups antigos continuam abrindo com o PIN antigo, mas não leem dados novos.',
+    );
   };
 
   return (
@@ -194,6 +198,7 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           label="Trocar PIN"
           ariaLabel="PIN atual para trocar o PIN"
           disabled={!newPin || !newPin2}
+          selfChecking
           validate={() => validateNewPin(newPin) ?? (newPin !== newPin2 ? 'Os PINs não conferem.' : null)}
           onConfirmed={changePin}
         />

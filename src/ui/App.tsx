@@ -54,10 +54,10 @@ function Root({ db }: { db: Db }) {
     if (migration.status === 'migrated' && migration.droppedContacts > 0) {
       notify(`${migration.droppedContacts} telefones ilegíveis foram descartados.`, 'error');
     }
-    if (migration.status === 'blocked') {
-      notify(`Há ${migration.count} registros corrompidos. Veja em Ajustes.`, 'error');
-    }
     const session = await Session.open(db, migration.keys);
+    if (session.unreadableCount > 0) {
+      notify(`Há ${session.unreadableCount} registros corrompidos. Veja em Ajustes.`, 'error');
+    }
     const purged = await session.purgeExpired();
     if (purged > 0) notify(`${purged} registros antigos removidos (prazo de retenção).`);
     setPhase({ name: 'operator', session });

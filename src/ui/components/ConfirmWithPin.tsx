@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { WrongPinError } from '../../crypto/vault';
 import type { Session } from '../../db/session';
 import { errorMessage, pinErrorText, useCountdown, useNotify } from '../common';
 import { PinField } from './PinField';
@@ -12,11 +13,15 @@ interface Props {
   /** Roda antes de tocar no PIN; devolve a mensagem de erro ou null. */
   validate?: () => string | null;
   disabled?: boolean;
+  /**
+   * A própria ação confere o PIN (lança WrongPinError e conta no bloqueio): não confere antes, para não derivar duas vezes.
+   */
+  selfChecking?: boolean;
   buttonClass?: string;
 }
 
 /** Campo "PIN atual" + botão: só executa a ação depois de conferir o PIN. */
-export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validate, disabled, buttonClass = 'btn' }: Props) {
+export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validate, disabled, selfChecking, buttonClass = 'btn' }: Props) {
   const notify = useNotify();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
@@ -36,20 +41,31 @@ export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validat
     const typed = pin;
     setPhase('checking');
     try {
-      let result;
-      try {
-        result = await session.checkPin(typed);
-      } finally {
-        setPin('');
-      }
-      if (!result.ok) {
-        setError(result.reason === 'wrong' ? pinErrorText(result) : 'Muitas tentativas. Aguarde.');
-        setWaitUntil(result.lockedUntil);
-        return;
+      if (!selfChecking) {
+        let result;
+        try {
+          result = await session.checkPin(typed);
+        } finally {
+          setPin('');
+        }
+        if (!result.ok) {
+          setError(result.reason === 'wrong' ? pinErrorText(result) : 'Muitas tentativas. Aguarde.');
+          setWaitUntil(result.lockedUntil);
+          return;
+        }
       }
       setPhase('running');
-      await onConfirmed(typed);
+      try {
+        await onConfirmed(typed);
+      } finally {
+        if (selfChecking) setPin('');
+      }
     } catch (e) {
+      if (selfChecking && e instanceof WrongPinError) {
+        setError('PIN incorreto.');
+        session.lockedUntil().then(setWaitUntil, () => {});
+        return;
+      }
       notify(errorMessage(e), 'error');
     } finally {
       setPhase('idle');

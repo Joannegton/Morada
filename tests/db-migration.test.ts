@@ -18,7 +18,6 @@ describe('esquema do banco (v3)', () => {
     expect(db.version).toBe(DB_VERSION);
     expect(DB_VERSION).toBe(3);
     expect([...db.objectStoreNames].sort()).toEqual(['contacts', 'meta', 'packages', 'signatures', 'sync']);
-    expect(await db.get('meta', 'needsVaultMigration')).toBe(true);
     expect(await db.count('sync')).toBe(0);
     expect((await readVaultHeader(db))!.version).toBe(1); // o upgrade não toca nos registros
     expect(await db.count('packages')).toBe(2);
@@ -32,7 +31,6 @@ describe('esquema do banco (v3)', () => {
   it('instalação nova cria os 5 stores e nenhuma marca de migração', async () => {
     const db = await openDatabase(`mig-${++n}`);
     expect([...db.objectStoreNames].sort()).toEqual(['contacts', 'meta', 'packages', 'signatures', 'sync']);
-    expect(await db.get('meta', 'needsVaultMigration')).toBeUndefined();
     db.close();
   });
 

@@ -8,6 +8,7 @@ import {
   keyOpensHeader,
   rewrapMaster,
   sameVaultHeader,
+  validateNewPin,
   WrongPinError,
   type Bytes,
   type VaultHeader,
@@ -33,7 +34,8 @@ import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './at
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { exportBackup, exportUnreadableCopy } from './backup';
 import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
-import { decryptContactsLenient, rekeyAll, scanUnreadable, type RekeyResult, type UnreadableRecord } from './rekey';
+import { decryptContactsLenient, rekeyAll, scan, scanUnreadable, type RekeyResult, type UnreadableRecord } from './rekey';
+import { parsePackage } from '../domain/package-parse';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import { attemptPin, lockedUntil, type PinAttempt } from './pin';
 
@@ -93,8 +95,16 @@ export class Session {
    * Vive só na memória da instância; nunca é persistido; zerado em dispose/wipe e na troca de PIN.
    */
   private cache = new Map<string, CachedPackage>();
-  /** Encomendas que não decifraram na última leitura completa (ficam fora da lista até o Reparar). */
-  private unreadablePackages = 0;
+  /**
+   * Ilegíveis por store (não decifram ou não validam). Ficam fora da lista até o Reparar. Atualizado na abertura e
+   * nas leituras seguintes de encomendas e telefones.
+   */
+  private unreadable: Record<'packages' | 'signatures' | 'contacts' | 'settings', number> = {
+    packages: 0,
+    signatures: 0,
+    contacts: 0,
+    settings: 0,
+  };
 
   private constructor(
     private readonly db: Db,
@@ -113,33 +123,26 @@ export class Session {
    */
   static async open(db: Db, keys: VaultKeys, coord: TabCoordinator = browserCoordinator()): Promise<Session> {
     const key = keys.data;
-    const tx = db.transaction(['meta', 'packages'], 'readonly');
-    const [header, stored, records] = await Promise.all([
-      tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
-      tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
-      tx.objectStore('packages').getAll(),
-      tx.done,
-    ]).then(([h, s, r]) => [h, s, r] as const);
+    const header = await readVaultHeader(db);
     if (!header || !(await keyOpensHeader(key, header))) throw new VaultChangedError();
-    const settings = stored
-      ? parseSettings(await decryptJson<unknown>(key, stored, SETTINGS_CONTEXT), 'lenient')
-      : { ...DEFAULT_SETTINGS };
-    const packages = new Map<string, PackageRecord>();
-    const cache = new Map<string, CachedPackage>();
-    let unreadable = 0;
-    for (const r of records) {
-      // Encomenda ilegível não impede abrir o app (o cofre v1 com registro corrompido segue em uso até o Reparar).
-      try {
-        const record = await decryptJson<PackageRecord>(key, r, pkgContext(r.id));
-        packages.set(r.id, record);
-        cache.set(r.id, cached(r, record));
-      } catch {
-        unreadable++;
+    const found = await scan(db, key);
+    let settings = found.settings;
+    if (!settings) {
+      // Ajustes ausentes, ou ilegíveis para a validação estrita: abre com o que der (padrão) e avisa.
+      settings = { ...DEFAULT_SETTINGS };
+      if (found.rawSettings) {
+        try {
+          settings = parseSettings(await decryptJson<unknown>(key, found.rawSettings, SETTINGS_CONTEXT), 'lenient');
+        } catch {
+          // ilegível de verdade: padrão
+        }
       }
     }
+    const packages = new Map(found.packageEntries.map((e) => [e.record.id, e.record]));
+    const cache = new Map(found.packageEntries.map((e) => [e.record.id, cached(e.stored, e.record)]));
     const session = new Session(db, key, packages, settings, settings.lastOperator, coord, header);
     session.cache = cache;
-    session.unreadablePackages = unreadable;
+    for (const u of found.unreadable) session.unreadable[u.store]++;
     return session;
   }
 
@@ -284,6 +287,7 @@ export class Session {
           add(tx.objectStore('meta').put(sealedSettings, 'settings'));
         });
         this.currentSettings = nextSettings;
+        this.unreadable.settings = 0;
       } else {
         await this.write(['packages'], (tx, add) => {
           add(tx.objectStore('packages').put(sealed));
@@ -335,7 +339,10 @@ export class Session {
     );
   }
 
-  /** Remove registros baixados há mais tempo que o prazo de retenção. Retorna quantos saíram. */
+  /**
+   * Remove registros baixados há mais tempo que o prazo de retenção. Retorna quantos saíram.
+   * Não toca em registros ilegíveis (não dá para saber a data deles); só o Reparar os apaga.
+   */
   purgeExpired(now = new Date()): Promise<number> {
     return this.exclusive(async () => {
       // Decide com o que está no banco agora: outra aba pode ter aumentado a retenção ou reaproveitado assinaturas.
@@ -376,9 +383,10 @@ export class Session {
     return this.header.version;
   }
 
-  /** Quantas encomendas não decifraram quando a sessão leu o banco (0 em condições normais). */
+  /** Total de registros ilegíveis (encomendas, assinaturas, telefones e ajustes); 0 em condições normais. */
   get unreadableCount(): number {
-    return this.unreadablePackages;
+    const u = this.unreadable;
+    return u.packages + u.signatures + u.contacts + u.settings;
   }
 
   /** Marca gravada pela migração quando há registros corrompidos (sem dado pessoal), ou null. */
@@ -387,26 +395,40 @@ export class Session {
   }
 
   /**
-   * Troca o PIN: só reembrulha M com a KEK do PIN novo. Nenhum registro é recifrado (IVs não mudam).
-   * As outras abas detectam pela comparação byte a byte do cabeçalho. Lança WrongPinError se
-   * `currentPin` não abrir o cofre.
+   * Troca o PIN. Confere o PIN atual aqui dentro (conta no bloqueio progressivo) e valida o novo.
+   * - Aparelho NÃO sincronizado (sem `meta['sync-config']`; hoje sempre): gera M novo e recifra tudo, como o v1 fazia.
+   *   Backups e PIN antigos não leem dados novos.
+   * - Aparelho sincronizado (ID-036): M precisa continuar o mesmo para os outros aparelhos; só reembrulha M com o
+   *   PIN novo (nenhum registro é recifrado, IVs não mudam). As outras abas detectam pelo cabeçalho (M2).
    */
-  async changePin(currentPin: string, newPin: string): Promise<void> {
-    const base = this.header;
-    if (base.version !== 2) {
-      throw new UserError('Repare os registros corrompidos antes de trocar o PIN.');
-    }
-    // PBKDF2 (lento) antes de entrar na trava: não segura as outras abas durante a derivação.
-    const next = await rewrapMaster(base, currentPin, newPin);
-    return this.exclusive(async () => {
-      if (!sameVaultHeader(base, this.header)) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
-      await this.write(['meta'], (tx, add) => {
-        add(tx.objectStore('meta').put(next, 'vault'));
+  async changePin(currentPin: string, newPin: string): Promise<{ droppedContacts: number }> {
+    const invalid = validateNewPin(newPin);
+    if (invalid) throw new UserError(invalid);
+    await this.verifyPin(currentPin);
+    if (await this.syncActive()) {
+      const base = this.header;
+      if (base.version !== 2) throw new UserError('Repare os registros corrompidos antes de trocar o PIN.');
+      // PBKDF2 (lento) antes de entrar na trava: não segura as outras abas durante a derivação.
+      const next = await rewrapMaster(base, currentPin, newPin);
+      await this.exclusive(async () => {
+        if (!sameVaultHeader(base, this.header)) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
+        await this.write(['meta'], (tx, add) => {
+          add(tx.objectStore('meta').put(next, 'vault'));
+        });
+        this.header = next;
+        this.coord.announce('pin-changed');
+        this.emit();
       });
-      this.header = next;
-      this.coord.announce('pin-changed');
-      this.emit();
-    });
+      return { droppedContacts: 0 };
+    }
+    const next = await createVault(newPin);
+    const done = await this.exclusive(() => this.rekey(next, false));
+    return { droppedContacts: done.droppedContacts };
+  }
+
+  /** Sincronização ligada neste aparelho? (ID-036 grava `meta['sync-config']`.) */
+  private async syncActive(): Promise<boolean> {
+    return (await this.db.get('meta', 'sync-config')) !== undefined;
   }
 
   /**
@@ -422,11 +444,16 @@ export class Session {
   }
 
   /**
-   * Reparar (N13): exige o PIN, descarta os registros ilegíveis e conclui a migração do cofre.
+   * Reparar (N13): exige o PIN e descarta os registros ilegíveis. No cofre v1 isso também conclui a migração
+   * (M novo); no v2 só apaga os ilegíveis (sem M novo, sem recifrar o resto). Encomenda cuja assinatura foi
+   * apagada mantém o status e ganha o evento "assinatura perdida (reparo)"; ajustes ilegíveis voltam ao padrão.
    * A tela oferece antes a cópia bruta (`exportUnreadableCopy`) e avisa que eles não entram no backup.
    */
-  repair(pin: string): Promise<{ droppedContacts: number; dropped: UnreadableRecord[] }> {
-    return this.renewLocalMaster(pin, { dropUnreadable: true });
+  async repair(pin: string): Promise<{ droppedContacts: number; dropped: UnreadableRecord[] }> {
+    await this.verifyPin(pin);
+    const next = this.header.version === 1 ? await createVault(pin) : undefined;
+    const done = await this.exclusive(() => this.rekey(next, true));
+    return { droppedContacts: done.droppedContacts, dropped: done.dropped };
   }
 
   /** Registros ilegíveis como estão no banco (cifrados). */
@@ -434,7 +461,7 @@ export class Session {
     return this.exclusive(() => scanUnreadable(this.db, this.key));
   }
 
-  /** Backup atual (v2) sem os registros ilegíveis, que não entram no arquivo. */
+  /** Backup atual (v2). Recusa se algo não decifra ou não valida (o arquivo não restauraria): use Reparar antes. */
   backup(): Promise<Blob> {
     return this.exclusive(() => exportBackup(this.db, this.key));
   }
@@ -454,7 +481,7 @@ export class Session {
   }
 
   /** Dentro da fila: recifra tudo com o cofre `next` e troca a chave desta sessão só depois do commit. */
-  private async rekey(next: Awaited<ReturnType<typeof createVault>>, dropUnreadable: boolean): Promise<RekeyResult> {
+  private async rekey(next: Awaited<ReturnType<typeof createVault>> | undefined, dropUnreadable: boolean): Promise<RekeyResult> {
     const result = await rekeyAll({
       db: this.db,
       oldKey: this.key,
@@ -463,15 +490,17 @@ export class Session {
       dropUnreadable,
       onHeaderMismatch: () => this.invalidate(),
     });
-    this.key = next.keys.data;
-    this.header = next.header;
+    if (next) {
+      this.key = next.keys.data;
+      this.header = next.header;
+    }
     this.packages = new Map(result.packages.map((p) => [p.record.id, p.record]));
-    // chave nova: IVs e tags antigos não valem; repovoa com os registros recifrados (IV novos)
+    // chave nova (ou registros regravados): repovoa o cache com os registros gravados
     this.cache = new Map(result.packages.map((p) => [p.record.id, cached(p.stored, p.record)]));
-    this.unreadablePackages = 0;
+    this.unreadable = { packages: 0, signatures: 0, contacts: 0, settings: 0 };
     this.currentSettings = result.settings;
-    this.operator = result.settings.lastOperator;
-    this.coord.announce('pin-changed');
+    if (next || result.settings.lastOperator) this.operator = result.settings.lastOperator;
+    if (next) this.coord.announce('pin-changed');
     this.emit();
     return result;
   }
@@ -578,7 +607,9 @@ export class Session {
       let entry = this.cache.get(r.id);
       if (!matches(entry, r)) {
         try {
-          entry = cached(r, await decryptJson<PackageRecord>(this.key, r, pkgContext(r.id)));
+          const record = parsePackage(await decryptJson<unknown>(this.key, r, pkgContext(r.id)));
+          if (record.id !== r.id) throw new UserError('id');
+          entry = cached(r, record);
         } catch {
           unreadable++; // ilegível: fica fora da lista (o Reparar trata)
           continue;
@@ -589,7 +620,7 @@ export class Session {
       list.push(entry.record);
     }
     if (cache.size !== this.cache.size) changed = true;
-    if (!this.disposed) this.unreadablePackages = unreadable;
+    if (!this.disposed) this.unreadable.packages = unreadable;
     return { list, cache, changed };
   }
 
@@ -599,7 +630,9 @@ export class Session {
   }
 
   private async readContactsLenient(): Promise<{ records: ContactRecord[]; unreadable: StoredRecord[] }> {
-    return decryptContactsLenient(this.key, await this.db.getAll('contacts'));
+    const r = await decryptContactsLenient(this.key, await this.db.getAll('contacts'));
+    if (!this.disposed) this.unreadable.contacts = r.unreadable.length;
+    return r;
   }
 
   /** Estrita: qualquer registro ilegível vira UnreadableContactsError (a tela oferece apagar todos). */
@@ -622,9 +655,12 @@ export class Session {
   }
 
   private async parseStoredSettings(stored: StoredRecord | undefined): Promise<Settings> {
-    return stored
-      ? parseSettings(await decryptJson<unknown>(this.key, stored, SETTINGS_CONTEXT), 'lenient')
-      : { ...DEFAULT_SETTINGS };
+    if (!stored) return { ...DEFAULT_SETTINGS };
+    try {
+      return parseSettings(await decryptJson<unknown>(this.key, stored, SETTINGS_CONTEXT), 'lenient');
+    } catch {
+      return { ...DEFAULT_SETTINGS }; // ilegível: segue com o padrão; a próxima gravação ou o Reparar a substitui
+    }
   }
 
   /** Encomenda como está no banco agora; sincroniza o mapa em memória (some, se outra janela removeu). */
@@ -637,7 +673,11 @@ export class Session {
     }
     let entry = this.cache.get(id);
     if (!matches(entry, stored)) {
-      entry = cached(stored, await decryptJson<PackageRecord>(this.key, stored, pkgContext(id)));
+      try {
+        entry = cached(stored, parsePackage(await decryptJson<unknown>(this.key, stored, pkgContext(id))));
+      } catch {
+        throw new UserError('Encomenda ilegível. Use Reparar em Ajustes.');
+      }
       this.cache.set(id, entry);
     }
     if (this.packages.get(id) !== entry.record) {
@@ -653,6 +693,7 @@ export class Session {
     await this.write(['meta'], (tx, add) => {
       add(tx.objectStore('meta').put(sealed, 'settings'));
     });
+    this.unreadable.settings = 0;
     this.currentSettings = next;
     this.emit();
   }

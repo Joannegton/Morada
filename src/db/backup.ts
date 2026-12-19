@@ -9,7 +9,7 @@ import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './cont
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
-import { decryptContactsLenient, type UnreadableRecord } from './rekey';
+import type { UnreadableRecord } from './rekey';
 
 /**
  * Backup = cópia dos registros JÁ CIFRADOS + cabeçalho do cofre.
@@ -135,13 +135,14 @@ export function exportUnreadableCopy(records: UnreadableRecord[]): Blob {
 }
 
 /**
- * `key`: com a chave de dados, registros que não decifram ficam FORA do arquivo (avisado na tela de Reparar);
- * sem ela, exporta tudo como está.
+ * `key`: com a chave de dados, o conjunto exportado passa pela MESMA verificação da restauração (sem gravar) antes
+ * de sair; se algo não decifra ou não valida, recusa em vez de gerar um arquivo que não restaura.
+ * Sem a chave, exporta tudo como está (sem verificar).
  */
 export async function exportBackup(db: Db, key?: CryptoKey): Promise<Blob> {
   // Retrato único: uma transação só, para nunca misturar dados de antes e depois de uma troca de PIN.
   const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts'], 'readonly');
-  let [header, settings, packages, signatures, contacts] = await Promise.all([
+  const [header, settings, packages, signatures, contacts] = await Promise.all([
     tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
     tx.objectStore('packages').getAll(),
@@ -150,27 +151,6 @@ export async function exportBackup(db: Db, key?: CryptoKey): Promise<Blob> {
     tx.done,
   ]).then(([h, s, p, g, c]) => [h, s, p, g, c] as const);
   if (!header) throw new UserError('Nada para exportar.');
-  if (key) {
-    const unreadable = new Set<StoredRecord>();
-    for (const r of packages) {
-      try {
-        await decryptBytes(key, r, pkgContext(r.id));
-      } catch {
-        unreadable.add(r);
-      }
-    }
-    for (const r of signatures) {
-      try {
-        await decryptBytes(key, r, sigContext(r.id));
-      } catch {
-        unreadable.add(r);
-      }
-    }
-    for (const r of (await decryptContactsLenient(key, contacts)).unreadable) unreadable.add(r);
-    packages = packages.filter((r) => !unreadable.has(r));
-    signatures = signatures.filter((r) => !unreadable.has(r));
-    contacts = contacts.filter((r) => !unreadable.has(r));
-  }
   const file: BackupFile = {
     format: FORMAT,
     version: BACKUP_VERSION,
@@ -181,7 +161,15 @@ export async function exportBackup(db: Db, key?: CryptoKey): Promise<Blob> {
     signatures: signatures.map(ser),
     contacts: contacts.map(ser),
   };
-  return new Blob([JSON.stringify(file)], { type: 'application/json' });
+  const text = JSON.stringify(file);
+  if (key) {
+    try {
+      await verifyRecords(key, parseBackup(text));
+    } catch {
+      throw new UserError('Há registros corrompidos. Use Reparar em Ajustes antes de baixar o backup.');
+    }
+  }
+  return new Blob([text], { type: 'application/json' });
 }
 
 export interface ParsedBackup {

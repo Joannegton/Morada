@@ -11,8 +11,9 @@ import {
   type VaultKeys,
 } from '../crypto/vault';
 import { parseContactRecord, type ContactRecord } from '../domain/contacts';
+import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
-import { DEFAULT_SETTINGS, type PackageRecord, type Settings } from '../domain/types';
+import { DEFAULT_SETTINGS, SIGNATURE_LOST_DETAIL, type PackageRecord, type Settings } from '../domain/types';
 import { atomicWrite } from './atomic';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import type { Db, StoredRecord } from './database';
@@ -35,7 +36,7 @@ export interface UnreadableRecord {
 /** Há encomendas, assinaturas ou ajustes ilegíveis e a operação não foi autorizada a descartá-los. */
 export class UnreadableRecordsError extends UserError {
   constructor(public readonly records: UnreadableRecord[]) {
-    super(`Há ${records.length} registros corrompidos.`);
+    super(`Há ${records.length} registros corrompidos. Use Reparar em Ajustes.`);
     this.name = 'UnreadableRecordsError';
   }
 }
@@ -70,12 +71,15 @@ export async function decryptContactsLenient(
   return { records, unreadable };
 }
 
-interface Scan {
+export interface Scan {
+  /** Encomendas legíveis (decifram e passam no parse estrito), com o registro cifrado de onde vieram. */
+  packageEntries: { record: PackageRecord; stored: StoredRecord }[];
   rawPackages: StoredRecord[];
   rawSignatures: StoredRecord[];
   rawContacts: StoredRecord[];
   rawSettings: StoredRecord | undefined;
   packages: PackageRecord[];
+  /** Ids das assinaturas legíveis. */
   signatures: { id: string; bytes: Bytes }[];
   contacts: ContactRecord[];
   settings: Settings | null; // null: não existe ou ilegível
@@ -83,7 +87,7 @@ interface Scan {
 }
 
 /** Retrato único do banco (uma transação) decifrado com `key`; o que não decifra vai em `unreadable`. */
-async function scan(db: Db, key: CryptoKey): Promise<Scan> {
+export async function scan(db: Db, key: CryptoKey): Promise<Scan> {
   const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts'], 'readonly');
   const [rawSettings, rawPackages, rawSignatures, rawContacts] = await Promise.all([
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
@@ -95,9 +99,14 @@ async function scan(db: Db, key: CryptoKey): Promise<Scan> {
 
   const unreadable: UnreadableRecord[] = [];
   const packages: PackageRecord[] = [];
+  const packageEntries: Scan['packageEntries'] = [];
   for (const r of rawPackages) {
     try {
-      packages.push(await decryptJson<PackageRecord>(key, r, pkgContext(r.id)));
+      // Mesma validação estrita da restauração de backup: o que ela recusaria é tratado como ilegível.
+      const record = parsePackage(await decryptJson<unknown>(key, r, pkgContext(r.id)));
+      if (record.id !== r.id) throw new UserError('id');
+      packages.push(record);
+      packageEntries.push({ record, stored: r });
     } catch {
       unreadable.push({ store: 'packages', record: r });
     }
@@ -115,12 +124,13 @@ async function scan(db: Db, key: CryptoKey): Promise<Scan> {
   let settings: Settings | null = null;
   if (rawSettings) {
     try {
-      settings = parseSettings(await decryptJson<unknown>(key, rawSettings, SETTINGS_CONTEXT), 'lenient');
+      // Estrita, como na restauração de backup: ajustes que ela recusaria viram ilegíveis (o app usa o padrão).
+      settings = parseSettings(await decryptJson<unknown>(key, rawSettings, SETTINGS_CONTEXT), 'strict');
     } catch {
       unreadable.push({ store: 'settings', record: rawSettings });
     }
   }
-  return { rawPackages, rawSignatures, rawContacts, rawSettings, packages, signatures, contacts, settings, unreadable };
+  return { packageEntries, rawPackages, rawSignatures, rawContacts, rawSettings, packages, signatures, contacts, settings, unreadable };
 }
 
 /** Todos os registros ilegíveis com `key` (inclusive telefones), como estão no banco. */
@@ -133,10 +143,16 @@ export interface RekeyArgs {
   oldKey: CryptoKey;
   /** Cabeçalho que o banco deve ter agora (conferido byte a byte dentro da transação). */
   expected: VaultHeader;
-  next: { header: VaultHeaderV2; keys: VaultKeys };
+  /**
+   * Cofre novo: recifra tudo com `next.keys` e grava `next.header`.
+   * Ausente: modo "no lugar" (Reparar no cofre v2): mantém a chave e o cabeçalho e só apaga os ilegíveis.
+   */
+  next?: { header: VaultHeaderV2; keys: VaultKeys };
   /**
    * false: encomenda, assinatura ou ajustes ilegíveis abortam com UnreadableRecordsError (nada é gravado).
    * true: são descartados (Reparar). Telefones ilegíveis são sempre descartados e contados.
+   * Ao descartar, encomenda que referencia assinatura que não existe mais perde a referência, mantém o
+   * status e ganha o evento "assinatura perdida (reparo)"; ajustes ilegíveis são regravados com o padrão.
    */
   dropUnreadable: boolean;
   /** Erro para quando o cabeçalho do banco já não é o esperado (outra janela trocou o cofre). */
@@ -144,7 +160,7 @@ export interface RekeyArgs {
 }
 
 export interface RekeyResult {
-  /** Encomendas já recifradas, com o registro cifrado que foi gravado (para o cache da sessão). */
+  /** Encomendas legíveis depois da operação, com o registro cifrado gravado (para o cache da sessão). */
   packages: { record: PackageRecord; stored: StoredRecord }[];
   settings: Settings;
   droppedContacts: number;
@@ -161,17 +177,43 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
   const s = await scan(a.db, a.oldKey);
   const blocking = s.unreadable.filter((u) => u.store !== 'contacts');
   if (blocking.length > 0 && !a.dropUnreadable) throw new UnreadableRecordsError(blocking);
-  const newKey = a.next.keys.data;
+  const inPlace = !a.next;
+  const newKey = a.next?.keys.data ?? a.oldKey;
 
+  // Referência pendente: assinatura que não decifrou (e foi descartada) deixa de ser citada pela encomenda.
+  const keptSignatures = new Set(s.signatures.map((g) => g.id));
+  const fixed = new Set<string>();
+  const now = new Date().toISOString();
+  const entries = s.packageEntries.map((e) => {
+    const p = e.record;
+    if (!a.dropUnreadable || !p.signatureId || keptSignatures.has(p.signatureId)) return { ...e, changed: false };
+    fixed.add(p.id);
+    const record: PackageRecord = {
+      ...p,
+      events: [...p.events, { at: now, by: 'reparo', action: 'reparo', detail: SIGNATURE_LOST_DETAIL }],
+    };
+    delete record.signatureId;
+    return { record, stored: e.stored, changed: true };
+  });
   const packages = await Promise.all(
-    s.packages.map(async (record) => ({ record, stored: await seal(newKey, record.id, pkgContext(record.id), record) })),
+    entries.map(async (e) =>
+      inPlace && !e.changed ? { record: e.record, stored: e.stored } : { record: e.record, stored: await seal(newKey, e.record.id, pkgContext(e.record.id), e.record) },
+    ),
   );
   const signatures: StoredRecord[] = [];
-  for (const g of s.signatures) signatures.push({ id: g.id, ...(await encryptBytes(newKey, g.bytes, sigContext(g.id))) });
   const contacts: StoredRecord[] = [];
-  for (const c of s.contacts) contacts.push(await seal(newKey, c.id, contactContext(c.id), c));
+  if (!inPlace) {
+    for (const g of s.signatures) signatures.push({ id: g.id, ...(await encryptBytes(newKey, g.bytes, sigContext(g.id))) });
+    for (const c of s.contacts) contacts.push(await seal(newKey, c.id, contactContext(c.id), c));
+  }
+  const settingsLost = s.unreadable.some((u) => u.store === 'settings');
   const settings = s.settings ?? { ...DEFAULT_SETTINGS };
-  const sealedSettings = s.settings ? await seal(newKey, SETTINGS_CONTEXT, SETTINGS_CONTEXT, s.settings) : null;
+  const sealedSettings =
+    s.settings && !inPlace
+      ? await seal(newKey, SETTINGS_CONTEXT, SETTINGS_CONTEXT, s.settings)
+      : settingsLost
+        ? await seal(newKey, SETTINGS_CONTEXT, SETTINGS_CONTEXT, settings) // ajustes ilegíveis: regrava o padrão
+        : null;
 
   const seen: Record<string, string> = {
     packages: fingerprint(s.rawPackages),
@@ -184,16 +226,16 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     ['meta', 'packages', 'signatures', 'contacts'],
     (tx, add) => {
       const meta = tx.objectStore('meta');
-      add(meta.put(a.next.header, 'vault'));
+      if (a.next) add(meta.put(a.next.header, 'vault'));
       if (sealedSettings) add(meta.put(sealedSettings, 'settings'));
-      add(meta.delete('needsVaultMigration'));
       add(meta.delete('migrationBlocked'));
-      for (const p of packages) add(tx.objectStore('packages').put(p.stored));
+      packages.forEach((p, i) => {
+        if (!inPlace || entries[i]!.changed) add(tx.objectStore('packages').put(p.stored));
+      });
       for (const r of signatures) add(tx.objectStore('signatures').put(r));
       for (const r of contacts) add(tx.objectStore('contacts').put(r));
       for (const u of s.unreadable) {
-        if (u.store === 'settings') add(meta.delete('settings'));
-        else add(tx.objectStore(u.store).delete(u.record.id));
+        if (u.store !== 'settings') add(tx.objectStore(u.store).delete(u.record.id));
       }
     },
     {

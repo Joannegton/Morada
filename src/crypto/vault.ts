@@ -22,7 +22,7 @@ const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const VERIFIER_TEXT = 'portaria-encomendas:verificador:v1';
 const VERIFIER_AAD = 'vault-verifier';
-const MASTER_AAD = 'vault-master:v2';
+const MASTER_AAD_PREFIX = 'vault-master:v2:';
 const MASTER_BYTES = 32;
 const KEY_ID_BYTES = 16;
 const INFO_DATA = 'pe:data:v1';
@@ -110,15 +110,20 @@ export async function deriveKey(pin: string, salt: Bytes, iterations: number): P
   );
 }
 
-/** KEK do cofre v2: embrulha/desembrulha M. Não extraível. */
-async function deriveKek(pin: string, salt: Bytes, iterations: number): Promise<CryptoKey> {
+/** KEK do cofre v2 (não extraível), só com os usos necessários em cada fluxo. */
+async function deriveKek(pin: string, salt: Bytes, iterations: number, usages: KeyUsage[]): Promise<CryptoKey> {
   return crypto.subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     await pbkdf2Material(pin),
     { name: 'AES-GCM', length: 256 },
     false,
-    ['encrypt', 'decrypt', 'unwrapKey'],
+    usages,
   );
+}
+
+/** AAD do embrulho de M: amarra o papel (v2) e o salt, para não trocar o embrulho de um cabeçalho por outro. */
+function masterAad(salt: Bytes): string {
+  return MASTER_AAD_PREFIX + Array.from(salt, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function hkdf(info: string) {
@@ -190,7 +195,7 @@ async function sealNewMaster(
 ): Promise<{ header: VaultHeaderV2; keys: Required<VaultKeys> }> {
   const m = randomBytes(MASTER_BYTES);
   try {
-    const wrapped = await encryptBytes(kek, m, MASTER_AAD);
+    const wrapped = await encryptBytes(kek, m, masterAad(salt));
     const master = await crypto.subtle.importKey('raw', m, 'HKDF', false, ['deriveKey', 'deriveBits']);
     const keys = await deriveUseKeys(master);
     const verifier = await encryptBytes(keys.data, encoder.encode(VERIFIER_TEXT), VERIFIER_AAD);
@@ -203,7 +208,7 @@ async function sealNewMaster(
 /** Cofre novo (v2) com M aleatório. Também é a base do "M local novo": salt novo e M novo. */
 export async function createVault(pin: string): Promise<{ header: VaultHeaderV2; keys: Required<VaultKeys> }> {
   const salt = randomBytes(SALT_BYTES);
-  return sealNewMaster(await deriveKek(pin, salt, KDF_ITERATIONS), salt, KDF_ITERATIONS);
+  return sealNewMaster(await deriveKek(pin, salt, KDF_ITERATIONS, ['encrypt']), salt, KDF_ITERATIONS);
 }
 
 /**
@@ -225,14 +230,14 @@ export async function openVault(pin: string, header: VaultHeader): Promise<Vault
     if (!(await keyOpensHeader(key, header))) throw new WrongPinError();
     return { data: key };
   }
-  const kek = await deriveKek(pin, header.salt, header.iterations);
+  const kek = await deriveKek(pin, header.salt, header.iterations, ['unwrapKey']);
   let master: CryptoKey;
   try {
     master = await crypto.subtle.unwrapKey(
       'raw',
       header.wrapped.data,
       kek,
-      { name: 'AES-GCM', iv: header.wrapped.iv, additionalData: aadOf(MASTER_AAD) },
+      { name: 'AES-GCM', iv: header.wrapped.iv, additionalData: aadOf(masterAad(header.salt)) },
       'HKDF',
       false,
       ['deriveKey', 'deriveBits'],
@@ -250,17 +255,17 @@ export async function openVault(pin: string, header: VaultHeader): Promise<Vault
  * keyId e verificador não mudam; nenhum registro é recifrado. M em bytes só aqui, zerado no fim.
  */
 export async function rewrapMaster(header: VaultHeaderV2, currentPin: string, newPin: string): Promise<VaultHeaderV2> {
-  const oldKek = await deriveKek(currentPin, header.salt, header.iterations);
+  const oldKek = await deriveKek(currentPin, header.salt, header.iterations, ['decrypt']);
   let m: Bytes;
   try {
-    m = await decryptBytes(oldKek, header.wrapped, MASTER_AAD);
+    m = await decryptBytes(oldKek, header.wrapped, masterAad(header.salt));
   } catch {
     throw new WrongPinError();
   }
   try {
     const salt = randomBytes(SALT_BYTES);
-    const newKek = await deriveKek(newPin, salt, KDF_ITERATIONS);
-    const wrapped = await encryptBytes(newKek, m, MASTER_AAD);
+    const newKek = await deriveKek(newPin, salt, KDF_ITERATIONS, ['encrypt']);
+    const wrapped = await encryptBytes(newKek, m, masterAad(salt));
     return { ...header, salt, iterations: KDF_ITERATIONS, wrapped };
   } finally {
     m.fill(0);

@@ -23,8 +23,8 @@ export interface MigrationBlocked {
 
 export interface PortariaSchema extends DBSchema {
   meta: {
-    key: 'vault' | 'lockout' | 'settings' | 'needsVaultMigration' | 'migrationBlocked';
-    value: VaultHeader | LockoutState | StoredRecord | MigrationBlocked | boolean;
+    key: 'vault' | 'lockout' | 'settings' | 'migrationBlocked' | 'sync-config';
+    value: VaultHeader | LockoutState | StoredRecord | MigrationBlocked;
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
@@ -42,7 +42,7 @@ export const DB_VERSION = 3;
 /** Abre (e migra o esquema, por versão, sem tocar nos registros) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
 export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => void } = {}): Promise<Db> {
   return openDB<PortariaSchema>(name, DB_VERSION, {
-    upgrade(db, oldVersion, _newVersion, tx) {
+    upgrade(db, oldVersion) {
       if (oldVersion < 1) {
         db.createObjectStore('meta');
         db.createObjectStore('packages', { keyPath: 'id' });
@@ -53,13 +53,7 @@ export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => v
       }
       if (oldVersion < 3) {
         db.createObjectStore('sync');
-        // Cofre v1 existente: a migração para o v2 roda no próximo desbloqueio. O upgrade não toca nos registros.
-        if (oldVersion >= 1) {
-          const meta = tx.objectStore('meta');
-          void meta.get('vault').then((header) => {
-            if (header) void meta.put(true, 'needsVaultMigration');
-          });
-        }
+        // Cofre v1 existente: a migração para o v2 roda no próximo desbloqueio (cabeçalho com version 1). O upgrade não toca nos registros.
       }
     },
     blocked() {

@@ -1,9 +1,9 @@
 import { UserError } from '../errors';
-import type { Carrier, EventAction, PackageEvent, PackageRecord, PackageStatus } from './types';
+import { SIGNATURE_LOST_DETAIL, type Carrier, type EventAction, type PackageEvent, type PackageRecord, type PackageStatus } from './types';
 
 const CARRIERS: readonly string[] = ['mercado_livre', 'correios', 'outra'];
 const STATUSES: readonly string[] = ['aguardando', 'entregue', 'devolvido', 'cancelado'];
-const ACTIONS: readonly string[] = ['recebido', 'apto_alterado', 'entregue', 'devolvido', 'cancelado'];
+const ACTIONS: readonly string[] = ['recebido', 'apto_alterado', 'entregue', 'devolvido', 'cancelado', 'reparo'];
 
 const bad = (field: string): UserError => new UserError(`Encomenda inválida: ${field}.`);
 
@@ -96,5 +96,9 @@ export function parsePackage(raw: unknown): PackageRecord {
     throw bad('deliveredAt');
   }
   if (status === 'entregue' && pickedUpBy === undefined) throw bad('pickedUpBy');
+  // Entrega sem assinatura só é aceita quando o Reparar registrou que ela foi perdida.
+  if (status === 'entregue' && signatureId === undefined && !p.events.some((e) => e.action === 'reparo' && e.detail === SIGNATURE_LOST_DETAIL)) {
+    throw bad('signatureId');
+  }
   return p;
 }

@@ -115,7 +115,6 @@ describe('migração v1 -> v2', () => {
     expect(out.status).toBe('migrated');
     const header = (await readVaultHeader(db))!;
     expect(header.version).toBe(2);
-    expect(await db.get('meta', 'needsVaultMigration')).toBeUndefined();
     await expect(decryptBytes(keys.data, (await db.getAll('signatures'))[0]!, 'sig:sig-1')).rejects.toBeDefined();
 
     const s = await Session.open(db, await openVault(V1_PIN, header), C);
@@ -176,7 +175,7 @@ describe('migração v1 -> v2', () => {
     // o app abre e funciona em v1, sem a encomenda corrompida
     const s = await Session.open(db, keys, C);
     expect(s.vaultVersion).toBe(1);
-    expect(s.unreadableCount).toBe(1);
+    expect(s.unreadableCount).toBe(2); // encomenda + assinatura
     await s.setOperator('Ana');
     await s.receive(input('V1OK'));
     expect(s.list().map((p) => p.code).sort()).toEqual(['ML1', 'ML2', 'V1OK']);
@@ -246,12 +245,98 @@ describe('Reparar (N13)', () => {
     db.close();
   });
 
-  it('exportBackup com a chave deixa os ilegíveis fora do arquivo', async () => {
+  it('exportBackup recusa enquanto houver ilegível (o arquivo não restauraria) e funciona depois do Reparar', async () => {
     const { db, keys } = await v1Db({ corruptPackages: 1 });
     await migrateVault(db, keys, C);
     const s = await Session.open(db, keys, C);
+    await expect(s.backup()).rejects.toThrow('Use Reparar em Ajustes antes de baixar o backup');
+    await s.repair(V1_PIN);
     const backup = parseBackup(await (await s.backup()).text());
     expect(backup.packages.map((p) => p.id).sort()).toEqual(['pkg-1', 'pkg-2']);
+    db.close();
+  });
+
+  it('round-trip com assinatura ilegível: recusa antes; depois do Reparar mantém o status, registra o evento e restaura', async () => {
+    const { db, keys } = await v1Db({ corruptSignatures: 0 });
+    await migrateVault(db, keys, C);
+    const s = await Session.open(db, await openVault(V1_PIN, (await readVaultHeader(db))!), C);
+    const sig = (await db.get('signatures', 'sig-1'))!;
+    const bad = new Uint8Array(sig.data);
+    bad[0]! ^= 1;
+    await db.put('signatures', { id: sig.id, iv: sig.iv, data: bad.buffer });
+    const again = await Session.open(db, await openVault(V1_PIN, (await readVaultHeader(db))!), C);
+    expect(again.unreadableCount).toBe(1);
+    await expect(again.backup()).rejects.toThrow('Reparar');
+    const headerBefore = (await readVaultHeader(db))!;
+    const r = await again.repair(V1_PIN);
+    expect(r.dropped).toHaveLength(1);
+    expect(sameVaultHeader(headerBefore, (await readVaultHeader(db))!)).toBe(true); // v2: sem M novo
+    const p = again.get('pkg-1')!;
+    expect(p.status).toBe('entregue');
+    expect(p.signatureId).toBeUndefined();
+    expect(p.events.at(-1)).toMatchObject({ action: 'reparo', detail: 'assinatura perdida (reparo)' });
+    expect(again.unreadableCount).toBe(0);
+    void s;
+
+    const dest = await openDatabase(`v2-${++n}`);
+    const restored = await restoreBackup(dest, parseBackup(await (await again.backup()).text()), V1_PIN, C);
+    const rs = await Session.open(dest, restored, C);
+    expect(rs.get('pkg-1')?.status).toBe('entregue');
+    db.close();
+    dest.close();
+  });
+
+  it('entregue sem assinatura só é aceito pelo parse com o evento do Reparar', async () => {
+    const { parsePackage } = await import('../src/domain/package-parse');
+    const base = {
+      id: 'x', code: 'C', carrier: 'outra', block: '', unit: '1', recipientName: 'M', status: 'entregue',
+      receivedAt: new Date().toISOString(), receivedBy: 'A', deliveredAt: new Date().toISOString(), pickedUpBy: 'J', events: [],
+    };
+    expect(() => parsePackage(base)).toThrow();
+    const ev = { at: new Date().toISOString(), by: 'reparo', action: 'reparo', detail: 'assinatura perdida (reparo)' };
+    expect(parsePackage({ ...base, events: [ev] }).signatureId).toBeUndefined();
+  });
+
+  it('ajustes ilegíveis: o app abre com o padrão, avisa, o backup recusa e o Reparar regrava o padrão', async () => {
+    const { db, keys } = await v1Db();
+    await migrateVault(db, keys, C);
+    const header = (await readVaultHeader(db))!;
+    const ks = await openVault(V1_PIN, header);
+    const raw = (await db.get('meta', 'settings')) as { id: string; iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+    await db.put('meta', { id: raw.id, iv: raw.iv, data: new Uint8Array(raw.data.byteLength).buffer }, 'settings');
+    const s = await Session.open(db, ks, C);
+    expect(s.unreadableCount).toBe(1);
+    expect(s.settings.retentionDays).toBe(180);
+    await expect(s.backup()).rejects.toThrow('Reparar');
+    await s.repair(V1_PIN);
+    expect(s.unreadableCount).toBe(0);
+    await expect(s.backup()).resolves.toBeDefined();
+    const reopened = await Session.open(db, ks, C);
+    expect(reopened.unreadableCount).toBe(0);
+    db.close();
+  });
+
+  it('encomenda que decifra mas falha no parse estrito: backup recusa e o Reparar a trata como ilegível', async () => {
+    const { db, keys } = await v1Db();
+    await migrateVault(db, keys, C);
+    const ks = await openVault(V1_PIN, (await readVaultHeader(db))!);
+    const { encryptJson } = await import('../src/crypto/vault');
+    await db.put('packages', { id: 'odd', ...(await encryptJson(ks.data, { id: 'odd', status: 'nada' }, 'pkg:odd')) });
+    const s = await Session.open(db, ks, C);
+    expect(s.unreadableCount).toBe(1);
+    await expect(s.backup()).rejects.toThrow('Reparar');
+    await s.repair(V1_PIN);
+    expect(await db.count('packages')).toBe(2);
+    await expect(s.backup()).resolves.toBeDefined();
+    db.close();
+  });
+
+  it('fresh: id ilegível dá mensagem clara', async () => {
+    const { db, keys } = await v1Db({ corruptPackages: 1 });
+    await migrateVault(db, keys, C);
+    const s = await Session.open(db, keys, C);
+    await s.setOperator('Ana');
+    await expect(s.moveToUnit('bad-pkg-0', '', '1')).rejects.toThrow('Encomenda ilegível');
     db.close();
   });
 });
@@ -265,36 +350,64 @@ describe('troca de PIN no cofre v2', () => {
     return { db, a, b };
   }
 
-  it('não muda nenhum IV nem registro; só o cabeçalho', async () => {
-    const { db, a } = await two();
-    const p = await a.receive(input('IV1'));
-    await a.deliver([p.id], 'João', V1_PNG);
-    await a.saveContact('', '5', [{ phone: '11987654321' }]);
+  async function seeded() {
+    const r = await two();
+    const p = await r.a.receive(input('IV1'));
+    await r.a.deliver([p.id], 'João', V1_PNG);
+    await r.a.saveContact('', '5', [{ phone: '11987654321' }]);
     const snap = async () => ({
-      packages: await db.getAll('packages'),
-      signatures: await db.getAll('signatures'),
-      contacts: await db.getAll('contacts'),
-      settings: await db.get('meta', 'settings'),
+      packages: await r.db.getAll('packages'),
+      signatures: await r.db.getAll('signatures'),
+      contacts: await r.db.getAll('contacts'),
+      settings: await r.db.get('meta', 'settings'),
     });
+    return { ...r, snap };
+  }
+
+  it('sem sincronização: M novo e tudo recifrado; PIN e backup antigos não leem dados novos', async () => {
+    const { db, a, snap } = await seeded();
     const before = await snap();
-    const headerBefore = (await readVaultHeader(db))!;
+    const headerBefore = (await readVaultHeader(db)) as VaultHeaderV2;
+    const old = parseBackup(await (await exportBackup(db)).text());
     await a.changePin(PIN, NEW_PIN);
-    expect(await snap()).toEqual(before);
-    const headerAfter = (await readVaultHeader(db))! as VaultHeaderV2;
-    expect(sameVaultHeader(headerBefore, headerAfter)).toBe(false);
-    expect(headerAfter.keyId).toEqual((headerBefore as VaultHeaderV2).keyId);
+    const after = await snap();
+    expect(after.packages[0]!.iv).not.toEqual(before.packages[0]!.iv);
+    const headerAfter = (await readVaultHeader(db)) as VaultHeaderV2;
+    expect(headerAfter.keyId).not.toEqual(headerBefore.keyId);
     await expect(openVault(PIN, headerAfter)).rejects.toBeInstanceOf(WrongPinError);
+    // o backup antigo abre com o PIN antigo, mas a chave dele não lê os registros novos
+    const oldKeys = await restoreBackup(await openDatabase(`v2-${++n}`), old, PIN, C);
+    await expect(decryptBytes(oldKeys.data, after.signatures[0]!, `sig:${after.signatures[0]!.id}`)).rejects.toBeDefined();
     const again = await Session.open(db, await openVault(NEW_PIN, headerAfter), C);
     expect(again.list()).toHaveLength(1);
-    await a.receive(input('IV2')); // a própria sessão segue válida
+    await a.receive(input('IV2'));
     db.close();
   });
 
-  it('PIN atual errado é recusado e não grava', async () => {
+  it('com sincronização ativa: só reembrulha M (nenhum IV muda; keyId e verificador iguais)', async () => {
+    const { db, a, snap } = await seeded();
+    await db.put('meta', { id: 'sync-config', iv: new Uint8Array(12), data: new ArrayBuffer(16) }, 'sync-config');
+    const before = await snap();
+    const headerBefore = (await readVaultHeader(db)) as VaultHeaderV2;
+    await a.changePin(PIN, NEW_PIN);
+    expect(await snap()).toEqual(before);
+    const headerAfter = (await readVaultHeader(db)) as VaultHeaderV2;
+    expect(sameVaultHeader(headerBefore, headerAfter)).toBe(false);
+    expect(headerAfter.keyId).toEqual(headerBefore.keyId);
+    expect(headerAfter.verifier).toEqual(headerBefore.verifier);
+    await expect(openVault(PIN, headerAfter)).rejects.toBeInstanceOf(WrongPinError);
+    expect((await Session.open(db, await openVault(NEW_PIN, headerAfter), C)).list()).toHaveLength(1);
+    db.close();
+  });
+
+  it('PIN atual errado soma falha no bloqueio; PIN novo fraco é recusado antes', async () => {
     const { db, a } = await two();
-    const before = (await readVaultHeader(db))!;
     await expect(a.changePin('111222', NEW_PIN)).rejects.toBeInstanceOf(WrongPinError);
-    expect(await readVaultHeader(db)).toEqual(before);
+    expect((await readLockout(db)).failures).toBe(1);
+    await expect(a.changePin(PIN, '123456')).rejects.toBeInstanceOf(UserError);
+    expect((await readLockout(db)).failures).toBe(1);
+    await a.changePin(PIN, NEW_PIN);
+    expect((await readLockout(db)).failures).toBe(0);
     db.close();
   });
 

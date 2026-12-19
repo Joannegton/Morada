@@ -263,9 +263,9 @@ describe('trava de escrita', () => {
     const { db, a, b } = await twoTabs(makeCoord);
     const original = IDBObjectStore.prototype.put;
     let late: Promise<unknown> | undefined;
-    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
       // A já está dentro da seção crítica, gravando o cabeçalho novo; B tenta gravar agora.
-      late = b.receive(input('S1')).catch((e: unknown) => e);
+      if (args[1] === 'vault' && !late) late = b.receive(input('S1')).catch((e: unknown) => e);
       return original.apply(this, args as Parameters<typeof original>);
     });
     await a.changePin(PIN, NEW_PIN);

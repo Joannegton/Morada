@@ -40,7 +40,7 @@ test('trocar PIN: atual errado é rejeitado, certo troca e o antigo deixa de val
   await expect(c.getByPlaceholder('Repita o novo PIN')).toHaveValue(NOVO_PIN);
 
   await tentar(c, 'Trocar PIN', PIN);
-  await expect(page.getByRole('status')).toContainText('PIN alterado. Backups antigos continuam com o PIN antigo.');
+  await expect(page.getByRole('status')).toContainText('PIN alterado. Backups antigos continuam abrindo com o PIN antigo, mas não leem dados novos.');
   await expect(c.getByPlaceholder('Novo PIN', { exact: true })).toHaveValue('');
   await expect(c.getByPlaceholder('Repita o novo PIN')).toHaveValue('');
 

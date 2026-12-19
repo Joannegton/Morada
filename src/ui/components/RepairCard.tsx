@@ -1,50 +1,28 @@
 import { useEffect, useState } from 'preact/hooks';
-import { WrongPinError } from '../../crypto/vault';
 import type { Session } from '../../db/session';
-import { AsyncButton, downloadBlob, fileStamp, useNotify } from '../common';
-import { PinField } from './PinField';
+import { downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
+import { ConfirmWithPin } from './ConfirmWithPin';
 
-/** Aparece só quando há registros corrompidos. Reparar pede o PIN e antes oferece a cópia bruta cifrada. */
+/** Aparece só quando há registros corrompidos. Baixar a cópia e Reparar pedem o PIN. */
 export function RepairCard({ session }: { session: Session }) {
   const notify = useNotify();
-  const [count, setCount] = useState(0);
+  const version = useSessionVersion(session); // recalcula quando a sessão muda
   const [open, setOpen] = useState(false);
-  const [pin, setPin] = useState('');
-  const [error, setError] = useState('');
+  const [mark, setMark] = useState(0);
 
   useEffect(() => {
     let alive = true;
-    (async () => {
-      const mark = await session.migrationBlock();
-      const n = mark ? mark.count : session.unreadableCount;
-      if (alive) setCount(n);
-    })().catch(() => {});
+    session.migrationBlock().then(
+      (m) => alive && setMark(m ? m.count : 0),
+      () => {},
+    );
     return () => {
       alive = false;
     };
-  }, [session]);
+  }, [session, version]);
 
+  const count = Math.max(session.unreadableCount, mark);
   if (count === 0) return null;
-
-  const download = async () => {
-    downloadBlob(await session.exportUnreadableCopy(), `registros-ilegiveis_${fileStamp()}.json`);
-  };
-
-  const repair = async () => {
-    setError('');
-    const typed = pin;
-    try {
-      const r = await session.repair(typed);
-      setCount(0);
-      setOpen(false);
-      notify(`Reparado. ${r.dropped.length + r.droppedContacts} registro(s) removido(s).`);
-    } catch (e) {
-      if (e instanceof WrongPinError) return setError('PIN incorreto.');
-      throw e;
-    } finally {
-      setPin('');
-    }
-  };
 
   return (
     <div class="card stack card--danger">
@@ -59,16 +37,27 @@ export function RepairCard({ session }: { session: Session }) {
           <p class="warning">
             Esses registros não entram no backup e serão apagados deste aparelho. Baixe a cópia antes, se quiser guardá-los.
           </p>
-          <AsyncButton onClick={download}>Baixar cópia dos registros ilegíveis</AsyncButton>
-          <PinField value={pin} onInput={setPin} placeholder="PIN atual" ariaLabel="PIN atual para reparar" />
-          {error && (
-            <p class="error" role="alert">
-              {error}
-            </p>
-          )}
-          <AsyncButton class="btn btn--danger" onClick={repair} disabled={!pin}>
-            Apagar ilegíveis e reparar
-          </AsyncButton>
+          <ConfirmWithPin
+            session={session}
+            label="Baixar cópia dos registros ilegíveis"
+            ariaLabel="PIN atual para baixar a cópia"
+            onConfirmed={async () => {
+              downloadBlob(await session.exportUnreadableCopy(), `registros-ilegiveis_${fileStamp()}.json`);
+            }}
+          />
+          <ConfirmWithPin
+            session={session}
+            label="Apagar ilegíveis e reparar"
+            ariaLabel="PIN atual para reparar"
+            buttonClass="btn btn--danger"
+            selfChecking
+            onConfirmed={async (pin) => {
+              const r = await session.repair(pin);
+              setOpen(false);
+              setMark(0);
+              notify(`Reparado. ${r.dropped.length + r.droppedContacts} registro(s) removido(s).`);
+            }}
+          />
         </>
       )}
     </div>
