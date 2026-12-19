@@ -35,7 +35,9 @@ test('ID-009: lista de aptos pede confirmação só para apto fora dela', async 
   // Fora da lista: confirmação; Corrigir volta ao campo.
   await abrirRecebimento(page, 'LST002', '1010');
   await page.getByRole('button', { name: 'Salvar', exact: true }).click();
-  await expect(page.getByTestId('apto-fora')).toContainText('Apto Bl. A · Apto 1010 não está na lista. Salvar mesmo assim?');
+  await expect(page.getByTestId('apto-fora')).toContainText('Bl. A · Apto 1010 não está na lista. Salvar mesmo assim?');
+  await expect(page.getByTestId('apto-fora')).not.toContainText('Apto Bl.');
+  await expect(page.getByRole('button', { name: 'Corrigir' })).toBeFocused();
   await page.getByRole('button', { name: 'Corrigir' }).click();
   await expect(page.getByTestId('apto-fora')).toHaveCount(0);
   await expect(page.getByLabel('Apartamento')).toBeFocused();
@@ -48,6 +50,14 @@ test('ID-009: lista de aptos pede confirmação só para apto fora dela', async 
   await page.getByRole('button', { name: 'Salvar', exact: true }).click();
   await page.getByRole('button', { name: 'Salvar mesmo assim' }).click();
   await expect(page.locator('section.notice')).toContainText('Apto 555');
+
+  // Sem bloco: "Apto 1010 não está na lista..."
+  await abrirRecebimento(page, 'LST005', '1010');
+  await page.getByLabel('Bloco').fill('');
+  await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+  await expect(page.getByTestId('apto-fora')).toContainText('Apto 1010 não está na lista. Salvar mesmo assim?');
+  await page.getByRole('button', { name: 'Salvar mesmo assim' }).click();
+  await expect(page.locator('section.notice')).toContainText('Apto 1010');
 
   // Limpar a lista (com confirmação): volta a salvar direto.
   await irParaAjustes(page);

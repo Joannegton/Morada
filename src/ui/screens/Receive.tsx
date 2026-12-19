@@ -24,6 +24,7 @@ export function Receive({ session }: { session: Session }) {
   // Último apto salvo e horário: só em memória, nunca persistido.
   const lastReceipt = useRef<{ id: string; block: string; unit: string; at: number } | null>(null);
   const [askOutside, setAskOutside] = useState(false);
+  const fixButton = useRef<HTMLButtonElement>(null);
   const [sameUnit, setSameUnit] = useState<{ block: string; unit: string } | null>(null);
 
   // Timer só existe enquanto o "Desfazer" está visível; limpo ao trocar de registro ou desmontar.
@@ -104,6 +105,7 @@ export function Receive({ session }: { session: Session }) {
   const trySave = async () => {
     if (outside && !askOutside) {
       setAskOutside(true);
+      setTimeout(() => fixButton.current?.focus(), 0);
       return;
     }
     await save();
@@ -169,10 +171,15 @@ export function Receive({ session }: { session: Session }) {
             </label>
             <label class="field field--small">
               Bloco
-              <input value={block} onInput={(e) => {
+              <input
+                value={block}
+                onInput={(e) => {
                   setBlock(e.currentTarget.value);
                   setAskOutside(false);
-                }} autoComplete="off" maxLength={10} />
+                }}
+                autoComplete="off"
+                maxLength={10}
+              />
             </label>
           </div>
           <label class="field">
@@ -200,15 +207,15 @@ export function Receive({ session }: { session: Session }) {
           {askOutside && outside ? (
             <div class="stack" role="alert" data-testid="apto-fora">
               <p>
-                <strong>Apto {unitLabel({ block: normalizeBlock(block), unit: normalizeUnit(unit) })} não está na lista. Salvar mesmo assim?</strong>
+                <strong>{unitLabel({ block: normalizeBlock(block), unit: normalizeUnit(unit) })} não está na lista. Salvar mesmo assim?</strong>
               </p>
               <div class="row">
-                <button type="button" class="btn field--grow" onClick={fixUnit}>
-                  Corrigir
-                </button>
-                <AsyncButton type="button" class="btn btn--primary field--grow" onClick={save}>
+                <AsyncButton type="button" class="btn btn--ghost" onClick={save}>
                   Salvar mesmo assim
                 </AsyncButton>
+                <button ref={fixButton} type="button" class="btn btn--primary field--grow" onClick={fixUnit}>
+                  Corrigir
+                </button>
               </div>
             </div>
           ) : (

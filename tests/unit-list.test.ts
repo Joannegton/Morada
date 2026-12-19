@@ -88,3 +88,14 @@ describe('Settings.unitList', () => {
     expect(s.retentionDays).toBe(90);
   });
 });
+
+describe('isUnitInList', () => {
+  it('compara normalizado: zeros à esquerda e bloco minúsculo', () => {
+    const list = ['A|302', '|10'];
+    expect(isUnitInList(list, 'A', '0302')).toBe(true);
+    expect(isUnitInList(list, 'a', '302')).toBe(true);
+    expect(isUnitInList(list, 'A', '3020')).toBe(false);
+    expect(isUnitInList(list, '', '010')).toBe(true);
+    expect(isUnitInList(list, 'a', '10')).toBe(false);
+  });
+});

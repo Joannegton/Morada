@@ -32,10 +32,7 @@ export function UnitListCard({ session }: { session: Session }) {
   return (
     <div class="card stack">
       <h3>Apartamentos do condomínio (opcional)</h3>
-      <p class="muted">
-        Só bloco e apto, um por linha (ex.: A-101 ou 101). Nenhum dado de morador. Ao receber um apto fora da lista, o
-        app pede confirmação.
-      </p>
+      <p class="muted">Um por linha: A-101 (bloco e apto) ou 101 (sem bloco). Só números, nenhum dado de morador.</p>
       <p>
         <strong>{count > 0 ? `${count} aptos na lista` : 'Sem lista'}</strong>
       </p>
