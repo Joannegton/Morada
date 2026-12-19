@@ -32,6 +32,7 @@ import { parseSettings } from '../domain/settings';
 import { normalizeContactEntries, parseContactRecord, pickLatestPerUnit, type ContactEntry, type ContactRecord } from '../domain/contacts';
 import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
+import { createBackupKey } from '../crypto/backup-key';
 import { exportBackup, exportUnreadableCopy } from './backup';
 import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
 import { decryptContactsLenient, rekeyAll, scan, scanUnreadable, type RekeyResult, type UnreadableRecord } from './rekey';
@@ -472,9 +473,15 @@ export class Session {
     return this.exclusive(() => scanUnreadable(this.db, this.key));
   }
 
-  /** Backup atual (v2). Recusa se algo não decifra ou não valida (o arquivo não restauraria): use Reparar antes. */
-  backup(): Promise<Blob> {
-    return this.exclusive(() => exportBackup(this.db, this.key));
+  /**
+   * Backup atual (v3): exige o PIN (a chave de backup nova é embrulhada por ele) e o confere, contando no bloqueio.
+   * Recusa se algo não decifra ou não valida (o arquivo não restauraria): use Reparar antes.
+   */
+  async backup(pin: string): Promise<Blob> {
+    await this.verifyPin(pin);
+    const expected = this.header; // cofre de quando o PIN foi conferido
+    const backupKey = await createBackupKey(pin); // PBKDF2 antes da trava
+    return this.exclusive(() => exportBackup(this.db, this.key, backupKey, { expected }));
   }
 
   /** Arquivo com os bytes cifrados dos registros ilegíveis, exatamente como estão no banco. */

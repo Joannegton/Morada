@@ -71,9 +71,9 @@ test('ID-023: Avisar em "Na portaria" (2 pacotes), copiar, compartilhar e retira
 
   await page.getByRole('button', { name: /Na portaria/ }).click();
   await expect(page.getByRole('button', { name: 'Copiar lista geral' })).toBeVisible();
-  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' }).click();
+  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302', exact: true }).click();
 
-  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302' });
+  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302', exact: true });
   await expect(dialogo).toContainText('2 encomendas');
   const texto = 'Há 2 encomendas na portaria para o Bl. A · Apto 302.';
   const link = dialogo.getByRole('link', { name: 'WhatsApp (escolher contato)' });
@@ -94,7 +94,7 @@ test('ID-023: Avisar em "Na portaria" (2 pacotes), copiar, compartilhar e retira
 
   // Tocar no apto continua levando à retirada.
   await page.locator('.list__button').first().click();
-  await expect(page.getByRole('heading', { name: 'Bl. A · Apto 302' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bl. A · Apto 302', exact: true })).toBeVisible();
 });
 
 const cardTel = (page: Page) => page.locator('.card', { hasText: 'Telefones dos apartamentos (opcional)' });
@@ -140,9 +140,9 @@ test('ID-022/023: telefones cadastrados viram links, foco, Esc e volta ao "escol
   await expect(c.getByText('(11) 3456-7890')).toBeVisible();
 
   await page.getByRole('button', { name: /Na portaria/ }).click();
-  const botao = page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' });
+  const botao = page.getByRole('button', { name: 'Avisar Bl. A · Apto 302', exact: true });
   await botao.click();
-  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302' });
+  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302', exact: true });
   const dois = dialogo.getByRole('link');
   await expect(dois).toHaveCount(2);
   await expect(dois.nth(0)).toHaveText('WhatsApp · Ana');
@@ -166,6 +166,6 @@ test('ID-022/023: telefones cadastrados viram links, foco, Esc e volta ao "escol
   await c.getByRole('button', { name: 'Apagar todos os telefones' }).click();
   await expect(c.getByText('Nenhum telefone cadastrado.')).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: /Na portaria/ }).click();
-  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' }).click();
+  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('link')).toHaveText('WhatsApp (escolher contato)');
 });

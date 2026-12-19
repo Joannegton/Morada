@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { decryptJson, encryptBytes, encryptJson, openVault, WrongPinError } from '../src/crypto/vault';
 import { openDatabase, readVaultHeader } from '../src/db/database';
 import { initializeVault, Session } from '../src/db/session';
-import { exportBackup, InvalidBackupError, MAX_BACKUP_CONTACTS, parseBackup, restoreBackup, type ParsedBackup } from '../src/db/backup';
+import { openBackupKey, type BackupKeyHeader } from '../src/crypto/backup-key';
+import { countUnsentChanges, InvalidBackupError, MAX_BACKUP_CONTACTS, parseBackup, restoreBackup, type ParsedBackup } from '../src/db/backup';
+import { exportV3 } from './helpers/backup-fixtures';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from '../src/db/contexts';
 import { DEFAULT_SETTINGS } from '../src/domain/types';
 
@@ -15,12 +17,31 @@ const input = { code: 'ML1', carrier: 'mercado_livre' as const, block: '', unit:
 
 async function makeBackup(): Promise<{ key: CryptoKey; backup: ParsedBackup }> {
   const db = await freshDb();
-  const key = await initializeVault(db, PIN);
-  const session = await Session.open(db, key);
+  const session = await Session.open(db, await initializeVault(db, PIN));
   await session.setOperator('Ana');
   const p = await session.receive(input);
   await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
-  return { key: key.data, backup: parseBackup(await (await exportBackup(db)).text()) };
+  return bundle(await exportV3(db, PIN));
+}
+
+/** Chave de backup (BK) do arquivo e o contexto AAD do v3, para os testes forjarem registros autênticos. */
+async function bundle(blob: Blob): Promise<{ key: CryptoKey; backup: ParsedBackup }> {
+  const backup = parseBackup(await blob.text());
+  return { key: await openBackupKey(PIN, backup.header as BackupKeyHeader), backup };
+}
+const V3 = (c: string) => `backup:v3:${c}`;
+
+/** Refaz a lista autenticada (manifest) depois de o teste mexer nos registros: assim o teste exercita a validação do conteúdo. */
+async function resign(key: CryptoKey, b: ParsedBackup): Promise<void> {
+  const ids = (l: { id: string }[]) => l.map((r) => r.id).sort();
+  const manifest = {
+    createdAt: b.createdAt,
+    settings: b.settings !== null,
+    packages: ids(b.packages),
+    signatures: ids(b.signatures),
+    contacts: ids(b.contacts),
+  };
+  b.manifest = await encryptJson(key, manifest, V3('manifest'));
 }
 
 async function destinationWithData() {
@@ -52,7 +73,8 @@ describe('restauração de backup: validação antes de apagar', () => {
     ['autoLockMinutes 0', { autoLockMinutes: 0 }],
   ])('recusa ajustes autênticos com forma inválida: %s', async (_nome, value) => {
     const { key, backup } = await makeBackup();
-    backup.settings = { id: 'settings', ...(await encryptJson(key, value, SETTINGS_CONTEXT)) };
+    backup.settings = { id: 'settings', ...(await encryptJson(key, value, V3(SETTINGS_CONTEXT))) };
+    await resign(key, backup);
     const { dest, p, header } = await destinationWithData();
     await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
     await expectDestinationIntact(dest, p.id, header);
@@ -60,7 +82,8 @@ describe('restauração de backup: validação antes de apagar', () => {
 
   it('restaura ajustes parciais (backup antigo) completando com o padrão', async () => {
     const { key, backup } = await makeBackup();
-    backup.settings = { id: 'settings', ...(await encryptJson(key, { lastOperator: 'Ana' }, SETTINGS_CONTEXT)) };
+    backup.settings = { id: 'settings', ...(await encryptJson(key, { lastOperator: 'Ana' }, V3(SETTINGS_CONTEXT))) };
+    await resign(key, backup);
     const { dest } = await destinationWithData();
     const restored = await Session.open(dest, await restoreBackup(dest, backup, PIN));
     expect(restored.settings).toEqual({ ...DEFAULT_SETTINGS, lastOperator: 'Ana' });
@@ -69,14 +92,16 @@ describe('restauração de backup: validação antes de apagar', () => {
   it('restaura backup antigo sem lastBackupAt e backup com lastBackupAt', async () => {
     const { key, backup } = await makeBackup();
     const old = { retentionDays: 90, autoLockMinutes: 5, lastBlock: '', lastOperator: 'Ana' };
-    backup.settings = { id: 'settings', ...(await encryptJson(key, old, SETTINGS_CONTEXT)) };
+    backup.settings = { id: 'settings', ...(await encryptJson(key, old, V3(SETTINGS_CONTEXT))) };
+    await resign(key, backup);
     const { dest } = await destinationWithData();
     const restored = await Session.open(dest, await restoreBackup(dest, backup, PIN));
     expect(restored.settings.retentionDays).toBe(90);
     expect(restored.settings.lastBackupAt).toBeUndefined();
 
     const at = new Date().toISOString();
-    backup.settings = { id: 'settings', ...(await encryptJson(key, { ...old, lastBackupAt: at }, SETTINGS_CONTEXT)) };
+    backup.settings = { id: 'settings', ...(await encryptJson(key, { ...old, lastBackupAt: at }, V3(SETTINGS_CONTEXT))) };
+    await resign(key, backup);
     const dest2 = await freshDb();
     await initializeVault(dest2, DEST_PIN);
     const again = await Session.open(dest2, await restoreBackup(dest2, backup, PIN));
@@ -84,8 +109,9 @@ describe('restauração de backup: validação antes de apagar', () => {
   });
 
   it('restaura backup com settings: null e zera ajustes do destino', async () => {
-    const { backup } = await makeBackup();
+    const { key, backup } = await makeBackup();
     backup.settings = null;
+    await resign(key, backup);
     const { dest } = await destinationWithData();
     const restored = await Session.open(dest, await restoreBackup(dest, backup, PIN));
     expect(restored.settings).toEqual(DEFAULT_SETTINGS);
@@ -105,8 +131,8 @@ describe('restauração de backup: validação antes de apagar', () => {
   it('recusa encomenda cujo id interno difere do id do registro', async () => {
     const { key, backup } = await makeBackup();
     const rec = backup.packages[0]!;
-    const plain = await decryptJson<Record<string, unknown>>(key, rec, pkgContext(rec.id));
-    backup.packages[0] = { id: rec.id, ...(await encryptJson(key, { ...plain, id: 'id-interno-diferente' }, pkgContext(rec.id))) };
+    const plain = await decryptJson<Record<string, unknown>>(key, rec, V3(pkgContext(rec.id)));
+    backup.packages[0] = { id: rec.id, ...(await encryptJson(key, { ...plain, id: 'id-interno-diferente' }, V3(pkgContext(rec.id)))) };
     const { dest, p, header } = await destinationWithData();
     await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
     await expectDestinationIntact(dest, p.id, header);
@@ -115,16 +141,17 @@ describe('restauração de backup: validação antes de apagar', () => {
   it('recusa encomenda autêntica sem receivedAt e preserva o destino', async () => {
     const { key, backup } = await makeBackup();
     const rec = backup.packages[0]!;
-    const { receivedAt: _drop, ...plain } = await decryptJson<Record<string, unknown>>(key, rec, pkgContext(rec.id));
-    backup.packages[0] = { id: rec.id, ...(await encryptJson(key, plain, pkgContext(rec.id))) };
+    const { receivedAt: _drop, ...plain } = await decryptJson<Record<string, unknown>>(key, rec, V3(pkgContext(rec.id)));
+    backup.packages[0] = { id: rec.id, ...(await encryptJson(key, plain, V3(pkgContext(rec.id)))) };
     const { dest, p, header } = await destinationWithData();
     await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
     await expectDestinationIntact(dest, p.id, header);
   });
 
   it('recusa encomenda com signatureId sem assinatura no backup', async () => {
-    const { backup } = await makeBackup();
+    const { key, backup } = await makeBackup();
     backup.signatures = [];
+    await resign(key, backup);
     const { dest, p, header } = await destinationWithData();
     const err = await restoreBackup(dest, backup, PIN).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(InvalidBackupError);
@@ -135,7 +162,8 @@ describe('restauração de backup: validação antes de apagar', () => {
   it('restaura descartando assinatura órfã', async () => {
     const { key, backup } = await makeBackup();
     const referenced = backup.signatures[0]!.id;
-    backup.signatures.push({ id: 'orfa', ...(await encryptBytes(key, new Uint8Array([1, 2, 3]), sigContext('orfa'))) });
+    backup.signatures.push({ id: 'orfa', ...(await encryptBytes(key, new Uint8Array([1, 2, 3]), V3(sigContext('orfa')))) });
+    await resign(key, backup);
     const { dest } = await destinationWithData();
     await restoreBackup(dest, backup, PIN);
     expect(await dest.get('signatures', 'orfa')).toBeUndefined();
@@ -274,20 +302,19 @@ const contact = (id: string, unit: string, updatedAt = '2026-01-01T10:00:00.000Z
 });
 const sealContact = async (key: CryptoKey, id: string, value: unknown, aadId = id) => ({
   id,
-  ...(await encryptJson(key, value, contactContext(aadId))),
+  ...(await encryptJson(key, value, V3(contactContext(aadId)))),
 });
 
 async function makeBackupWithContacts() {
   const db = await freshDb();
-  const key = await initializeVault(db, PIN);
-  const session = await Session.open(db, key);
+  const session = await Session.open(db, await initializeVault(db, PIN));
   await session.setOperator('Ana');
   const p = await session.receive(input);
   await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
   await session.saveContact('', '101', [{ phone: '11987654321' }]);
   await session.saveContact('A', '202', [{ phone: '21912345678', label: 'Mãe' }]);
-  const text = await (await exportBackup(db)).text();
-  return { key, text, backup: parseBackup(text) };
+  const text = await (await exportV3(db, PIN)).text();
+  return { text, backup: parseBackup(text) };
 }
 
 async function expectContactsIntact(dest: Awaited<ReturnType<typeof freshDb>>, dbBefore: number) {
@@ -311,21 +338,21 @@ describe('backup v2: telefones', () => {
     expect(await dest.getAll('contacts')).toHaveLength(2);
   });
 
-  it('arquivo é version 2 e telefone não aparece em claro', async () => {
+  it('arquivo é version 3 e telefone não aparece em claro', async () => {
     const { text } = await makeBackupWithContacts();
-    expect(JSON.parse(text).version).toBe(2);
+    expect(JSON.parse(text).version).toBe(3);
     expect(text).not.toContain('11987654321');
     expect(text).not.toContain('21912345678');
     expect(text).not.toContain('Mãe');
   });
 
-  it('exporta v2 com contacts vazio quando não há contatos', async () => {
+  it('exporta v3 com contacts vazio quando não há contatos', async () => {
     const { backup } = await makeBackup();
     expect(backup.contacts).toEqual([]);
     const db = await freshDb();
     await initializeVault(db, PIN);
-    const f = JSON.parse(await (await exportBackup(db)).text());
-    expect(f.version).toBe(2);
+    const f = JSON.parse(await (await exportV3(db, PIN)).text());
+    expect(f.version).toBe(3);
     expect(f.contacts).toEqual([]);
   });
 
@@ -343,6 +370,7 @@ describe('backup v2: telefones', () => {
       await sealContact(key, CID1, contact(CID1, '101', '2026-01-01T10:00:00.000Z', '11911111111')),
       await sealContact(key, CID2, contact(CID2, '101', '2026-02-01T10:00:00.000Z', '11922222222')),
     ];
+    await resign(key, backup);
     const { dest } = await destinationWithData();
     const restored = await Session.open(dest, await restoreBackup(dest, backup, PIN));
     expect(await dest.getAll('contacts')).toHaveLength(1);
@@ -391,6 +419,7 @@ describe('backup v2: telefones', () => {
       await sealContact(key, CID2, contact(CID2, '202')),
     ];
     await mutate(key, backup);
+    await resign(key, backup);
     const { dest, p, header } = await destinationWithContact();
     await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
     await expectDestinationIntact(dest, p.id, header);
@@ -468,7 +497,7 @@ describe('parseBackup v2: contatos', () => {
   });
 
   it('versão mais nova pede atualização; 0 e "2" são formato desconhecido', () => {
-    expect(() => parse(good([], 3))).toThrow('atualize o app');
+    expect(() => parse(good([], 4))).toThrow('atualize o app');
     expect(() => parse(good([], 0))).toThrow('formato desconhecido');
     expect(() => parse(good([], '2'))).toThrow('formato desconhecido');
   });

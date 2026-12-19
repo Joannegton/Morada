@@ -111,7 +111,7 @@ export async function deriveKey(pin: string, salt: Bytes, iterations: number): P
 }
 
 /** KEK do cofre v2 (não extraível), só com os usos necessários em cada fluxo. */
-async function deriveKek(pin: string, salt: Bytes, iterations: number, usages: KeyUsage[]): Promise<CryptoKey> {
+export async function deriveKek(pin: string, salt: Bytes, iterations: number, usages: KeyUsage[]): Promise<CryptoKey> {
   return crypto.subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     await pbkdf2Material(pin),

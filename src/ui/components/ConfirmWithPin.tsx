@@ -18,10 +18,12 @@ interface Props {
    */
   selfChecking?: boolean;
   buttonClass?: string;
+  /** Texto de aviso (não bloqueia) calculado a partir do PIN digitado; `null` não mostra nada. */
+  hint?: (pin: string) => string | null;
 }
 
 /** Campo "PIN atual" + botão: só executa a ação depois de conferir o PIN. */
-export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validate, disabled, selfChecking, buttonClass = 'btn' }: Props) {
+export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validate, disabled, selfChecking, buttonClass = 'btn', hint }: Props) {
   const notify = useNotify();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
@@ -77,6 +79,7 @@ export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validat
   return (
     <form class="stack" onSubmit={(e) => e.preventDefault()}>
       <PinField value={pin} onInput={setPin} placeholder="PIN atual" ariaLabel={ariaLabel} />
+      {hint?.(pin) && <p class="warning">{hint(pin)}</p>}
       {error && (
         <p class="error" role="alert">
           {error}

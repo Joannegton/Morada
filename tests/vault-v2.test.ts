@@ -9,7 +9,8 @@ import {
   WrongPinError,
   type VaultHeaderV2,
 } from '../src/crypto/vault';
-import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
+import { parseBackup, restoreBackup } from '../src/db/backup';
+import { exportV3, legacyBackupText } from './helpers/backup-fixtures';
 import { passthroughCoordinator, createCoordinator } from '../src/db/coordination';
 import { openDatabase, readLockout, readVaultHeader, type Db } from '../src/db/database';
 import { migrateVault } from '../src/db/migration';
@@ -249,9 +250,9 @@ describe('Reparar (N13)', () => {
     const { db, keys } = await v1Db({ corruptPackages: 1 });
     await migrateVault(db, keys, C);
     const s = await Session.open(db, keys, C);
-    await expect(s.backup()).rejects.toThrow('Use Reparar em Ajustes antes de baixar o backup');
+    await expect(s.backup(V1_PIN)).rejects.toThrow('Use Reparar em Ajustes antes de baixar o backup');
     await s.repair(V1_PIN);
-    const backup = parseBackup(await (await s.backup()).text());
+    const backup = parseBackup(await (await s.backup(V1_PIN)).text());
     expect(backup.packages.map((p) => p.id).sort()).toEqual(['pkg-1', 'pkg-2']);
     db.close();
   });
@@ -266,7 +267,7 @@ describe('Reparar (N13)', () => {
     await db.put('signatures', { id: sig.id, iv: sig.iv, data: bad.buffer });
     const again = await Session.open(db, await openVault(V1_PIN, (await readVaultHeader(db))!), C);
     expect(again.unreadableCount).toBe(1);
-    await expect(again.backup()).rejects.toThrow('Reparar');
+    await expect(again.backup(V1_PIN)).rejects.toThrow('Reparar');
     const headerBefore = (await readVaultHeader(db))!;
     const r = await again.repair(V1_PIN);
     expect(r.dropped).toHaveLength(1);
@@ -279,7 +280,7 @@ describe('Reparar (N13)', () => {
     void s;
 
     const dest = await openDatabase(`v2-${++n}`);
-    const restored = await restoreBackup(dest, parseBackup(await (await again.backup()).text()), V1_PIN, C);
+    const restored = await restoreBackup(dest, parseBackup(await (await again.backup(V1_PIN)).text()), V1_PIN, C);
     const rs = await Session.open(dest, restored, C);
     expect(rs.get('pkg-1')?.status).toBe('entregue');
     db.close();
@@ -307,10 +308,10 @@ describe('Reparar (N13)', () => {
     const s = await Session.open(db, ks, C);
     expect(s.unreadableCount).toBe(1);
     expect(s.settings.retentionDays).toBe(180);
-    await expect(s.backup()).rejects.toThrow('Reparar');
+    await expect(s.backup(V1_PIN)).rejects.toThrow('Reparar');
     await s.repair(V1_PIN);
     expect(s.unreadableCount).toBe(0);
-    await expect(s.backup()).resolves.toBeDefined();
+    await expect(s.backup(V1_PIN)).resolves.toBeDefined();
     const reopened = await Session.open(db, ks, C);
     expect(reopened.unreadableCount).toBe(0);
     db.close();
@@ -324,10 +325,10 @@ describe('Reparar (N13)', () => {
     await db.put('packages', { id: 'odd', ...(await encryptJson(ks.data, { id: 'odd', status: 'nada' }, 'pkg:odd')) });
     const s = await Session.open(db, ks, C);
     expect(s.unreadableCount).toBe(1);
-    await expect(s.backup()).rejects.toThrow('Reparar');
+    await expect(s.backup(V1_PIN)).rejects.toThrow('Reparar');
     await s.repair(V1_PIN);
     expect(await db.count('packages')).toBe(2);
-    await expect(s.backup()).resolves.toBeDefined();
+    await expect(s.backup(V1_PIN)).resolves.toBeDefined();
     db.close();
   });
 
@@ -341,7 +342,7 @@ describe('Reparar (N13)', () => {
     const s = await Session.open(db, ks, C);
     expect(s.unreadableCount).toBe(0);
     expect(s.settings).toMatchObject({ autoLockMinutes: 10, lastBlock: 'B', lastOperator: 'Ana', retentionDays: 180 });
-    const backup = parseBackup(await (await s.backup()).text());
+    const backup = parseBackup(await (await s.backup(V1_PIN)).text());
     const dest = await openDatabase(`v2-${++n}`);
     const rs = await Session.open(dest, await restoreBackup(dest, backup, V1_PIN, C), C);
     expect(rs.settings).toMatchObject({ autoLockMinutes: 10, lastBlock: 'B' });
@@ -358,13 +359,13 @@ describe('Reparar (N13)', () => {
     await db.delete('signatures', 'sig-1');
     const s = await Session.open(db, ks, C);
     expect(s.unreadableCount).toBe(1);
-    await expect(s.backup()).rejects.toThrow('Reparar');
+    await expect(s.backup(V1_PIN)).rejects.toThrow('Reparar');
     const r = await s.repair(V1_PIN);
     expect(r.dropped).toHaveLength(0);
     expect(s.unreadableCount).toBe(0);
     expect(s.get('pkg-1')?.signatureId).toBeUndefined();
     expect(s.get('pkg-1')?.events.at(-1)?.action).toBe('reparo');
-    await expect(s.backup()).resolves.toBeDefined();
+    await expect(s.backup(V1_PIN)).resolves.toBeDefined();
     db.close();
   });
 
@@ -447,7 +448,7 @@ describe('troca de PIN no cofre v2', () => {
     const { db, a, snap } = await seeded();
     const before = await snap();
     const headerBefore = (await readVaultHeader(db)) as VaultHeaderV2;
-    const old = parseBackup(await (await exportBackup(db)).text());
+    const old = parseBackup(await (await exportV3(db, PIN)).text());
     await a.changePin(PIN, NEW_PIN);
     const after = await snap();
     expect(after.packages[0]!.iv).not.toEqual(before.packages[0]!.iv);
@@ -577,9 +578,9 @@ describe('backup com o cofre v2', () => {
     await s.setOperator('Ana');
     const p = await s.receive(input('BK1'));
     await s.deliver([p.id], 'João', V1_PNG);
-    const text = await (await exportBackup(db)).text();
+    const text = await (await exportV3(db, PIN)).text();
     const backup = parseBackup(text);
-    expect(backup.header.version).toBe(2);
+    expect(backup.header.version).toBe(3);
 
     const dest = await openDatabase(`v2-${++n}`);
     const d = await Session.open(dest, await initializeVault(dest, NEW_PIN, C), C);
@@ -600,19 +601,17 @@ describe('backup com o cofre v2', () => {
     dest.close();
   });
 
-  it('backup v1/v2 antigo (cofre v1) restaura e migra no desbloqueio', async () => {
-    const { db, keys } = await v1Db({ contacts: 1 });
-    const text = await (await exportBackup(db)).text();
+  it('backup antigo (cofre v1) restaura direto em cofre v2 com M novo', async () => {
+    const { db } = await v1Db({ contacts: 1 });
+    const text = await legacyBackupText(db);
     expect(parseBackup(text).header.version).toBe(1);
     const dest = await openDatabase(`v2-${++n}`);
     await initializeVault(dest, NEW_PIN, C);
     const restored = await restoreBackup(dest, parseBackup(text), V1_PIN, C);
-    const out = await migrateVault(dest, restored, C);
-    expect(out.status).toBe('migrated');
-    const s = await Session.open(dest, out.keys, C);
+    expect((await readVaultHeader(dest))!.version).toBe(2);
+    const s = await Session.open(dest, restored, C);
     expect(s.list()).toHaveLength(2);
     expect(await s.listContacts()).toHaveLength(1);
-    void keys;
     db.close();
     dest.close();
   });

@@ -12,7 +12,8 @@ import {
 import { DB_VERSION, openDatabase, readLockout, readVaultHeader, watchClose, wipeAll, writeLockout, type Db } from '../src/db/database';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
 import { attemptPin } from '../src/db/pin';
-import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
+import { parseBackup, restoreBackup } from '../src/db/backup';
+import { exportV3 } from './helpers/backup-fixtures';
 import { sigContext } from '../src/db/contexts';
 import { UserError, VaultChangedError } from '../src/errors';
 
@@ -391,12 +392,14 @@ describe('tentativas de PIN entre abas', () => {
 });
 
 describe('restauração, apagar tudo e configuração em outra aba', () => {
-  it('8. restauração da mesma época (mesma chave): a outra aba continua gravando', async () => {
+  it('8. restauração gera M novo: a outra aba detecta e, depois de entrar de novo, grava', async () => {
     const { db, a, b, coordA } = await twoTabs();
     await a.receive(input('B1'));
-    const backup = parseBackup(await (await exportBackup(db)).text());
+    const backup = parseBackup(await (await exportV3(db, PIN)).text());
     await restoreBackup(db, backup, PIN, coordA);
-    const rec = await b.receive(input('B2'));
+    await expect(b.receive(input('B2'))).rejects.toBeInstanceOf(VaultChangedError);
+    const again = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), passthroughCoordinator);
+    const rec = await again.receive(input('B2'));
     expect((await expectAllReadable(db, PIN)).get(rec.id)?.code).toBe('B2');
   });
 
@@ -406,7 +409,7 @@ describe('restauração, apagar tudo e configuração em outra aba', () => {
     const listener = make();
     const heard = vi.fn();
     listener.listen(heard);
-    const backup = parseBackup(await (await exportBackup(db)).text());
+    const backup = parseBackup(await (await exportV3(db, PIN)).text());
     await restoreBackup(db, backup, PIN, coordA);
     expect(heard).toHaveBeenCalledWith('restored');
   });

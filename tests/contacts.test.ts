@@ -4,7 +4,8 @@ import { decryptJson, openVault, WrongPinError } from '../src/crypto/vault';
 import { passthroughCoordinator } from '../src/db/coordination';
 import { openDatabase, readVaultHeader, wipeAll, type Db, type StoredRecord } from '../src/db/database';
 import { initializeVault, Session } from '../src/db/session';
-import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
+import { parseBackup, restoreBackup } from '../src/db/backup';
+import { exportV3 } from './helpers/backup-fixtures';
 import { contactContext } from '../src/db/contexts';
 import { unitKey } from '../src/domain/packages';
 import { UnreadableContactsError, UserError } from '../src/errors';
@@ -238,7 +239,7 @@ describe('contatos cifrados', () => {
 describe('contatos e backup', () => {
   it('restore de backup v1 (sem contatos) de outro cofre esvazia contacts', async () => {
     const src = await setup(OTHER_PIN);
-    const backup = parseBackup(await (await exportBackup(src.db)).text());
+    const backup = parseBackup(await (await exportV3(src.db, OTHER_PIN)).text());
     const dest = await setup();
     await dest.s.saveContact('', '1', [{ phone: A }]);
     const key = await restoreBackup(dest.db, backup, OTHER_PIN, passthroughCoordinator);
@@ -253,7 +254,7 @@ describe('contatos e backup', () => {
   it('restore com PIN errado ou backup adulterado mantém os contatos', async () => {
     const src = await setup(OTHER_PIN);
     await src.s.receive({ code: 'ML1', carrier: 'mercado_livre', block: '', unit: '1', recipientName: 'M' });
-    const backup = parseBackup(await (await exportBackup(src.db)).text());
+    const backup = parseBackup(await (await exportV3(src.db, OTHER_PIN)).text());
     const dest = await setup();
     await dest.s.saveContact('', '1', [{ phone: A }]);
     await expect(restoreBackup(dest.db, backup, PIN, passthroughCoordinator)).rejects.toBeDefined();

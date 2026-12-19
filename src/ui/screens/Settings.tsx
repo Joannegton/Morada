@@ -3,6 +3,7 @@ import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import { validateNewPin } from '../../crypto/vault';
 import { toCsv } from '../../domain/csv';
+import { shortPinBackupWarning } from '../../domain/restore-warning';
 import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
@@ -134,8 +135,8 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
       <div class="card stack">
         <h3>Backup</h3>
         <p class="muted">
-          Os dados ficam só neste aparelho. Faça backup toda semana. O arquivo é criptografado e só abre com o PIN
-          atual.
+          Os dados ficam só neste aparelho. Faça backup toda semana. O arquivo é criptografado com o PIN atual e
+          não abre os dados do aparelho.
         </p>
         <p>
           <strong>{s.lastBackupAt ? `Último backup: ${formatDate(s.lastBackupAt)}` : 'Nenhum backup feito'}</strong>
@@ -144,8 +145,10 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           session={session}
           label="Baixar backup"
           ariaLabel="PIN atual para baixar o backup"
-          onConfirmed={async () => {
-            downloadBlob(await session.backup(), `backup-portaria_${fileStamp()}.json`);
+          selfChecking
+          hint={shortPinBackupWarning}
+          onConfirmed={async (pin) => {
+            downloadBlob(await session.backup(pin), `backup-portaria_${fileStamp()}.json`);
             await session.updateSettings({ lastBackupAt: new Date().toISOString() });
           }}
         />

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decryptBytes, openVault, WrongPinError } from '../src/crypto/vault';
 import { openDatabase, readVaultHeader, type Db } from '../src/db/database';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
+import { createBackupKey } from '../src/crypto/backup-key';
 import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
 import { sigContext } from '../src/db/contexts';
 import { UserError } from '../src/errors';
@@ -241,17 +242,20 @@ describe('exportBackup durante changePin', () => {
 
   it('disparado junto com a troca', async () => {
     const { db, session } = await seeded();
-    const [, blob] = await Promise.all([session.changePin(PIN, NEW_PIN), exportBackup(db)]);
+    const key = (await openVault(PIN, (await readVaultHeader(db))!)).data; // a troca de PIN não muda M: a chave segue valendo
+    const [, blob] = await Promise.all([session.changePin(PIN, NEW_PIN), exportBackup(db, key, await createBackupKey(PIN))]);
     await restoresConsistently(db, blob);
   });
 
   it('disparado no meio da recifragem (M local novo)', async () => {
     const { db, session } = await seeded();
     const original = IDBObjectStore.prototype.getAll;
+    const key = (await openVault(PIN, (await readVaultHeader(db))!)).data;
+    const bkKey = await createBackupKey(PIN);
     let pending: Promise<Blob> | undefined;
     vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
       vi.restoreAllMocks();
-      pending = exportBackup(db);
+      pending = exportBackup(db, key, bkKey);
       return original.apply(this, args as Parameters<typeof original>);
     });
     await session.renewLocalMaster(PIN);

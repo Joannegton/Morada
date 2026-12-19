@@ -16,17 +16,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **nenhuma faixa viva tem o tamanho do tombstone**;
   - chaves não extraíveis;
   - PIN errado falha no `unwrapKey`.
-- [ ] **ID-031 Backup v3 com chave de backup** (M). Inclui:
-  - BK aleatória embrulhada pelo PIN, sem M;
-  - restauração gera M novo;
-  - aviso "N mudanças ainda não enviadas serão perdidas".
-  *Aceite:*
-  - round-trip;
-  - o arquivo não contém M;
-  - fixtures v1 e v2;
-  - adulteração não apaga nada;
-  - a restauração limpa `sync` e `sync-config`;
-  - o aviso mostra o número de `dirty` e não aparece com zero.
 - [ ] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** (M). Inclui:
   - CLI `enroll`; `POST /v1/condos` (grava `recovery_reset_device` = criador);
   - autenticação por hash; token pendente só em `/result`;
@@ -108,6 +97,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - `syncActive()` só considera o sync ativo se `sync-config` decifrar com a chave de dados e passar na validação (na dúvida, a troca de PIN recifra).
   - Não reenviar o mesmo local mais de uma vez para a mesma rev remota (evita laço entre aparelhos com locais incompatíveis); validar com o parser de sync antes de qualquer envio.
   - Lembrar localmente os ids expurgados até o GC dos tombstones (90 dias) e tratar como suspeita uma versão viva de id expurgado (evita ressuscitar dado vencido ou pendente falsa).
+  - Aceite obrigatório: ativar o condomínio chama `renewLocalMaster` antes, para que o M de um backup v2 antigo (gerado no período do ID-030) nunca vire o M do condomínio.
 
   - `dirty`, push com `rejected`, pull com merge sempre;
   - resync com reconciliação C2/N10; tombstone pela regra do `reconcile`;
@@ -217,6 +207,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-031 Backup v3 com chave de backup (sem M, manifest cifrado, M novo na restauração)** — branch feature/id-031-backup-v3
 - [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio-na-pilha
 - [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto
 - [x] **ID-030 Cofre v2 + IndexedDB v3 + migração** — branch feature/id-030-cofre-v2-na-pilha
