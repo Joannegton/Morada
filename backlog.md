@@ -6,16 +6,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
 - [ ] **ID-042 e2e instáveis sob carga** (manutenção) — `resumo.spec.ts`, `lista-aptos.spec.ts` e `historico-busca.spec.ts` falham ocasionalmente quando a máquina está ocupada (vários agentes rodando) e passam isolados. Investigar esperas implícitas/relógio e tornar determinísticos. Esforço: P
-- [ ] **ID-029 Primitivas de cripto** (M). Inclui:
-  - `keys.ts` (inclui `Kc` e o HMAC do código de confirmação);
-  - `envelope.ts` (faixas vivas a partir de 512 B, tombstone com **256 B de texto claro / 284 B cifrado**);
-  - `unwrapKey` para HKDF, `backup-key.ts`.
-  *Aceite:*
-  - vetores fixos;
-  - troca de AAD falha;
-  - **nenhuma faixa viva tem o tamanho do tombstone**;
-  - chaves não extraíveis;
-  - PIN errado falha no `unwrapKey`.
 - [ ] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** (M). Inclui:
   - CLI `enroll`; `POST /v1/condos` (grava `recovery_reset_device` = criador);
   - autenticação por hash; token pendente só em `/result`;
@@ -207,6 +197,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-029 Primitivas de cripto da sincronização (chaves, rid, envelope, pareamento)** — branch feature/id-029-cripto-sync
 - [x] **ID-031 Backup v3 com chave de backup (sem M, manifest cifrado, M novo na restauração)** — branch feature/id-031-backup-v3
 - [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio-na-pilha
 - [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto

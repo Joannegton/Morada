@@ -103,6 +103,7 @@ A **separação de origens** é o que impede o atacante de trocar o JavaScript d
 - **Auditoria não autenticada por aparelho.** O campo `by` dos eventos e o autor dos eventos de segurança são autodeclarados. Qualquer detentor de M pode forjá-los, inclusive um aparelho já revogado que tenha acesso ao servidor (exige servidor comprometido). Assinatura por aparelho (Ed25519 ou ECDSA por aparelho) fica fora da v1.
 - **Backup vazado.** É igual a hoje (A1). O backup v3 **não contém M**: quebrar o PIN de um arquivo de backup revela só o conteúdo daquele backup.
 - **Código de recuperação vazado.** Dá acesso total. O uso gera um evento visível a todos e obriga a gerar um novo código (3.6).
+- **Repetição e retenção pelo servidor.** O servidor não lê nem forja envelopes, mas pode entregar uma versão antiga e válida de um rid (mesma época, mesmo M) ou omitir registros e tombstones. O merge monotônico impede regressão onde já existe versão local; um aparelho novo, recuperado ou em resync pode receber estado defasado até um aparelho honesto reenviar. Epoch na AAD não resolveria (a repetição na mesma época continua possível, e o `restore.sh` troca o epoch mantendo M). Mitigação futura possível: contador cifrado por registro com o maior valor visto guardado localmente.
 
 ### 2.7 LGPD
 
@@ -678,11 +679,12 @@ São registros com ids diferentes e não há fusão automática.
 ### 6.2 `src/crypto/` (não importa `db` nem `ui`)
 
 - `vault.ts`:
-  - `VaultHeaderV2`, `createVaultV2`, `openVaultV2` (via `unwrapKey` para HKDF não extraível) e `rewrapMaster(currentPin, newPin)`;
+  - `VaultHeaderV2`, `createVault`, `openVault` (via `unwrapKey` para HKDF não extraível) e `rewrapMaster(currentPin, newPin)`;
   - `masterBytesForTransfer(pin, header)`, de uso restrito a pareamento, recuperação e rotação;
   - `migrateFromV1`;
   - `sameVaultHeader` passa a comparar todos os campos.
-- `keys.ts`: derivações HKDF, `deriveSecretKeys(S, contexto)`, `hmacRid`, `sha256` e `confirmationBytes`.
+- `keys.ts`: derivações HKDF (`deriveUseKeys` de M; `derivePairingKeys(S)` com Kc; `deriveRecoveryKeys(R)`), `pairingAad`/`recoveryAad`, `hmacRid`, `sha256` e `confirmationMac`/`confirmationCodeFor`.
+- `envelope.ts`: `sealEnvelope`/`sealTombstone` (só selam o que aceitariam abrir; IV sempre aleatório) e `openEnvelope` (tamanho antes de decifrar, faixa mínima canônica, confere rid = HMAC(tipo:id), nunca lança).
 - `envelope.ts`: `sealEnvelope`, `openEnvelope` e `sealTombstone` (256 B de texto claro e 284 B cifrados, fora das faixas vivas).
 - `backup-key.ts`: chave de backup aleatória embrulhada pela KEK do PIN (A1).
 

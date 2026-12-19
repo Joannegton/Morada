@@ -126,19 +126,18 @@ function masterAad(salt: Bytes): string {
   return MASTER_AAD_PREFIX + Array.from(salt, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function hkdf(info: string) {
+export function hkdf(info: string) {
   return { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: encoder.encode(info) };
 }
 
 /** Chaves de uso derivadas da chave HKDF de M (nenhuma extraível). */
-async function deriveUseKeys(master: CryptoKey): Promise<Required<VaultKeys>> {
+export async function deriveUseKeys(master: CryptoKey): Promise<Required<VaultKeys>> {
   const data = await crypto.subtle.deriveKey(hkdf(INFO_DATA), master, { name: 'AES-GCM', length: 256 }, false, [
     'encrypt',
     'decrypt',
   ]);
   const rid = await crypto.subtle.deriveKey(hkdf(INFO_RID), master, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, [
     'sign',
-    'verify',
   ]);
   const keyId = new Uint8Array(await crypto.subtle.deriveBits(hkdf(INFO_KEY_ID), master, KEY_ID_BYTES * 8));
   return { data, rid, keyId };

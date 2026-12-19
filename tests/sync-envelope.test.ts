@@ -176,7 +176,8 @@ describe('parseEnvelope', () => {
     expect(parseEnvelopeBytes(frame(smallLive, 512)).ok).toBe(true);
     expect(parseEnvelopeBytes(frame(smallLive, 256)).ok).toBe(false); // vivo com tamanho de tombstone
     expect(parseEnvelopeBytes(frame(live, 700)).ok).toBe(false); // fora das faixas
-    expect(parseEnvelopeBytes(frame(live, 16384 * 2)).ok).toBe(true);
+    expect(parseEnvelopeBytes(frame(live, 1024)).ok).toBe(false); // forma canônica: menor faixa
+    expect(parseEnvelopeBytes(frame(live, 16384 * 2)).ok).toBe(false); // não-assinatura acima de 16 KiB
     const padded = frame(tomb, 256);
     padded[255] = 1;
     expect(parseEnvelopeBytes(padded).ok).toBe(false);

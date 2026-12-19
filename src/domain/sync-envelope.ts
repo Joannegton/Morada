@@ -21,8 +21,15 @@ const MIN_CODE = 4;
 const MIN_DATE = '2020-01-01T00:00:00.000Z';
 
 /** Faixas de texto claro dos registros vivos (N1). */
-const LIVE_TIERS = [512, 1024, 2048, 4096, 8192, 16384];
-const isLiveLength = (n: number): boolean => LIVE_TIERS.includes(n) || (n % 16384 === 0 && n >= 16384 && n <= MAX_SIGNATURE_PLAINTEXT);
+export const LIVE_TIERS = [512, 1024, 2048, 4096, 8192, 16384];
+export const isLiveLength = (n: number): boolean => LIVE_TIERS.includes(n) || (n % 16384 === 0 && n >= 16384 && n <= MAX_SIGNATURE_PLAINTEXT);
+
+/** Menor faixa viva que comporta `needed` bytes de texto claro (já com os 4 do enquadramento); null se passar de 256 KiB. */
+export function liveTierFor(needed: number): number | null {
+  for (const t of LIVE_TIERS) if (needed <= t) return t;
+  const t = Math.ceil(needed / 16384) * 16384;
+  return t <= MAX_SIGNATURE_PLAINTEXT ? t : null;
+}
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SAFE_CODE = /^[A-Za-z0-9\-_.]+$/;
@@ -293,5 +300,10 @@ export function parseEnvelopeBytes(plain: Uint8Array): ParseResult {
   const r = parseEnvelope(text);
   if (!r.ok) return r;
   if ((r.item.kind === 'tombstone') !== isTombstoneSize) return fail('tamanho');
+  if (!isTombstoneSize) {
+    // Forma canônica: sempre a menor faixa que comporta o JSON; só assinatura passa de 16 KiB.
+    if (plain.length !== liveTierFor(4 + len)) return fail('preenchimento');
+    if (r.item.kind !== 'sig' && plain.length > MAX_LIVE_PLAINTEXT) return fail('tamanho');
+  }
   return r;
 }
