@@ -5,20 +5,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 ## A fazer
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
-- [ ] **ID-028 Regras puras de sincronização no domínio** (M). Inclui:
-  - `merge.ts`, `sync-rules.ts` (`applyTombstone` com a mesma regra do `reconcile`, `effectiveRetention`, `rejectsFuture`);
-  - `sync-envelope.ts` (UUID para pkg/sig/audit, **`BLOCO|APTO` para contact**);
-  - `recovery-code.ts`, `pairing-qr.ts`, `pairing-confirm.ts` (u32 BE mod 10^6), `duplicates.ts`, `extraSignatureIds`.
-  *Aceite:*
-  - merge comutativo, associativo, idempotente e monotônico;
-  - **servidor reenviando versão antiga de pkg, contato ou ajustes → aparelho não regride**;
-  - assinatura imutável;
-  - tombstone de pkg só apaga se `isExpired` com a retenção efetiva (piso de 30 dias, carência de 7);
-  - tombstone de audit só com mais de 365 dias;
-  - data mais de 24 h no futuro é recusada;
-  - `reconcile` só apaga o que já expirou;
-  - id de contato inválido (bloco/apto não normalizado) é recusado;
-  - vetor fixo do código de confirmação.
+- [ ] **ID-042 e2e instáveis sob carga** (manutenção) — `resumo.spec.ts`, `lista-aptos.spec.ts` e `historico-busca.spec.ts` falham ocasionalmente quando a máquina está ocupada (vários agentes rodando) e passam isolados. Investigar esperas implícitas/relógio e tornar determinísticos. Esforço: P
 - [ ] **ID-029 Primitivas de cripto** (M). Inclui:
   - `keys.ts` (inclui `Kc` e o HMAC do código de confirmação);
   - `envelope.ts` (faixas vivas a partir de 512 B, tombstone com **256 B de texto claro / 284 B cifrado**);
@@ -115,6 +102,13 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - bloquear aborta as requisições;
   - **401/403 com HTML ou `error` desconhecido é tratado como falha transitória**.
 - [ ] **ID-036 App: motor de sincronização + ativação** (G). Inclui:
+  - **Notas das revisões do ID-028/ID-030 (obrigatórias):** ativar o condomínio chama `renewLocalMaster` antes (M novo que nunca esteve num backup) e exige o ID-031 já entregue; com sync ativo, `changePin` só reembrulha; armazenar por item o `seenAt` local (baixa e assinatura órfã) usado pelas regras de exclusão; quarentena local da assinatura perdedora; tombstone ignorado é reenviado como dirty sobre a rev do tombstone; guardar a versão anterior de contato/ajustes para desfazer; Reparar em v2 não troca M.
+  - **Notas do domínio (ID-028):** persistir `closedSeenAt`/`seenAt` (itens já existentes: `seenAt = deliveredAt`/`at`; atualizar quando a baixa vencedora mudar) e `GraceSeen` de retenção e autoLock; apagar encomenda apaga junto `signaturesLeftOrphan`; passar o predicado `prefer` no merge de sig; `unitList` gravada canônica, ordenada e omitida se vazia (≈1500 aptos cabem em 16 KiB); `parseEnvelope` antes de todo merge; contadores de suspeito e aviso de `conflictingClosures` no histórico; ajustes remotos passam por `effectiveRetention`/`effectiveAutoLock`.
+  - **Notas da reconferência (obrigatórias):** o expurgo local (`purgeExpired`) passa a usar `isPackageExpired` com `closedSeenAt` e a retenção efetiva; na ativação, preencher `closedSeenAt`/`seenAt` só dos registros que já existiam e normalizar registros locais fora do formato estrito; calcular e gravar `signatureSha256` ao registrar a retirada e, na ativação, para as encomendas antigas.
+  - `syncActive()` só considera o sync ativo se `sync-config` decifrar com a chave de dados e passar na validação (na dúvida, a troca de PIN recifra).
+  - Não reenviar o mesmo local mais de uma vez para a mesma rev remota (evita laço entre aparelhos com locais incompatíveis); validar com o parser de sync antes de qualquer envio.
+  - Lembrar localmente os ids expurgados até o GC dos tombstones (90 dias) e tratar como suspeita uma versão viva de id expurgado (evita ressuscitar dado vencido ou pendente falsa).
+
   - `dirty`, push com `rejected`, pull com merge sempre;
   - resync com reconciliação C2/N10; tombstone pela regra do `reconcile`;
   - data futura, carência, suspeitos, trava entre abas, `data-changed`;
@@ -223,6 +217,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio
 - [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto
 - [x] **ID-030 Cofre v2 + IndexedDB v3 + migração** — branch feature/id-030-cofre-v2-na-pilha
 - [x] **ID-025 Recebimento rápido com muitos registros (cache por IV + tag)** — branch feature/id-025-recebimento-rapido

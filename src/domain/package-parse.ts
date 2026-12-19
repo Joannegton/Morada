@@ -89,6 +89,24 @@ export function parsePackage(raw: unknown): PackageRecord {
   if (pickedUpBy !== undefined) p.pickedUpBy = pickedUpBy;
   if (signatureId !== undefined) p.signatureId = signatureId;
   if (closedReason !== undefined) p.closedReason = closedReason;
+  if (raw.extraSignatureIds !== undefined) {
+    const extra = raw.extraSignatureIds;
+    if (!Array.isArray(extra) || extra.length > 20 || extra.some((e) => typeof e !== 'string' || e.length === 0)) {
+      throw bad('extraSignatureIds');
+    }
+    p.extraSignatureIds = [...new Set(extra as string[])].sort();
+  }
+  if (raw.signatureHashes !== undefined) {
+    const h = raw.signatureHashes;
+    if (!isRecord(h) || Object.keys(h).length > 21) throw bad('signatureHashes');
+    const out: Record<string, string> = {};
+    for (const k of Object.keys(h).sort()) {
+      const v = h[k];
+      if (k.length === 0 || k.length > 64 || typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) throw bad('signatureHashes');
+      out[k] = v;
+    }
+    p.signatureHashes = out;
+  }
 
   if (status === 'aguardando') {
     if (deliveredAt !== undefined || signatureId !== undefined || pickedUpBy !== undefined) throw bad('status');

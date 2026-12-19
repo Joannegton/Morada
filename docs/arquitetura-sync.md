@@ -542,7 +542,7 @@ JSON = { "v":1, "kind":"pkg"|"sig"|"contact"|"condo-settings"|"audit", "id":stri
 1. Zera as revs do store `sync`, mantendo os `dirty`. Baixa com `since=0&full=1` e aplica o merge.
 2. **Reconciliação.** Para cada registro local que não veio do servidor:
    - `pkg` e `sig`: apaga **só** se `isExpired` com a **retenção efetiva local** (piso de 30 dias e carência, 4.8);
-   - `audit`: apaga só se `at <= agora - 365 dias`;
+   - `audit`: apaga só se `at < agora - 365 dias` (estritamente mais de 365 dias);
    - telefones e ajustes: nunca são apagados;
    - o restante vira `dirty` com `baseRev=0` e é reenviado.
 
@@ -561,7 +561,7 @@ JSON = { "v":1, "kind":"pkg"|"sig"|"contact"|"condo-settings"|"audit", "id":stri
 - **Quando um tombstone recebido é aplicado (N3).** Vale a **mesma regra do `reconcile`**: `applyTombstone(local, retençãoEfetiva, now)` só apaga se o registro local não existir, ou se:
   - `pkg`: `isExpired(local, retençãoEfetiva, now)`;
   - `sig`: todas as encomendas locais que a referenciam podem ser apagadas, ou nenhuma a referencia;
-  - `audit`: `local.at <= now - 365 dias`.
+  - `audit`: `local.at < now - 365 dias`.
 
   Fora disso, o tombstone é **ignorado e conta como suspeito**. O registro local fica, e o rid recebe a rev do tombstone.
 
