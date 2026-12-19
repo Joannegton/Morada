@@ -217,7 +217,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
-- [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio
+- [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio-na-pilha
 - [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto
 - [x] **ID-030 Cofre v2 + IndexedDB v3 + migração** — branch feature/id-030-cofre-v2-na-pilha
 - [x] **ID-025 Recebimento rápido com muitos registros (cache por IV + tag)** — branch feature/id-025-recebimento-rapido
