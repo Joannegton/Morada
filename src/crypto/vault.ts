@@ -78,6 +78,10 @@ export async function deriveKey(pin: string, salt: Bytes, iterations: number): P
   );
 }
 
+/**
+ * Todo texto cifrado sai com IV novo e aleatório. A Session depende disso: com a mesma chave,
+ * "IV igual => mesmo texto cifrado", e por isso reaproveita a decifragem em cache (tests/receive-cache.test.ts).
+ */
 export async function encryptBytes(key: CryptoKey, plain: Bytes, context: string): Promise<EncryptedBlob> {
   const iv = randomBytes(IV_BYTES);
   const data = await crypto.subtle.encrypt(

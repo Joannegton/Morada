@@ -51,6 +51,27 @@ function fingerprint(records: StoredRecord[]): string {
     .join(',');
 }
 
+/** Registro decifrado + IV do texto cifrado de onde veio (só em memória, nunca persistido). */
+type CachedPackage = { iv: Uint8Array; tag: Uint8Array; record: PackageRecord };
+
+const TAG_BYTES = 16;
+
+/** Entrada de cache para um registro cifrado: IV + tag GCM (últimos 16 bytes de data) + conteúdo decifrado. */
+function cached(blob: { iv: Uint8Array; data: ArrayBuffer }, record: PackageRecord): CachedPackage {
+  return { iv: blob.iv, tag: new Uint8Array(blob.data).slice(-TAG_BYTES), record };
+}
+
+/** O registro do banco ainda é o que está em cache? Exige IV e tag iguais (a tag cobre texto cifrado adulterado). */
+function matches(entry: CachedPackage | undefined, blob: { iv: Uint8Array; data: ArrayBuffer }): entry is CachedPackage {
+  return !!entry && sameBytes(entry.iv, blob.iv) && sameBytes(entry.tag, new Uint8Array(blob.data).slice(-TAG_BYTES));
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export class DuplicatePackageError extends UserError {
   constructor(public readonly existing: PackageRecord) {
     super('Encomenda já registrada');
@@ -68,6 +89,16 @@ export class Session {
   private invalidatedListeners = new Set<() => void>();
   private writeQueue: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  /**
+   * Cache de encomendas decifradas por id. Premissas de segurança:
+   * - TODA gravação cifra com IV novo e aleatório (encryptJson), então, com a mesma chave, IV igual no
+   *   banco => mesmo texto cifrado => mesmo conteúdo. Se outra aba regravar o registro, o IV muda e ele
+   *   é decifrado de novo.
+   * - A integridade continua conferida: o cache só vale se IV e tag GCM batem (texto cifrado adulterado
+   *   com o mesmo IV muda a tag e é decifrado de novo, falhando como antes) e Session.open decifra tudo.
+   * Vive só na memória da instância; nunca é persistido; zerado em dispose/wipe e na troca de PIN.
+   */
+  private cache = new Map<string, CachedPackage>();
 
   private constructor(
     private readonly db: Db,
@@ -97,10 +128,15 @@ export class Session {
       ? parseSettings(await decryptJson<unknown>(key, stored, SETTINGS_CONTEXT), 'lenient')
       : { ...DEFAULT_SETTINGS };
     const packages = new Map<string, PackageRecord>();
+    const cache = new Map<string, CachedPackage>();
     for (const r of records) {
-      packages.set(r.id, await decryptJson<PackageRecord>(key, r, pkgContext(r.id)));
+      const record = await decryptJson<PackageRecord>(key, r, pkgContext(r.id));
+      packages.set(r.id, record);
+      cache.set(r.id, cached(r, record));
     }
-    return new Session(db, key, packages, settings, settings.lastOperator, coord, header);
+    const session = new Session(db, key, packages, settings, settings.lastOperator, coord, header);
+    session.cache = cache;
+    return session;
   }
 
   // ---------- leitura ----------
@@ -251,6 +287,7 @@ export class Session {
         this.currentSettings = latest;
       }
       this.packages.set(record.id, record);
+      this.cache.set(record.id, cached(sealed, record));
       this.emit();
       return record;
     });
@@ -274,7 +311,10 @@ export class Session {
         add(tx.objectStore('signatures').put(sealedSignature));
         for (const r of sealedPackages) add(tx.objectStore('packages').put(r));
       });
-      for (const p of updated) this.packages.set(p.id, p);
+      for (const [i, p] of updated.entries()) {
+        this.packages.set(p.id, p);
+        this.cache.set(p.id, cached(sealedPackages[i]!, p));
+      }
       this.emit();
     });
   }
@@ -308,7 +348,10 @@ export class Session {
         for (const p of expired) add(tx.objectStore('packages').delete(p.id));
         for (const s of signatures) add(tx.objectStore('signatures').delete(s));
       });
-      for (const id of expiredIds) this.packages.delete(id);
+      for (const id of expiredIds) {
+        this.packages.delete(id);
+        this.cache.delete(id);
+      }
       this.emit();
       return expired.length;
     });
@@ -352,10 +395,8 @@ export class Session {
     const rawSignatures = await this.db.getAll('signatures');
     const rawContacts = await this.db.getAll('contacts');
 
-    const plainPackages: PackageRecord[] = [];
-    for (const r of rawPackages) {
-      plainPackages.push(await decryptJson<PackageRecord>(oldKey, r, pkgContext(r.id)));
-    }
+    // Reaproveita o cache (IV+tag iguais) da chave antiga; o fingerprint do commit garante que nada mudou. Cache novo só após o commit.
+    const plainPackages = (await this.decryptPackages(rawPackages)).list;
     // Telefone ilegível não trava a troca: é descartado (apagado na mesma transação) e contado.
     const { records: plainContacts, unreadable } = await this.decryptContactsLenient(rawContacts);
     const rawSettings = (await this.db.get('meta', 'settings')) as StoredRecord | undefined;
@@ -399,6 +440,8 @@ export class Session {
     this.key = key;
     this.header = header;
     this.packages = new Map(plainPackages.map((p) => [p.id, p]));
+    // chave nova: IVs e tags antigos não valem; repovoa com os registros recifrados (IV novos)
+    this.cache = new Map(plainPackages.map((p, i) => [p.id, cached(packages[i]!, p)]));
     this.currentSettings = settingsNow;
     this.coord.announce('pin-changed');
     this.emit();
@@ -412,6 +455,7 @@ export class Session {
     return this.exclusive(async () => {
       await wipe(this.db); // já estamos dentro da trava: nada de wipeAll aqui (a trava não é reentrante)
       this.disposed = true;
+      this.cache.clear();
       this.coord.announce('wiped');
     });
   }
@@ -419,6 +463,10 @@ export class Session {
   /** Marca a sessão como encerrada: tarefas que ainda não começaram são rejeitadas; a em andamento termina. */
   dispose(): void {
     this.disposed = true;
+    this.cache.clear();
+    // Sem encomendas decifradas na memória. Ajustes e operador ficam: a tela ainda pode renderizar
+    // uma vez entre o dispose e a troca de fase (App.lock/onInvalidated) e lê session.settings/operator.
+    this.packages = new Map();
   }
 
   /** Serializa as gravações: cada uma só começa quando a anterior terminou (com sucesso ou não). */
@@ -472,17 +520,38 @@ export class Session {
 
   /** Lê todas as encomendas do banco, decifra e sincroniza o mapa em memória (avisa a tela se mudou). */
   private async syncPackages(): Promise<PackageRecord[]> {
-    const list: PackageRecord[] = [];
-    for (const r of await this.db.getAll('packages')) {
-      list.push(await decryptJson<PackageRecord>(this.key, r, pkgContext(r.id)));
-    }
+    const { list, cache, changed } = await this.decryptPackages(await this.db.getAll('packages'));
+    if (!this.disposed) this.cache = cache;
     const same =
-      list.length === this.packages.size && list.every((p) => JSON.stringify(this.packages.get(p.id)) === JSON.stringify(p));
+      list.length === this.packages.size &&
+      list.every((p) => {
+        const mine = this.packages.get(p.id);
+        return mine === p || (changed && JSON.stringify(mine) === JSON.stringify(p));
+      });
     if (!same) {
       this.packages = new Map(list.map((p) => [p.id, p]));
       this.emit();
     }
     return list;
+  }
+
+  /** Decifra só o que mudou (IV diferente do cache ou id novo); ids que sumiram ficam fora do cache novo. */
+  private async decryptPackages(
+    stored: StoredRecord[],
+  ): Promise<{ list: PackageRecord[]; cache: Map<string, CachedPackage>; changed: boolean }> {
+    const cache = new Map<string, CachedPackage>();
+    const list: PackageRecord[] = [];
+    let changed = stored.length !== this.cache.size;
+    for (const r of stored) {
+      let entry = this.cache.get(r.id);
+      if (!matches(entry, r)) {
+        entry = cached(r, await decryptJson<PackageRecord>(this.key, r, pkgContext(r.id)));
+        changed = true;
+      }
+      cache.set(r.id, entry);
+      list.push(entry.record);
+    }
+    return { list, cache, changed };
   }
 
   private contactKey(block: string, unit: string): string {
@@ -539,15 +608,20 @@ export class Session {
   private async fresh(id: string): Promise<PackageRecord> {
     const stored = await this.db.get('packages', id);
     if (!stored) {
+      this.cache.delete(id);
       if (this.packages.delete(id)) this.emit();
       throw new UserError('Encomenda não encontrada.');
     }
-    const record = await decryptJson<PackageRecord>(this.key, stored, pkgContext(id));
-    if (JSON.stringify(this.packages.get(id)) !== JSON.stringify(record)) {
-      this.packages.set(id, record);
+    let entry = this.cache.get(id);
+    if (!matches(entry, stored)) {
+      entry = cached(stored, await decryptJson<PackageRecord>(this.key, stored, pkgContext(id)));
+      this.cache.set(id, entry);
+    }
+    if (this.packages.get(id) !== entry.record) {
+      this.packages.set(id, entry.record);
       this.emit();
     }
-    return record;
+    return entry.record;
   }
 
   private async writeSettings(patch: Partial<Settings>): Promise<void> {
@@ -566,6 +640,7 @@ export class Session {
       add(tx.objectStore('packages').put(sealed));
     });
     this.packages.set(record.id, record);
+    this.cache.set(record.id, cached(sealed, record));
     this.emit();
   }
 
