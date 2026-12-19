@@ -1,5 +1,5 @@
 import { UserError } from '../errors';
-import { decryptBytes, decryptJson, openVault, type Bytes, type VaultHeader } from '../crypto/vault';
+import { decryptBytes, decryptJson, openVault, type Bytes, type VaultHeader, type VaultKeys } from '../crypto/vault';
 import { parseContactRecord, pickLatestPerUnit } from '../domain/contacts';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
@@ -9,6 +9,7 @@ import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './cont
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
+import { decryptContactsLenient, type UnreadableRecord } from './rekey';
 
 /**
  * Backup = cópia dos registros JÁ CIFRADOS + cabeçalho do cofre.
@@ -31,11 +32,17 @@ interface SerializedRecord {
   data: string;
 }
 
+type SerializedBlob = { iv: string; data: string };
+type SerializedVault =
+  | { version: 1; salt: string; iterations: number; verifier: SerializedBlob }
+  | { version: 2; salt: string; iterations: number; verifier: SerializedBlob; wrapped: SerializedBlob; keyId: string };
+
 interface BackupFile {
   format: typeof FORMAT;
   version: typeof BACKUP_VERSION;
   createdAt: string;
-  vault: { version: 1; salt: string; iterations: number; verifier: { iv: string; data: string } };
+  /** v1: arquivos antigos. v2: cofre com M embrulhado pelo PIN (o formato v3, sem M, é o ID-031). */
+  vault: SerializedVault;
   settings: SerializedRecord | null;
   packages: SerializedRecord[];
   signatures: SerializedRecord[];
@@ -102,10 +109,39 @@ function deContact(r: unknown): StoredRecord {
   return { id, iv: ivBytes, data: dataBytes.buffer };
 }
 
-export async function exportBackup(db: Db): Promise<Blob> {
+const serBlob = (b: { iv: Uint8Array; data: ArrayBuffer }): SerializedBlob => ({
+  iv: toBase64(b.iv),
+  data: toBase64(new Uint8Array(b.data)),
+});
+
+function serVault(h: VaultHeader): SerializedVault {
+  const base = { salt: toBase64(h.salt), iterations: h.iterations, verifier: serBlob(h.verifier) };
+  if (h.version === 1) return { version: 1, ...base };
+  return { version: 2, ...base, wrapped: serBlob(h.wrapped), keyId: toBase64(h.keyId) };
+}
+
+/**
+ * Cópia bruta cifrada dos registros ilegíveis (N13): os bytes exatamente como estão no banco, já que não
+ * dá para decifrá-los. Não é um backup (não restaura) e não entra no arquivo de backup.
+ */
+export function exportUnreadableCopy(records: UnreadableRecord[]): Blob {
+  const file = {
+    format: 'portaria-encomendas-ilegiveis',
+    version: 1,
+    createdAt: new Date().toISOString(),
+    records: records.map((u) => ({ store: u.store, ...ser(u.record) })),
+  };
+  return new Blob([JSON.stringify(file)], { type: 'application/json' });
+}
+
+/**
+ * `key`: com a chave de dados, registros que não decifram ficam FORA do arquivo (avisado na tela de Reparar);
+ * sem ela, exporta tudo como está.
+ */
+export async function exportBackup(db: Db, key?: CryptoKey): Promise<Blob> {
   // Retrato único: uma transação só, para nunca misturar dados de antes e depois de uma troca de PIN.
   const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts'], 'readonly');
-  const [header, settings, packages, signatures, contacts] = await Promise.all([
+  let [header, settings, packages, signatures, contacts] = await Promise.all([
     tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
     tx.objectStore('packages').getAll(),
@@ -114,16 +150,32 @@ export async function exportBackup(db: Db): Promise<Blob> {
     tx.done,
   ]).then(([h, s, p, g, c]) => [h, s, p, g, c] as const);
   if (!header) throw new UserError('Nada para exportar.');
+  if (key) {
+    const unreadable = new Set<StoredRecord>();
+    for (const r of packages) {
+      try {
+        await decryptBytes(key, r, pkgContext(r.id));
+      } catch {
+        unreadable.add(r);
+      }
+    }
+    for (const r of signatures) {
+      try {
+        await decryptBytes(key, r, sigContext(r.id));
+      } catch {
+        unreadable.add(r);
+      }
+    }
+    for (const r of (await decryptContactsLenient(key, contacts)).unreadable) unreadable.add(r);
+    packages = packages.filter((r) => !unreadable.has(r));
+    signatures = signatures.filter((r) => !unreadable.has(r));
+    contacts = contacts.filter((r) => !unreadable.has(r));
+  }
   const file: BackupFile = {
     format: FORMAT,
     version: BACKUP_VERSION,
     createdAt: new Date().toISOString(),
-    vault: {
-      version: 1,
-      salt: toBase64(header.salt),
-      iterations: header.iterations,
-      verifier: { iv: toBase64(header.verifier.iv), data: toBase64(new Uint8Array(header.verifier.data)) },
-    },
+    vault: serVault(header),
     settings: settings ? ser(settings) : null,
     packages: packages.map(ser),
     signatures: signatures.map(ser),
@@ -157,7 +209,8 @@ export function parseBackup(text: string): ParsedBackup {
   if (f.version !== 1 && f.version !== BACKUP_VERSION) throw new InvalidBackupError('formato desconhecido');
   const vault = f.vault;
   if (typeof vault !== 'object' || vault === null || Array.isArray(vault)) throw new InvalidBackupError('cofre ausente');
-  const { salt, iterations, verifier } = vault as Record<string, unknown>;
+  const { salt, iterations, verifier, version: vaultVersion, wrapped, keyId } = vault as Record<string, unknown>;
+  if (vaultVersion !== undefined && vaultVersion !== 1 && vaultVersion !== 2) throw new InvalidBackupError('cofre');
   if (
     typeof iterations !== 'number' ||
     !Number.isInteger(iterations) ||
@@ -185,13 +238,28 @@ export function parseBackup(text: string): ParsedBackup {
   if (f.createdAt !== undefined && (typeof f.createdAt !== 'string' || Number.isNaN(Date.parse(f.createdAt)))) {
     throw new InvalidBackupError('data');
   }
-  return {
-    header: {
-      version: 1,
+  const verifierBlob = { iv: verifierIvBytes, data: verifierDataBytes.buffer };
+  let header: VaultHeader;
+  if (vaultVersion === 2) {
+    if (typeof wrapped !== 'object' || wrapped === null || Array.isArray(wrapped)) throw new InvalidBackupError('cofre');
+    const w = wrapped as Record<string, unknown>;
+    const wrappedIv = fromBase64(w.iv);
+    const wrappedData = fromBase64(w.data);
+    const keyIdBytes = fromBase64(keyId);
+    if (wrappedIv.length !== 12 || wrappedData.length === 0 || keyIdBytes.length !== 16) throw new InvalidBackupError('cofre');
+    header = {
+      version: 2,
       salt: saltBytes,
       iterations,
-      verifier: { iv: verifierIvBytes, data: verifierDataBytes.buffer },
-    },
+      wrapped: { iv: wrappedIv, data: wrappedData.buffer },
+      keyId: keyIdBytes,
+      verifier: verifierBlob,
+    };
+  } else {
+    header = { version: 1, salt: saltBytes, iterations, verifier: verifierBlob };
+  }
+  return {
+    header,
     settings: f.settings ? de(f.settings) : null,
     packages: f.packages.map(de),
     signatures: f.signatures.map(de),
@@ -282,17 +350,18 @@ export async function restoreBackup(
   backup: ParsedBackup,
   pin: string,
   coord: TabCoordinator = browserCoordinator(),
-): Promise<CryptoKey> {
-  const key = await openVault(pin, backup.header);
-  const { referenced, keptContactIds } = await verifyRecords(key, backup);
+): Promise<VaultKeys> {
+  const keys = await openVault(pin, backup.header);
+  const { referenced, keptContactIds } = await verifyRecords(keys.data, backup);
   const signatures = backup.signatures.filter((s) => referenced.has(s.id));
   const contacts = backup.contacts.filter((c) => keptContactIds.has(c.id));
 
   // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
   await coord.withWriteLock(() =>
-    atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts'], (tx, add) => {
+    atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'sync'], (tx, add) => {
       const meta = tx.objectStore('meta');
       add(meta.clear());
+      add(tx.objectStore('sync').clear());
       add(tx.objectStore('contacts').clear()); // telefones de outro cofre não podem sobrar (backup v1 não os traz)
       add(tx.objectStore('packages').clear());
       add(tx.objectStore('signatures').clear());
@@ -304,5 +373,5 @@ export async function restoreBackup(
     }),
   );
   coord.announce('restored');
-  return key;
+  return keys;
 }

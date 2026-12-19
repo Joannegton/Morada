@@ -7,7 +7,8 @@ interface Props {
   session: Session;
   label: string;
   ariaLabel: string;
-  onConfirmed: () => Promise<void>;
+  /** Recebe o PIN digitado (já conferido); não guarde nem registre. */
+  onConfirmed: (pin: string) => Promise<void>;
   /** Roda antes de tocar no PIN; devolve a mensagem de erro ou null. */
   validate?: () => string | null;
   disabled?: boolean;
@@ -47,7 +48,7 @@ export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validat
         return;
       }
       setPhase('running');
-      await onConfirmed();
+      await onConfirmed(typed);
     } catch (e) {
       notify(errorMessage(e), 'error');
     } finally {

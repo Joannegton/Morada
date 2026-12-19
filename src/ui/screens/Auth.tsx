@@ -4,13 +4,13 @@ import { MAX_BACKUP_BYTES, parseBackup, restoreBackup, type ParsedBackup } from 
 import { wipeAll, type Db } from '../../db/database';
 import { attemptPin, lockedUntil, resetLockout } from '../../db/pin';
 import { initializeVault } from '../../db/session';
-import { validateNewPin, WrongPinError } from '../../crypto/vault';
+import { validateNewPin, WrongPinError, type VaultKeys } from '../../crypto/vault';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { AsyncButton, formatDateTime, pinErrorText, useCountdown } from '../common';
 import { PinField } from '../components/PinField';
 
-type OnKey = (key: CryptoKey) => Promise<void>;
+type OnKey = (key: VaultKeys) => Promise<void>;
 
 export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   const [pin, setPin] = useState('');
@@ -174,7 +174,7 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
 
   const restore = async () => {
     if (!backup) return;
-    let key: CryptoKey;
+    let key: VaultKeys;
     try {
       key = await restoreBackup(db, backup, pin);
     } catch (e) {

@@ -110,23 +110,23 @@ describe('contatos cifrados', () => {
     const a = await s.saveContact('', '1', [{ phone: A }]);
     const forged = { ...a!, id: 'outro' };
     const { encryptJson } = await import('../src/crypto/vault');
-    await db.put('contacts', { id: 'xyz', ...(await encryptJson(key, forged, contactContext('xyz'))) });
+    await db.put('contacts', { id: 'xyz', ...(await encryptJson(key.data, forged, contactContext('xyz'))) });
     await expect(s.listContacts()).rejects.toBeInstanceOf(UserError);
   });
 
   it('troca de PIN: chave nova lê, a antiga não', async () => {
     const { s, db } = await setup();
     const saved = await s.saveContact('A', '302', [{ phone: A, label: 'Ana' }]);
-    await s.changePin(NEW_PIN);
+    await s.changePin(PIN, NEW_PIN);
     expect(await s.getContact('A', '302')).toEqual(saved);
     expect(await (await reopen(db, NEW_PIN)).listContacts()).toEqual([saved]);
     await expect(openVault(PIN, (await readVaultHeader(db))!)).rejects.toBeInstanceOf(WrongPinError);
     const [raw] = await db.getAll('contacts');
     const newKey = await openVault(NEW_PIN, (await readVaultHeader(db))!);
-    await expect(decryptJson(newKey, raw as StoredRecord, contactContext(raw!.id))).resolves.toBeDefined();
+    await expect(decryptJson(newKey.data, raw as StoredRecord, contactContext(raw!.id))).resolves.toBeDefined();
   });
 
-  it('troca de PIN com contato ilegível: descarta o ilegível e conclui', async () => {
+  it('M local novo com contato ilegível: descarta o ilegível e conclui', async () => {
     const { s, db } = await setup();
     const p = await s.receive({ code: 'ML1', carrier: 'mercado_livre', block: '', unit: '1', recipientName: 'M' });
     const a = await s.saveContact('', '1', [{ phone: A }]);
@@ -135,12 +135,11 @@ describe('contatos cifrados', () => {
     const bad = new Uint8Array(raw.data);
     bad[0] = bad[0]! ^ 0xff;
     await db.put('contacts', { id: raw.id, iv: raw.iv, data: bad.buffer });
-    expect(await s.changePin(NEW_PIN)).toEqual({ droppedContacts: 1 });
+    expect(await s.renewLocalMaster(PIN)).toMatchObject({ droppedContacts: 1 });
     expect(await db.getAllKeys('contacts')).toEqual([good!.id]);
-    const again = await reopen(db, NEW_PIN);
+    const again = await reopen(db, PIN);
     expect(again.get(p.id)?.code).toBe('ML1');
     expect(await again.listContacts()).toEqual([good]);
-    await expect(openVault(PIN, (await readVaultHeader(db))!)).rejects.toBeInstanceOf(WrongPinError);
   });
 
   it('contato ilegível: clearContacts apaga sem ler; depois changePin e saveContact funcionam', async () => {
@@ -151,7 +150,7 @@ describe('contatos cifrados', () => {
     await expect(s.listContacts()).rejects.toBeInstanceOf(UnreadableContactsError);
     await s.clearContacts();
     expect(await db.count('contacts')).toBe(0);
-    expect(await s.changePin(NEW_PIN)).toEqual({ droppedContacts: 0 });
+    await s.changePin(PIN, NEW_PIN);
     expect(await s.saveContact('', '2', [{ phone: B }])).not.toBeNull();
     expect(await s.listContacts()).toHaveLength(1);
   });
@@ -226,7 +225,7 @@ describe('contatos cifrados', () => {
       updatedAt,
     });
     for (const r of [mk('d1', '2026-01-01T00:00:00.000Z', A), mk('d2', '2026-06-01T00:00:00.000Z', B)]) {
-      await db.put('contacts', { id: r.id, ...(await encryptJson(key, r, contactContext(r.id))) });
+      await db.put('contacts', { id: r.id, ...(await encryptJson(key.data, r, contactContext(r.id))) });
     }
     expect((await s.getContact('', '5'))!.id).toBe('d2');
     expect(await s.listContacts()).toHaveLength(1);
@@ -246,7 +245,7 @@ describe('contatos e backup', () => {
     expect(await dest.db.count('contacts')).toBe(0);
     const s = await Session.open(dest.db, key, passthroughCoordinator);
     expect(await s.listContacts()).toEqual([]);
-    await s.changePin(NEW_PIN);
+    await s.changePin(OTHER_PIN, NEW_PIN);
     await s.saveContact('', '2', [{ phone: B }]);
     expect(await s.listContacts()).toHaveLength(1);
   });

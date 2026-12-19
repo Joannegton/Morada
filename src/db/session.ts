@@ -6,9 +6,12 @@ import {
   encryptBytes,
   encryptJson,
   keyOpensHeader,
+  rewrapMaster,
   sameVaultHeader,
+  WrongPinError,
   type Bytes,
   type VaultHeader,
+  type VaultKeys,
 } from '../crypto/vault';
 import {
   changeUnit,
@@ -28,7 +31,9 @@ import { parseSettings } from '../domain/settings';
 import { normalizeContactEntries, parseContactRecord, pickLatestPerUnit, type ContactEntry, type ContactRecord } from '../domain/contacts';
 import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
-import { readVaultHeader, wipe, type Db, type StoredRecord } from './database';
+import { exportBackup, exportUnreadableCopy } from './backup';
+import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
+import { decryptContactsLenient, rekeyAll, scanUnreadable, type RekeyResult, type UnreadableRecord } from './rekey';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import { attemptPin, lockedUntil, type PinAttempt } from './pin';
 
@@ -39,17 +44,6 @@ async function seal(key: CryptoKey, id: string, context: string, value: unknown)
 }
 
 const sealPackage = (key: CryptoKey, p: PackageRecord) => seal(key, p.id, pkgContext(p.id), p);
-
-/** Interno: algo mudou no banco entre a leitura e o commit da troca de PIN. */
-class ChangedWhileRekeying extends Error {}
-
-/** Identifica o conteúdo cifrado (id + IV: cada gravação usa IV novo) para detectar mudança. */
-function fingerprint(records: StoredRecord[]): string {
-  return records
-    .map((r) => `${r.id}:${Array.from(r.iv, (b) => b.toString(16).padStart(2, '0')).join('')}`)
-    .sort()
-    .join(',');
-}
 
 /** Registro decifrado + IV do texto cifrado de onde veio (só em memória, nunca persistido). */
 type CachedPackage = { iv: Uint8Array; tag: Uint8Array; record: PackageRecord };
@@ -99,6 +93,8 @@ export class Session {
    * Vive só na memória da instância; nunca é persistido; zerado em dispose/wipe e na troca de PIN.
    */
   private cache = new Map<string, CachedPackage>();
+  /** Encomendas que não decifraram na última leitura completa (ficam fora da lista até o Reparar). */
+  private unreadablePackages = 0;
 
   private constructor(
     private readonly db: Db,
@@ -115,7 +111,8 @@ export class Session {
    * Abre a sessão com um retrato único do banco (uma transação) e confere que a chave ainda é a do
    * cabeçalho gravado: se outra janela trocou o PIN, restaurou ou apagou, rejeita com VaultChangedError.
    */
-  static async open(db: Db, key: CryptoKey, coord: TabCoordinator = browserCoordinator()): Promise<Session> {
+  static async open(db: Db, keys: VaultKeys, coord: TabCoordinator = browserCoordinator()): Promise<Session> {
+    const key = keys.data;
     const tx = db.transaction(['meta', 'packages'], 'readonly');
     const [header, stored, records] = await Promise.all([
       tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
@@ -129,13 +126,20 @@ export class Session {
       : { ...DEFAULT_SETTINGS };
     const packages = new Map<string, PackageRecord>();
     const cache = new Map<string, CachedPackage>();
+    let unreadable = 0;
     for (const r of records) {
-      const record = await decryptJson<PackageRecord>(key, r, pkgContext(r.id));
-      packages.set(r.id, record);
-      cache.set(r.id, cached(r, record));
+      // Encomenda ilegível não impede abrir o app (o cofre v1 com registro corrompido segue em uso até o Reparar).
+      try {
+        const record = await decryptJson<PackageRecord>(key, r, pkgContext(r.id));
+        packages.set(r.id, record);
+        cache.set(r.id, cached(r, record));
+      } catch {
+        unreadable++;
+      }
     }
     const session = new Session(db, key, packages, settings, settings.lastOperator, coord, header);
     session.cache = cache;
+    session.unreadablePackages = unreadable;
     return session;
   }
 
@@ -367,85 +371,109 @@ export class Session {
     return lockedUntil(this.db);
   }
 
+  /** Versão do cofre desta sessão: 1 (legado, ainda não migrado) ou 2. */
+  get vaultVersion(): 1 | 2 {
+    return this.header.version;
+  }
+
+  /** Quantas encomendas não decifraram quando a sessão leu o banco (0 em condições normais). */
+  get unreadableCount(): number {
+    return this.unreadablePackages;
+  }
+
+  /** Marca gravada pela migração quando há registros corrompidos (sem dado pessoal), ou null. */
+  async migrationBlock(): Promise<MigrationBlocked | null> {
+    return ((await this.db.get('meta', 'migrationBlocked')) as MigrationBlocked | undefined) ?? null;
+  }
+
   /**
-   * Troca o PIN recifrando tudo com a chave nova, numa transação só, na fila de escrita.
-   * Lê tudo do banco (não da memória): outra janela pode ter gravado desde que esta sessão abriu.
+   * Troca o PIN: só reembrulha M com a KEK do PIN novo. Nenhum registro é recifrado (IVs não mudam).
+   * As outras abas detectam pela comparação byte a byte do cabeçalho. Lança WrongPinError se
+   * `currentPin` não abrir o cofre.
    */
-  async changePin(newPin: string): Promise<{ droppedContacts: number }> {
+  async changePin(currentPin: string, newPin: string): Promise<void> {
+    const base = this.header;
+    if (base.version !== 2) {
+      throw new UserError('Repare os registros corrompidos antes de trocar o PIN.');
+    }
     // PBKDF2 (lento) antes de entrar na trava: não segura as outras abas durante a derivação.
-    const { header, key } = await createVault(newPin);
+    const next = await rewrapMaster(base, currentPin, newPin);
     return this.exclusive(async () => {
-      // Sem trava entre abas, outra janela pode gravar entre a leitura e o commit: a transação confere
-      // que nada mudou e, se mudou, relê tudo e tenta de novo uma vez.
-      for (let attempt = 0; ; attempt++) {
-        try {
-          return await this.rekey(header, key);
-        } catch (e) {
-          if (!(e instanceof ChangedWhileRekeying)) throw e;
-          if (attempt >= 1) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
-        }
-      }
+      if (!sameVaultHeader(base, this.header)) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
+      await this.write(['meta'], (tx, add) => {
+        add(tx.objectStore('meta').put(next, 'vault'));
+      });
+      this.header = next;
+      this.coord.announce('pin-changed');
+      this.emit();
     });
   }
 
-  /** Uma tentativa de troca de chave (dentro da fila): lê, recifra e grava com conferência no commit. */
-  private async rekey(header: VaultHeader, key: CryptoKey): Promise<{ droppedContacts: number }> {
-    const oldKey = this.key;
-    const rawPackages = await this.db.getAll('packages');
-    const rawSignatures = await this.db.getAll('signatures');
-    const rawContacts = await this.db.getAll('contacts');
+  /**
+   * "M local novo": gera um M novo e recifra tudo com ele (documento, 3.3 e 3.8/N14). Pede o PIN porque o
+   * M novo é embrulhado por ele. Sem `dropUnreadable`, registros corrompidos abortam a operação
+   * (UnreadableRecordsError) e nada é gravado. Telefones ilegíveis são sempre descartados e contados.
+   */
+  async renewLocalMaster(pin: string, opts: { dropUnreadable?: boolean } = {}): Promise<{ droppedContacts: number; dropped: UnreadableRecord[] }> {
+    await this.verifyPin(pin);
+    const next = await createVault(pin); // PBKDF2 antes da trava
+    const done = await this.exclusive(() => this.rekey(next, opts.dropUnreadable ?? false));
+    return { droppedContacts: done.droppedContacts, dropped: done.dropped };
+  }
 
-    // Reaproveita o cache (IV+tag iguais) da chave antiga; o fingerprint do commit garante que nada mudou. Cache novo só após o commit.
-    const plainPackages = (await this.decryptPackages(rawPackages)).list;
-    // Telefone ilegível não trava a troca: é descartado (apagado na mesma transação) e contado.
-    const { records: plainContacts, unreadable } = await this.decryptContactsLenient(rawContacts);
-    const rawSettings = (await this.db.get('meta', 'settings')) as StoredRecord | undefined;
-    const settingsNow = await this.parseStoredSettings(rawSettings);
-    const packages = await Promise.all(plainPackages.map((p) => sealPackage(key, p)));
-    const signatures: StoredRecord[] = [];
-    for (const s of rawSignatures) {
-      const plain = await decryptBytes(oldKey, s, sigContext(s.id));
-      signatures.push({ id: s.id, ...(await encryptBytes(key, plain, sigContext(s.id))) });
-    }
-    const contacts: StoredRecord[] = [];
-    for (const c of plainContacts) {
-      contacts.push(await seal(key, c.id, contactContext(c.id), c));
-    }
-    const settings = await seal(key, SETTINGS_CONTEXT, SETTINGS_CONTEXT, settingsNow);
+  /**
+   * Reparar (N13): exige o PIN, descarta os registros ilegíveis e conclui a migração do cofre.
+   * A tela oferece antes a cópia bruta (`exportUnreadableCopy`) e avisa que eles não entram no backup.
+   */
+  repair(pin: string): Promise<{ droppedContacts: number; dropped: UnreadableRecord[] }> {
+    return this.renewLocalMaster(pin, { dropUnreadable: true });
+  }
 
-    const seen: Record<string, string> = {
-      packages: fingerprint(rawPackages),
-      signatures: fingerprint(rawSignatures),
-      contacts: fingerprint(rawContacts),
-      meta: fingerprint(rawSettings ? [rawSettings] : []),
-    };
-    await this.write(
-      ['meta', 'packages', 'signatures', 'contacts'],
-      (tx, add) => {
-        add(tx.objectStore('meta').put(header, 'vault'));
-        add(tx.objectStore('meta').put(settings, 'settings'));
-        for (const r of packages) add(tx.objectStore('packages').put(r));
-        for (const r of signatures) add(tx.objectStore('signatures').put(r));
-        for (const r of contacts) add(tx.objectStore('contacts').put(r));
-        for (const r of unreadable) add(tx.objectStore('contacts').delete(r.id));
-      },
-      {
-        stores: ['packages', 'signatures', 'contacts'],
-        metaKeys: ['settings'],
-        accept: (data) => Object.keys(seen).every((name) => fingerprint(data[name] ?? []) === seen[name]),
-        reject: () => new ChangedWhileRekeying(),
-      },
-    );
-    // só depois de confirmado: se falhar, a chave antiga e o estado em memória continuam valendo
-    this.key = key;
-    this.header = header;
-    this.packages = new Map(plainPackages.map((p) => [p.id, p]));
+  /** Registros ilegíveis como estão no banco (cifrados). */
+  listUnreadable(): Promise<UnreadableRecord[]> {
+    return this.exclusive(() => scanUnreadable(this.db, this.key));
+  }
+
+  /** Backup atual (v2) sem os registros ilegíveis, que não entram no arquivo. */
+  backup(): Promise<Blob> {
+    return this.exclusive(() => exportBackup(this.db, this.key));
+  }
+
+  /** Arquivo com os bytes cifrados dos registros ilegíveis, exatamente como estão no banco. */
+  exportUnreadableCopy(): Promise<Blob> {
+    return this.exclusive(async () => exportUnreadableCopy(await scanUnreadable(this.db, this.key)));
+  }
+
+  /** Confere o PIN (conta no bloqueio progressivo) e lança se não abrir o cofre. Fora da fila: attemptPin pega a trava. */
+  private async verifyPin(pin: string): Promise<void> {
+    if (!pin) throw new WrongPinError();
+    const r = await this.checkPin(pin);
+    if (r.ok) return;
+    if (r.reason === 'wrong') throw new WrongPinError();
+    throw new UserError('Muitas tentativas. Aguarde.');
+  }
+
+  /** Dentro da fila: recifra tudo com o cofre `next` e troca a chave desta sessão só depois do commit. */
+  private async rekey(next: Awaited<ReturnType<typeof createVault>>, dropUnreadable: boolean): Promise<RekeyResult> {
+    const result = await rekeyAll({
+      db: this.db,
+      oldKey: this.key,
+      expected: this.header,
+      next,
+      dropUnreadable,
+      onHeaderMismatch: () => this.invalidate(),
+    });
+    this.key = next.keys.data;
+    this.header = next.header;
+    this.packages = new Map(result.packages.map((p) => [p.record.id, p.record]));
     // chave nova: IVs e tags antigos não valem; repovoa com os registros recifrados (IV novos)
-    this.cache = new Map(plainPackages.map((p, i) => [p.id, cached(packages[i]!, p)]));
-    this.currentSettings = settingsNow;
+    this.cache = new Map(result.packages.map((p) => [p.record.id, cached(p.stored, p.record)]));
+    this.unreadablePackages = 0;
+    this.currentSettings = result.settings;
+    this.operator = result.settings.lastOperator;
     this.coord.announce('pin-changed');
     this.emit();
-    return { droppedContacts: unreadable.length };
+    return result;
   }
 
   // ---------- internos ----------
@@ -482,10 +510,13 @@ export class Session {
     return run;
   }
 
-  /** Confere (dentro da trava) que a chave desta sessão ainda abre o cabeçalho do banco. Cobre as leituras. */
+  /**
+   * Confere (dentro da trava) que o cabeçalho do banco é, byte a byte, o desta sessão e que a chave ainda o abre
+   * (M2: a troca de PIN no cofre v2 não muda a chave de dados; só a comparação de bytes a detecta). Cobre as leituras.
+   */
   private async assertVaultCurrent(): Promise<void> {
     const header = (await this.db.get('meta', 'vault')) as VaultHeader | undefined;
-    if (header && (await keyOpensHeader(this.key, header))) return;
+    if (header && sameVaultHeader(header, this.header) && (await keyOpensHeader(this.key, header))) return;
     throw this.invalidate();
   }
 
@@ -541,16 +572,24 @@ export class Session {
   ): Promise<{ list: PackageRecord[]; cache: Map<string, CachedPackage>; changed: boolean }> {
     const cache = new Map<string, CachedPackage>();
     const list: PackageRecord[] = [];
-    let changed = stored.length !== this.cache.size;
+    let changed = false;
+    let unreadable = 0;
     for (const r of stored) {
       let entry = this.cache.get(r.id);
       if (!matches(entry, r)) {
-        entry = cached(r, await decryptJson<PackageRecord>(this.key, r, pkgContext(r.id)));
+        try {
+          entry = cached(r, await decryptJson<PackageRecord>(this.key, r, pkgContext(r.id)));
+        } catch {
+          unreadable++; // ilegível: fica fora da lista (o Reparar trata)
+          continue;
+        }
         changed = true;
       }
       cache.set(r.id, entry);
       list.push(entry.record);
     }
+    if (cache.size !== this.cache.size) changed = true;
+    if (!this.disposed) this.unreadablePackages = unreadable;
     return { list, cache, changed };
   }
 
@@ -559,24 +598,8 @@ export class Session {
     return unitKey(block, unit);
   }
 
-  /** Decifra e valida os contatos; o que não decifra, não valida ou tem id diferente da chave do store vai em `unreadable`. */
-  private async decryptContactsLenient(stored: StoredRecord[]): Promise<{ records: ContactRecord[]; unreadable: StoredRecord[] }> {
-    const records: ContactRecord[] = [];
-    const unreadable: StoredRecord[] = [];
-    for (const r of stored) {
-      try {
-        const record = parseContactRecord(await decryptJson<unknown>(this.key, r, contactContext(r.id)));
-        if (record.id !== r.id) throw new UserError('Contato inválido: id.');
-        records.push(record);
-      } catch {
-        unreadable.push(r);
-      }
-    }
-    return { records, unreadable };
-  }
-
   private async readContactsLenient(): Promise<{ records: ContactRecord[]; unreadable: StoredRecord[] }> {
-    return this.decryptContactsLenient(await this.db.getAll('contacts'));
+    return decryptContactsLenient(this.key, await this.db.getAll('contacts'));
   }
 
   /** Estrita: qualquer registro ilegível vira UnreadableContactsError (a tela oferece apagar todos). */
@@ -661,12 +684,12 @@ export class Session {
 }
 
 /** Primeira configuração: cria o cofre e grava o cabeçalho (recusa se outra janela já configurou). */
-export async function initializeVault(db: Db, pin: string, coord: TabCoordinator = browserCoordinator()): Promise<CryptoKey> {
-  const { header, key } = await createVault(pin);
+export async function initializeVault(db: Db, pin: string, coord: TabCoordinator = browserCoordinator()): Promise<VaultKeys> {
+  const { header, keys } = await createVault(pin);
   await coord.withWriteLock(async () => {
     if (await readVaultHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
     await db.put('meta', header satisfies VaultHeader, 'vault');
   });
   coord.announce('created');
-  return key;
+  return keys;
 }

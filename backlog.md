@@ -29,22 +29,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **nenhuma faixa viva tem o tamanho do tombstone**;
   - chaves não extraíveis;
   - PIN errado falha no `unwrapKey`.
-- [ ] **ID-030 Cofre v2 + IndexedDB v3 + migração** (G). Inclui:
-  - cabeçalho v2, `DB_VERSION=3`, migração;
-  - `changePin(currentPin,newPin)`, `assertVaultCurrent` por bytes;
-  - **Reparar** com PIN, que antes oferece a cópia bruta cifrada dos registros ilegíveis e avisa que eles não entram no backup;
-  - máquina de "M local novo" reutilizável (para o N14).
-  *Aceite:*
-  - um v1 completo migra;
-  - falha simulada deixa o v1 intacto;
-  - aba antiga não grava nem conta tentativa errada;
-  - telefones ilegíveis geram aviso;
-  - registro corrompido não faz a migração rodar a cada desbloqueio;
-  - Reparar sem PIN é recusado;
-  - a cópia bruta contém exatamente os ilegíveis;
-  - troca de PIN não muda IVs;
-  - outra aba detecta a troca;
-  - os e2e passam.
 - [ ] **ID-031 Backup v3 com chave de backup** (M). Inclui:
   - BK aleatória embrulhada pelo PIN, sem M;
   - restauração gera M novo;
@@ -240,6 +224,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 
 ## Feito
 - [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto
+- [x] **ID-030 Cofre v2 + IndexedDB v3 + migração** — branch feature/id-030-cofre-v2-na-pilha
 - [x] **ID-025 Recebimento rápido com muitos registros (cache por IV + tag)** — branch feature/id-025-recebimento-rapido
 - [x] **ID-009 Lista de apartamentos válidos do condomínio** — branch feature/id-009-lista-aptos-na-pilha
 - [x] **ID-008 Desfazer o último recebimento (10 s no painel de registro)** — branch feature/id-008-desfazer

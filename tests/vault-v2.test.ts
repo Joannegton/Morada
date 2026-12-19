@@ -1,0 +1,427 @@
+import 'fake-indexeddb/auto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createVault,
+  decryptBytes,
+  openVault,
+  rewrapMaster,
+  sameVaultHeader,
+  WrongPinError,
+  type VaultHeaderV2,
+} from '../src/crypto/vault';
+import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
+import { passthroughCoordinator, createCoordinator } from '../src/db/coordination';
+import { openDatabase, readLockout, readVaultHeader, type Db } from '../src/db/database';
+import { migrateVault } from '../src/db/migration';
+import { attemptPin } from '../src/db/pin';
+import { UnreadableRecordsError } from '../src/db/rekey';
+import { initializeVault, Session } from '../src/db/session';
+import { UserError, VaultChangedError } from '../src/errors';
+import { createV1Database, V1_PIN, V1_PNG } from './helpers/v1-fixture';
+
+let n = 0;
+const PIN = '482915';
+const NEW_PIN = '730164';
+const input = (code: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' });
+const C = passthroughCoordinator;
+
+afterEach(() => vi.restoreAllMocks());
+
+/** Banco criado pelo código antigo, aberto pelo novo e desbloqueado com o PIN (ainda em v1). */
+async function v1Db(opts: Parameters<typeof createV1Database>[1] = {}) {
+  const name = `v2-${++n}`;
+  const fx = await createV1Database(name, opts);
+  const db = await openDatabase(name);
+  const keys = await openVault(V1_PIN, (await readVaultHeader(db))!);
+  return { db, keys, fx };
+}
+
+function failNth(method: 'put' | 'delete', nth: number) {
+  const original = IDBObjectStore.prototype[method] as (...a: unknown[]) => IDBRequest;
+  let calls = 0;
+  return vi.spyOn(IDBObjectStore.prototype, method).mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+    if (++calls === nth) throw new Error('falha simulada');
+    return original.apply(this, args);
+  } as never);
+}
+
+describe('cofre v2 (crypto)', () => {
+  it('cria, abre e erra o PIN; chaves de uso são não extraíveis; cabeçalho v2 completo', async () => {
+    const { header, keys } = await createVault(PIN);
+    expect(header.version).toBe(2);
+    expect(header.salt).toHaveLength(16);
+    expect(header.keyId).toHaveLength(16);
+    expect(header.iterations).toBe(600_000);
+    const opened = await openVault(PIN, header);
+    expect(opened.keyId).toEqual(keys.keyId);
+    for (const k of [opened.data, opened.rid!]) {
+      expect(k.extractable).toBe(false);
+      await expect(crypto.subtle.exportKey('raw', k)).rejects.toBeDefined();
+    }
+    await expect(openVault('999999', header)).rejects.toBeInstanceOf(WrongPinError);
+  });
+
+  it('M é aleatório: dois cofres com o mesmo PIN têm keyId diferente', async () => {
+    const a = await createVault(PIN);
+    const b = await createVault(PIN);
+    expect(a.header.keyId).not.toEqual(b.header.keyId);
+  });
+
+  it('sameVaultHeader compara todos os campos byte a byte', async () => {
+    const { header } = await createVault(PIN);
+    const clone = (): VaultHeaderV2 => structuredClone(header);
+    expect(sameVaultHeader(header, clone())).toBe(true);
+    const w = clone();
+    new Uint8Array(w.wrapped.data)[0]! ^= 1;
+    expect(sameVaultHeader(header, w)).toBe(false);
+    const k = clone();
+    k.keyId[0]! ^= 1;
+    expect(sameVaultHeader(header, k)).toBe(false);
+    const s = clone();
+    s.salt[0]! ^= 1;
+    expect(sameVaultHeader(header, s)).toBe(false);
+    const v = clone();
+    new Uint8Array(v.verifier.data)[0]! ^= 1;
+    expect(sameVaultHeader(header, v)).toBe(false);
+  });
+
+  it('rewrapMaster: PIN novo abre com a mesma chave de dados; PIN velho não; PIN atual errado é recusado', async () => {
+    const { header, keys } = await createVault(PIN);
+    const next = await rewrapMaster(header, PIN, NEW_PIN);
+    expect(next.keyId).toEqual(header.keyId);
+    expect(next.verifier).toEqual(header.verifier);
+    await expect(openVault(PIN, next)).rejects.toBeInstanceOf(WrongPinError);
+    const reopened = await openVault(NEW_PIN, next);
+    const blob = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, keys.data, new Uint8Array([1]));
+    expect(new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, reopened.data, blob))).toEqual(
+      new Uint8Array([1]),
+    );
+    await expect(rewrapMaster(header, '111222', NEW_PIN)).rejects.toBeInstanceOf(WrongPinError);
+  });
+
+  it('M não vai em claro no cabeçalho gravado', async () => {
+    const db = await openDatabase(`v2-${++n}`);
+    await initializeVault(db, PIN, C);
+    const h = (await readVaultHeader(db))! as VaultHeaderV2;
+    expect(h.wrapped.data.byteLength).toBe(32 + 16);
+    db.close();
+  });
+});
+
+describe('migração v1 -> v2', () => {
+  it('um v1 completo migra: dados, assinatura, telefones e ajustes legíveis só com a chave nova', async () => {
+    const { db, keys } = await v1Db({ contacts: 2 });
+    const out = await migrateVault(db, keys, C);
+    expect(out.status).toBe('migrated');
+    const header = (await readVaultHeader(db))!;
+    expect(header.version).toBe(2);
+    expect(await db.get('meta', 'needsVaultMigration')).toBeUndefined();
+    await expect(decryptBytes(keys.data, (await db.getAll('signatures'))[0]!, 'sig:sig-1')).rejects.toBeDefined();
+
+    const s = await Session.open(db, await openVault(V1_PIN, header), C);
+    expect(s.vaultVersion).toBe(2);
+    expect(s.list().map((p) => p.code).sort()).toEqual(['ML1', 'ML2']);
+    expect(s.settings.lastOperator).toBe('Ana');
+    expect(new Uint8Array(await (await s.loadSignature('sig-1')).arrayBuffer())).toEqual(V1_PNG);
+    expect((await s.listContacts()).map((c) => c.unit)).toEqual(['100', '101']);
+    expect((await migrateVault(db, await openVault(V1_PIN, header), C)).status).toBe('current');
+    db.close();
+  });
+
+  it('o app volta a funcionar com o PIN no desbloqueio (attemptPin -> migrateVault -> Session.open)', async () => {
+    const { db } = await v1Db();
+    const r = await attemptPin(db, V1_PIN, Date.now, C);
+    if (!r.ok) throw new Error('PIN');
+    const m = await migrateVault(db, r.key, C);
+    const s = await Session.open(db, m.keys, C);
+    await s.setOperator('Beto');
+    await s.receive(input('NOVA1'));
+    expect(s.list()).toHaveLength(3);
+    db.close();
+  });
+
+  it('falha simulada no meio deixa o v1 intacto e permite tentar de novo', async () => {
+    const { db, keys, fx } = await v1Db({ contacts: 1 });
+    failNth('put', 3);
+    const out = await migrateVault(db, keys, C);
+    vi.restoreAllMocks();
+    expect(out.status).toBe('failed');
+    expect(await readVaultHeader(db)).toEqual(fx.stored.header);
+    expect(await db.getAll('packages')).toEqual(fx.stored.packages);
+    expect(await db.getAll('signatures')).toEqual(fx.stored.signatures);
+    expect(await db.getAll('contacts')).toEqual(fx.stored.contacts);
+    expect(await db.get('meta', 'migrationBlocked')).toBeUndefined(); // transitória: sem marca
+    expect((await migrateVault(db, keys, C)).status).toBe('migrated');
+    db.close();
+  });
+
+  it('telefones ilegíveis são descartados e o aviso traz a contagem; o resto migra', async () => {
+    const { db, keys } = await v1Db({ contacts: 1, corruptContacts: 2 });
+    const out = await migrateVault(db, keys, C);
+    expect(out).toMatchObject({ status: 'migrated', droppedContacts: 2 });
+    expect(await db.count('contacts')).toBe(1);
+    db.close();
+  });
+
+  it('registro corrompido: marca migrationBlocked e NÃO tenta de novo a cada desbloqueio', async () => {
+    const { db, keys, fx } = await v1Db({ corruptPackages: 1, corruptSignatures: 1 });
+    const first = await migrateVault(db, keys, C);
+    expect(first).toMatchObject({ status: 'blocked', count: 2 });
+    expect(await db.get('meta', 'migrationBlocked')).toEqual({ reason: 'corrupt', count: 2 });
+    expect(await readVaultHeader(db)).toEqual(fx.stored.header);
+    const encrypt = vi.spyOn(crypto.subtle, 'encrypt');
+    const again = await migrateVault(db, keys, C);
+    expect(again).toMatchObject({ status: 'blocked', count: 2 });
+    expect(encrypt).not.toHaveBeenCalled(); // nem tentou recifrar
+    // o app abre e funciona em v1, sem a encomenda corrompida
+    const s = await Session.open(db, keys, C);
+    expect(s.vaultVersion).toBe(1);
+    expect(s.unreadableCount).toBe(1);
+    await s.setOperator('Ana');
+    await s.receive(input('V1OK'));
+    expect(s.list().map((p) => p.code).sort()).toEqual(['ML1', 'ML2', 'V1OK']);
+    db.close();
+  });
+
+  it('duas abas desbloqueiam juntas: só uma migra, a outra recebe VaultChangedError', async () => {
+    const { db, keys } = await v1Db();
+    const coord = createCoordinator();
+    const results = await Promise.allSettled([migrateVault(db, keys, coord), migrateVault(db, keys, coord)]);
+    coord.close();
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(rejected.reason).toBeInstanceOf(VaultChangedError);
+    db.close();
+  });
+});
+
+describe('Reparar (N13)', () => {
+  it('sem PIN (ou PIN errado) é recusado e nada muda', async () => {
+    const { db, keys, fx } = await v1Db({ corruptPackages: 1 });
+    await migrateVault(db, keys, C);
+    const s = await Session.open(db, keys, C);
+    await expect(s.repair('')).rejects.toBeInstanceOf(WrongPinError);
+    await expect(s.repair('111222')).rejects.toBeInstanceOf(WrongPinError);
+    expect(await readVaultHeader(db)).toEqual(fx.stored.header);
+    expect(await db.count('packages')).toBe(3);
+    expect(await db.get('meta', 'migrationBlocked')).toBeDefined();
+    db.close();
+  });
+
+  it('a cópia bruta contém exatamente os ilegíveis, como estão no banco', async () => {
+    const { db, keys } = await v1Db({ corruptPackages: 2, corruptSignatures: 1, corruptContacts: 1, contacts: 1 });
+    await migrateVault(db, keys, C);
+    const s = await Session.open(db, keys, C);
+    const file = JSON.parse(await (await s.exportUnreadableCopy()).text()) as {
+      records: { store: string; id: string; iv: string; data: string }[];
+    };
+    expect(file.records.map((r) => `${r.store}:${r.id}`).sort()).toEqual([
+      'contacts:bad-contact-0',
+      'packages:bad-pkg-0',
+      'packages:bad-pkg-1',
+      'signatures:bad-sig-0',
+    ]);
+    const raw = (await db.get('packages', 'bad-pkg-0'))!;
+    const rec = file.records.find((r) => r.id === 'bad-pkg-0')!;
+    expect(atob(rec.iv)).toBe(String.fromCharCode(...raw.iv));
+    expect(atob(rec.data)).toBe(String.fromCharCode(...new Uint8Array(raw.data)));
+    db.close();
+  });
+
+  it('com o PIN: descarta os ilegíveis, conclui a migração e limpa a marca', async () => {
+    const { db, keys } = await v1Db({ corruptPackages: 1, corruptSignatures: 1, corruptContacts: 1 });
+    await migrateVault(db, keys, C);
+    const s = await Session.open(db, keys, C);
+    const r = await s.repair(V1_PIN);
+    expect(r.dropped).toHaveLength(2);
+    expect(r.droppedContacts).toBe(1);
+    expect(s.vaultVersion).toBe(2);
+    expect(await db.get('meta', 'migrationBlocked')).toBeUndefined();
+    expect(await db.count('packages')).toBe(2);
+    expect(await db.count('signatures')).toBe(1);
+    expect((await s.listUnreadable())).toHaveLength(0);
+    await s.receive(input('POS1')); // grava com a chave nova
+    const again = await Session.open(db, await openVault(V1_PIN, (await readVaultHeader(db))!), C);
+    expect(again.list()).toHaveLength(3);
+    db.close();
+  });
+
+  it('exportBackup com a chave deixa os ilegíveis fora do arquivo', async () => {
+    const { db, keys } = await v1Db({ corruptPackages: 1 });
+    await migrateVault(db, keys, C);
+    const s = await Session.open(db, keys, C);
+    const backup = parseBackup(await (await s.backup()).text());
+    expect(backup.packages.map((p) => p.id).sort()).toEqual(['pkg-1', 'pkg-2']);
+    db.close();
+  });
+});
+
+describe('troca de PIN no cofre v2', () => {
+  async function two() {
+    const db = await openDatabase(`v2-${++n}`);
+    const a = await Session.open(db, await initializeVault(db, PIN, C), C);
+    await a.setOperator('Ana');
+    const b = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), C);
+    return { db, a, b };
+  }
+
+  it('não muda nenhum IV nem registro; só o cabeçalho', async () => {
+    const { db, a } = await two();
+    const p = await a.receive(input('IV1'));
+    await a.deliver([p.id], 'João', V1_PNG);
+    await a.saveContact('', '5', [{ phone: '11987654321' }]);
+    const snap = async () => ({
+      packages: await db.getAll('packages'),
+      signatures: await db.getAll('signatures'),
+      contacts: await db.getAll('contacts'),
+      settings: await db.get('meta', 'settings'),
+    });
+    const before = await snap();
+    const headerBefore = (await readVaultHeader(db))!;
+    await a.changePin(PIN, NEW_PIN);
+    expect(await snap()).toEqual(before);
+    const headerAfter = (await readVaultHeader(db))! as VaultHeaderV2;
+    expect(sameVaultHeader(headerBefore, headerAfter)).toBe(false);
+    expect(headerAfter.keyId).toEqual((headerBefore as VaultHeaderV2).keyId);
+    await expect(openVault(PIN, headerAfter)).rejects.toBeInstanceOf(WrongPinError);
+    const again = await Session.open(db, await openVault(NEW_PIN, headerAfter), C);
+    expect(again.list()).toHaveLength(1);
+    await a.receive(input('IV2')); // a própria sessão segue válida
+    db.close();
+  });
+
+  it('PIN atual errado é recusado e não grava', async () => {
+    const { db, a } = await two();
+    const before = (await readVaultHeader(db))!;
+    await expect(a.changePin('111222', NEW_PIN)).rejects.toBeInstanceOf(WrongPinError);
+    expect(await readVaultHeader(db)).toEqual(before);
+    db.close();
+  });
+
+  it('M2: outra aba detecta a troca (mesma chave de dados, cabeçalho diferente)', async () => {
+    const { db, a, b } = await two();
+    await a.changePin(PIN, NEW_PIN);
+    await expect(b.receive(input('X1'))).rejects.toBeInstanceOf(VaultChangedError);
+    expect(await db.count('packages')).toBe(0);
+    db.close();
+  });
+});
+
+describe('M local novo (N14)', () => {
+  async function withData() {
+    const db = await openDatabase(`v2-${++n}`);
+    const s = await Session.open(db, await initializeVault(db, PIN, C), C);
+    await s.setOperator('Ana');
+    const p = await s.receive(input('RN1'));
+    await s.deliver([p.id], 'João', V1_PNG);
+    await s.saveContact('', '7', [{ phone: '11987654321' }]);
+    return { db, s, p };
+  }
+
+  it('gera M novo e recifra tudo: keyId muda, IVs mudam, dados seguem legíveis; PIN errado é recusado', async () => {
+    const { db, s, p } = await withData();
+    const before = (await readVaultHeader(db)) as VaultHeaderV2;
+    const rawBefore = await db.getAll('packages');
+    await expect(s.renewLocalMaster('111222')).rejects.toBeInstanceOf(WrongPinError);
+    expect(await readVaultHeader(db)).toEqual(before);
+
+    const out = await s.renewLocalMaster(PIN);
+    expect(out.droppedContacts).toBe(0);
+    const after = (await readVaultHeader(db)) as VaultHeaderV2;
+    expect(after.keyId).not.toEqual(before.keyId);
+    expect((await db.getAll('packages'))[0]!.iv).not.toEqual(rawBefore[0]!.iv);
+    const again = await Session.open(db, await openVault(PIN, after), C);
+    expect(again.get(p.id)?.code).toBe('RN1');
+    expect(new Uint8Array(await (await again.loadSignature(again.get(p.id)!.signatureId!)).arrayBuffer())).toEqual(V1_PNG);
+    expect(await again.listContacts()).toHaveLength(1);
+    await s.receive(input('RN2')); // a sessão que renovou continua válida
+    db.close();
+  });
+
+  it('outra aba detecta; registro corrompido aborta sem gravar, a menos que autorizado', async () => {
+    const { db, s } = await withData();
+    const other = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), C);
+    await db.put('packages', { id: 'bad', iv: new Uint8Array(12), data: new ArrayBuffer(32) });
+    const header = await readVaultHeader(db);
+    await expect(s.renewLocalMaster(PIN)).rejects.toBeInstanceOf(UnreadableRecordsError);
+    expect(await readVaultHeader(db)).toEqual(header);
+    await s.renewLocalMaster(PIN, { dropUnreadable: true });
+    expect(await db.count('packages')).toBe(1);
+    await expect(other.receive(input('Z9'))).rejects.toBeInstanceOf(VaultChangedError);
+    db.close();
+  });
+
+  it('falha simulada no meio deixa o cofre como estava', async () => {
+    const { db, s, p } = await withData();
+    const header = await readVaultHeader(db);
+    const raw = await db.getAll('packages');
+    failNth('put', 3);
+    await expect(s.renewLocalMaster(PIN)).rejects.toThrow('falha simulada');
+    vi.restoreAllMocks();
+    expect(await readVaultHeader(db)).toEqual(header);
+    expect(await db.getAll('packages')).toEqual(raw);
+    await s.receive(input('AFTER')); // a chave antiga segue valendo
+    expect(s.get(p.id)).toBeDefined();
+    db.close();
+  });
+});
+
+describe('PIN e versões de cabeçalho', () => {
+  it('cabeçalho de versão desconhecida não conta tentativa errada', async () => {
+    const db: Db = await openDatabase(`v2-${++n}`);
+    await initializeVault(db, PIN, C);
+    const h = (await readVaultHeader(db))!;
+    await db.put('meta', { ...h, version: 3 } as never, 'vault');
+    await expect(attemptPin(db, '111222', () => 1000, C)).rejects.toBeInstanceOf(UserError);
+    expect((await readLockout(db)).failures).toBe(0);
+    db.close();
+  });
+});
+
+describe('backup com o cofre v2', () => {
+  it('exporta e restaura (round-trip); PIN errado e adulteração não apagam o destino', async () => {
+    const db = await openDatabase(`v2-${++n}`);
+    const s = await Session.open(db, await initializeVault(db, PIN, C), C);
+    await s.setOperator('Ana');
+    const p = await s.receive(input('BK1'));
+    await s.deliver([p.id], 'João', V1_PNG);
+    const text = await (await exportBackup(db)).text();
+    const backup = parseBackup(text);
+    expect(backup.header.version).toBe(2);
+
+    const dest = await openDatabase(`v2-${++n}`);
+    const d = await Session.open(dest, await initializeVault(dest, NEW_PIN, C), C);
+    await d.setOperator('Bia');
+    await d.receive(input('DEST'));
+    const destHeader = await readVaultHeader(dest);
+    await expect(restoreBackup(dest, backup, '111222', C)).rejects.toBeInstanceOf(WrongPinError);
+    expect(await readVaultHeader(dest)).toEqual(destHeader);
+    const bad = parseBackup(text);
+    new Uint8Array(bad.packages[0]!.data)[0]! ^= 1;
+    await expect(restoreBackup(dest, bad, PIN, C)).rejects.toBeInstanceOf(UserError);
+    expect(await dest.count('packages')).toBe(1);
+
+    const keys = await restoreBackup(dest, backup, PIN, C);
+    const r = await Session.open(dest, keys, C);
+    expect(r.list().map((x) => x.code)).toEqual(['BK1']);
+    db.close();
+    dest.close();
+  });
+
+  it('backup v1/v2 antigo (cofre v1) restaura e migra no desbloqueio', async () => {
+    const { db, keys } = await v1Db({ contacts: 1 });
+    const text = await (await exportBackup(db)).text();
+    expect(parseBackup(text).header.version).toBe(1);
+    const dest = await openDatabase(`v2-${++n}`);
+    await initializeVault(dest, NEW_PIN, C);
+    const restored = await restoreBackup(dest, parseBackup(text), V1_PIN, C);
+    const out = await migrateVault(dest, restored, C);
+    expect(out.status).toBe('migrated');
+    const s = await Session.open(dest, out.keys, C);
+    expect(s.list()).toHaveLength(2);
+    expect(await s.listContacts()).toHaveLength(1);
+    void keys;
+    db.close();
+    dest.close();
+  });
+});

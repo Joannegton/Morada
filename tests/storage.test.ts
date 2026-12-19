@@ -27,7 +27,7 @@ describe('cofre', () => {
   });
 
   it('AAD impede trocar um registro cifrado por outro', async () => {
-    const { key } = await createVault(PIN);
+    const key = (await createVault(PIN)).keys.data;
     const blob = await encryptJson(key, { a: 1 }, 'pkg:1');
     await expect(decryptJson(key, blob, 'pkg:2')).rejects.toThrow();
     await expect(decryptJson(key, blob, 'pkg:1')).resolves.toEqual({ a: 1 });
@@ -69,7 +69,7 @@ describe('sessão', () => {
     await session.setOperator('Ana');
     const p = await session.receive(input);
     await session.deliver([p.id], 'João', new Uint8Array([1, 2, 3]));
-    await session.changePin('730164');
+    await session.changePin(PIN, '730164');
 
     const header = (await readVaultHeader(db))!;
     await expect(openVault(PIN, header)).rejects.toBeInstanceOf(WrongPinError);
@@ -131,7 +131,7 @@ describe('sessão', () => {
   it('restauração recusa ajustes adulterados e preserva o destino', async () => {
     const { key, backup } = await backupWithSignature();
     const bad = { retentionDays: -5 };
-    backup.settings = { id: 'settings', ...(await encryptJson(key, bad, 'settings')) };
+    backup.settings = { id: 'settings', ...(await encryptJson(key.data, bad, 'settings')) };
     const { dest, p, header } = await destinationWithData();
     await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
     await expectDestinationIntact(dest, p.id, header);
@@ -151,7 +151,7 @@ describe('sessão', () => {
   it('abre a sessão com ajustes ruins usando os padrões', async () => {
     const db = await freshDb();
     const key = await initializeVault(db, PIN);
-    await db.put('meta', { id: 'settings', ...(await encryptJson(key, { retentionDays: 'x', lastBlock: 'b1', extra: 1 }, 'settings')) }, 'settings');
+    await db.put('meta', { id: 'settings', ...(await encryptJson(key.data, { retentionDays: 'x', lastBlock: 'b1', extra: 1 }, 'settings')) }, 'settings');
     const s = await Session.open(db, key);
     expect(s.settings).toEqual({ ...DEFAULT_SETTINGS, lastBlock: 'B1' });
   });

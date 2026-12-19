@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'preact/hooks';
-import { exportBackup } from '../../db/backup';
 import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import { validateNewPin } from '../../crypto/vault';
@@ -10,6 +9,7 @@ import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
 import { UnitListCard } from '../components/UnitListCard';
 import { PinField } from '../components/PinField';
+import { RepairCard } from '../components/RepairCard';
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -61,15 +61,11 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
   const now = Date.now();
   const summary = summarize(session.list(), now - summaryDays * 86_400_000, now);
 
-  const changePin = async () => {
-    const { droppedContacts: n } = await session.changePin(newPin);
+  const changePin = async (currentPin: string) => {
+    await session.changePin(currentPin, newPin);
     setNewPin('');
     setNewPin2('');
-    notify(
-      n > 0
-        ? `PIN alterado. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
-        : 'PIN alterado. Backups antigos continuam com o PIN antigo.',
-    );
+    notify('PIN alterado. Backups antigos continuam com o PIN antigo.');
   };
 
   return (
@@ -86,6 +82,8 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           Bloquear agora
         </button>
       </div>
+
+      <RepairCard session={session} />
 
       <ContactsCard session={session} />
 
@@ -143,7 +141,7 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           label="Baixar backup"
           ariaLabel="PIN atual para baixar o backup"
           onConfirmed={async () => {
-            downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`);
+            downloadBlob(await session.backup(), `backup-portaria_${fileStamp()}.json`);
             await session.updateSettings({ lastBackupAt: new Date().toISOString() });
           }}
         />

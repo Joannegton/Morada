@@ -20,7 +20,7 @@ async function makeBackup(): Promise<{ key: CryptoKey; backup: ParsedBackup }> {
   await session.setOperator('Ana');
   const p = await session.receive(input);
   await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
-  return { key, backup: parseBackup(await (await exportBackup(db)).text()) };
+  return { key: key.data, backup: parseBackup(await (await exportBackup(db)).text()) };
 }
 
 async function destinationWithData() {
@@ -375,11 +375,11 @@ describe('backup v2: telefones', () => {
       b.contacts[1] = { ...b.contacts[0]! };
     }],
     ['chave de outro cofre', async (_k, b) => {
-      const other = await openVault(DEST_PIN, (await readVaultHeader(await (async () => {
+      const other = (await openVault(DEST_PIN, (await readVaultHeader(await (async () => {
         const d = await freshDb();
         await initializeVault(d, DEST_PIN);
         return d;
-      })()))!);
+      })()))!)).data;
       b.contacts[0] = await sealContact(other, CID1, contact(CID1, '101'));
     }],
   ];

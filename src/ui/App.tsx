@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { shouldLockAfterBackground, shouldLockForInactivity } from '../domain/autolock';
 import { browserCoordinator } from '../db/coordination';
 import { readVaultHeader, watchClose, type Db } from '../db/database';
+import { migrateVault } from '../db/migration';
 import { Session } from '../db/session';
+import type { VaultKeys } from '../crypto/vault';
 import { VaultChangedError } from '../errors';
 import { ToastProvider, useNotify } from './common';
 import { Operator, Setup, Unlock } from './screens/Auth';
@@ -46,8 +48,16 @@ function Root({ db }: { db: Db }) {
     reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
   }, [reset]);
 
-  const onKey = async (key: CryptoKey) => {
-    const session = await Session.open(db, key);
+  const onKey = async (key: VaultKeys) => {
+    // Migração transparente do cofre v1 para o v2 no primeiro desbloqueio depois da atualização.
+    const migration = await migrateVault(db, key);
+    if (migration.status === 'migrated' && migration.droppedContacts > 0) {
+      notify(`${migration.droppedContacts} telefones ilegíveis foram descartados.`, 'error');
+    }
+    if (migration.status === 'blocked') {
+      notify(`Há ${migration.count} registros corrompidos. Veja em Ajustes.`, 'error');
+    }
+    const session = await Session.open(db, migration.keys);
     const purged = await session.purgeExpired();
     if (purged > 0) notify(`${purged} registros antigos removidos (prazo de retenção).`);
     setPhase({ name: 'operator', session });
