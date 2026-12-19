@@ -5,17 +5,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 ## A fazer
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 3, após duas revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
-- [ ] **ID-027 Esqueleto do servidor** (P). Inclui:
-  - `server/`, `node:http`, `/healthz`;
-  - adaptadores pg e PGlite, runner de migrations;
-  - `0001_init.sql` com **o esquema completo de 4.1 (rev. 3)**: `cli_codes`, `condos.epoch`/`last_rotation_id`/`recovery_reset_device`, `devices.pending`/`revoked_reason`, `CHECK` de tamanho em `records`, `pairings.blob ≤ 512`, `security_events.via_recovery` com os tipos novos;
-  - compose `db`+`api` e CI.
-  *Aceite:*
-  - PGlite roda no Windows sem Docker;
-  - `/healthz` responde 200;
-  - migrations idempotentes;
-  - os `CHECK` recusam tombstone ≠ 284 B e registro vivo < 540 B;
-  - o app não muda.
 - [ ] **ID-028 Regras puras de sincronização no domínio** (M). Inclui:
   - `merge.ts`, `sync-rules.ts` (`applyTombstone` com a mesma regra do `reconcile`, `effectiveRetention`, `rejectsFuture`);
   - `sync-envelope.ts` (UUID para pkg/sig/audit, **`BLOCO|APTO` para contact**);
@@ -212,6 +201,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto
 - [x] **ID-025 Recebimento rápido com muitos registros (cache por IV + tag)** — branch feature/id-025-recebimento-rapido
 - [x] **ID-009 Lista de apartamentos válidos do condomínio** — branch feature/id-009-lista-aptos-na-pilha
 - [x] **ID-008 Desfazer o último recebimento (10 s no painel de registro)** — branch feature/id-008-desfazer
