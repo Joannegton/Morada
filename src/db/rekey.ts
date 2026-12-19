@@ -72,6 +72,8 @@ export async function decryptContactsLenient(
 }
 
 export interface Scan {
+  /** Ids de encomendas com referência de assinatura inexistente (o Reparar remove a referência). */
+  dangling: string[];
   /** Encomendas legíveis (decifram e passam no parse estrito), com o registro cifrado de onde vieram. */
   packageEntries: { record: PackageRecord; stored: StoredRecord }[];
   rawPackages: StoredRecord[];
@@ -124,13 +126,16 @@ export async function scan(db: Db, key: CryptoKey): Promise<Scan> {
   let settings: Settings | null = null;
   if (rawSettings) {
     try {
-      // Estrita, como na restauração de backup: ajustes que ela recusaria viram ilegíveis (o app usa o padrão).
-      settings = parseSettings(await decryptJson<unknown>(key, rawSettings, SETTINGS_CONTEXT), 'strict');
+      // Decifrou: leitura tolerante (campo inválido vira o padrão daquele campo). Só o que NÃO decifra é ilegível.
+      settings = parseSettings(await decryptJson<unknown>(key, rawSettings, SETTINGS_CONTEXT), 'lenient');
     } catch {
       unreadable.push({ store: 'settings', record: rawSettings });
     }
   }
-  return { packageEntries, rawPackages, rawSignatures, rawContacts, rawSettings, packages, signatures, contacts, settings, unreadable };
+  // Encomenda que cita uma assinatura que não existe no banco (nem ilegível): o backup não restauraria.
+  const signatureIds = new Set(rawSignatures.map((r) => r.id));
+  const dangling = packageEntries.filter((e) => e.record.signatureId && !signatureIds.has(e.record.signatureId)).map((e) => e.record.id);
+  return { dangling, packageEntries, rawPackages, rawSignatures, rawContacts, rawSettings, packages, signatures, contacts, settings, unreadable };
 }
 
 /** Todos os registros ilegíveis com `key` (inclusive telefones), como estão no banco. */

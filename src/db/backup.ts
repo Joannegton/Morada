@@ -1,5 +1,5 @@
 import { UserError } from '../errors';
-import { decryptBytes, decryptJson, openVault, type Bytes, type VaultHeader, type VaultKeys } from '../crypto/vault';
+import { decryptBytes, decryptJson, encryptJson, openVault, type Bytes, type VaultHeader, type VaultKeys } from '../crypto/vault';
 import { parseContactRecord, pickLatestPerUnit } from '../domain/contacts';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
@@ -151,12 +151,22 @@ export async function exportBackup(db: Db, key?: CryptoKey): Promise<Blob> {
     tx.done,
   ]).then(([h, s, p, g, c]) => [h, s, p, g, c] as const);
   if (!header) throw new UserError('Nada para exportar.');
+  // Com a chave: os ajustes saem normalizados (leitura tolerante), para passarem na validação estrita da restauração.
+  let exportedSettings = settings;
+  if (key && settings) {
+    try {
+      const normalized = parseSettings(await decryptJson<unknown>(key, settings, SETTINGS_CONTEXT), 'lenient');
+      exportedSettings = { id: settings.id, ...(await encryptJson(key, normalized, SETTINGS_CONTEXT)) };
+    } catch {
+      // não decifra: a verificação abaixo recusa o backup
+    }
+  }
   const file: BackupFile = {
     format: FORMAT,
     version: BACKUP_VERSION,
     createdAt: new Date().toISOString(),
     vault: serVault(header),
-    settings: settings ? ser(settings) : null,
+    settings: exportedSettings ? ser(exportedSettings) : null,
     packages: packages.map(ser),
     signatures: signatures.map(ser),
     contacts: contacts.map(ser),

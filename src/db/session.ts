@@ -99,7 +99,8 @@ export class Session {
    * Ilegíveis por store (não decifram ou não validam). Ficam fora da lista até o Reparar. Atualizado na abertura e
    * nas leituras seguintes de encomendas e telefones.
    */
-  private unreadable: Record<'packages' | 'signatures' | 'contacts' | 'settings', number> = {
+  private unreadable: Record<'packages' | 'signatures' | 'contacts' | 'settings' | 'dangling', number> = {
+    dangling: 0, // encomendas que citam assinatura inexistente
     packages: 0,
     signatures: 0,
     contacts: 0,
@@ -126,23 +127,14 @@ export class Session {
     const header = await readVaultHeader(db);
     if (!header || !(await keyOpensHeader(key, header))) throw new VaultChangedError();
     const found = await scan(db, key);
-    let settings = found.settings;
-    if (!settings) {
-      // Ajustes ausentes, ou ilegíveis para a validação estrita: abre com o que der (padrão) e avisa.
-      settings = { ...DEFAULT_SETTINGS };
-      if (found.rawSettings) {
-        try {
-          settings = parseSettings(await decryptJson<unknown>(key, found.rawSettings, SETTINGS_CONTEXT), 'lenient');
-        } catch {
-          // ilegível de verdade: padrão
-        }
-      }
-    }
+    // Ajustes ausentes ou que não decifram: padrão (os que não decifram são contados como ilegíveis).
+    const settings = found.settings ?? { ...DEFAULT_SETTINGS };
     const packages = new Map(found.packageEntries.map((e) => [e.record.id, e.record]));
     const cache = new Map(found.packageEntries.map((e) => [e.record.id, cached(e.stored, e.record)]));
     const session = new Session(db, key, packages, settings, settings.lastOperator, coord, header);
     session.cache = cache;
     for (const u of found.unreadable) session.unreadable[u.store]++;
+    session.unreadable.dangling = found.dangling.length;
     return session;
   }
 
@@ -386,7 +378,7 @@ export class Session {
   /** Total de registros ilegíveis (encomendas, assinaturas, telefones e ajustes); 0 em condições normais. */
   get unreadableCount(): number {
     const u = this.unreadable;
-    return u.packages + u.signatures + u.contacts + u.settings;
+    return u.packages + u.signatures + u.contacts + u.settings + u.dangling;
   }
 
   /** Marca gravada pela migração quando há registros corrompidos (sem dado pessoal), ou null. */
@@ -497,7 +489,7 @@ export class Session {
     this.packages = new Map(result.packages.map((p) => [p.record.id, p.record]));
     // chave nova (ou registros regravados): repovoa o cache com os registros gravados
     this.cache = new Map(result.packages.map((p) => [p.record.id, cached(p.stored, p.record)]));
-    this.unreadable = { packages: 0, signatures: 0, contacts: 0, settings: 0 };
+    this.unreadable = { dangling: 0, packages: 0, signatures: 0, contacts: 0, settings: 0 };
     this.currentSettings = result.settings;
     if (next || result.settings.lastOperator) this.operator = result.settings.lastOperator;
     if (next) this.coord.announce('pin-changed');

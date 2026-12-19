@@ -331,6 +331,43 @@ describe('Reparar (N13)', () => {
     db.close();
   });
 
+  it('ajustes que decifram mas têm campo fora da faixa: abre sem aviso, preserva os válidos e o backup restaura', async () => {
+    const { db, keys } = await v1Db();
+    await migrateVault(db, keys, C);
+    const ks = await openVault(V1_PIN, (await readVaultHeader(db))!);
+    const { encryptJson } = await import('../src/crypto/vault');
+    const old = { retentionDays: 99999, autoLockMinutes: 10, lastBlock: 'B', lastOperator: 'Ana' };
+    await db.put('meta', { id: 'settings', ...(await encryptJson(ks.data, old, 'settings')) }, 'settings');
+    const s = await Session.open(db, ks, C);
+    expect(s.unreadableCount).toBe(0);
+    expect(s.settings).toMatchObject({ autoLockMinutes: 10, lastBlock: 'B', lastOperator: 'Ana', retentionDays: 180 });
+    const backup = parseBackup(await (await s.backup()).text());
+    const dest = await openDatabase(`v2-${++n}`);
+    const rs = await Session.open(dest, await restoreBackup(dest, backup, V1_PIN, C), C);
+    expect(rs.settings).toMatchObject({ autoLockMinutes: 10, lastBlock: 'B' });
+    await s.updateSettings({ autoLockMinutes: 5 }); // regrava normalizado
+    expect((await Session.open(db, ks, C)).settings.retentionDays).toBe(180);
+    db.close();
+    dest.close();
+  });
+
+  it('entregue com assinatura inexistente (sem registro ilegível) conta, bloqueia o backup e o Reparar corrige', async () => {
+    const { db, keys } = await v1Db();
+    await migrateVault(db, keys, C);
+    const ks = await openVault(V1_PIN, (await readVaultHeader(db))!);
+    await db.delete('signatures', 'sig-1');
+    const s = await Session.open(db, ks, C);
+    expect(s.unreadableCount).toBe(1);
+    await expect(s.backup()).rejects.toThrow('Reparar');
+    const r = await s.repair(V1_PIN);
+    expect(r.dropped).toHaveLength(0);
+    expect(s.unreadableCount).toBe(0);
+    expect(s.get('pkg-1')?.signatureId).toBeUndefined();
+    expect(s.get('pkg-1')?.events.at(-1)?.action).toBe('reparo');
+    await expect(s.backup()).resolves.toBeDefined();
+    db.close();
+  });
+
   it('fresh: id ilegível dá mensagem clara', async () => {
     const { db, keys } = await v1Db({ corruptPackages: 1 });
     await migrateVault(db, keys, C);
