@@ -368,6 +368,48 @@ describe('Reparar (N13)', () => {
     db.close();
   });
 
+  it('ajustes que NÃO decifram: não apaga dados, não sobrescreve e o turno fica só em memória', async () => {
+    const { db, keys } = await v1Db({ packages: 1 });
+    await migrateVault(db, keys, C);
+    const ks = await openVault(V1_PIN, (await readVaultHeader(db))!);
+    const { encryptJson } = await import('../src/crypto/vault');
+    const { createPackage, markDelivered } = await import('../src/domain/packages');
+    const old = new Date(Date.now() - 200 * 86_400_000);
+    const p = markDelivered(
+      createPackage({ code: 'VELHA', carrier: 'outra', block: '', unit: '9', recipientName: 'M' }, 'Ana', old, 'pkg-old'),
+      'João', 'sig-1', 'Ana', old,
+    );
+    await db.put('packages', { id: p.id, ...(await encryptJson(ks.data, p, 'pkg:pkg-old')) });
+    // ajustes (retenção 365 dias) corrompidos
+    const raw = (await db.get('meta', 'settings')) as { id: string; iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer };
+    const corrupted = { id: raw.id, iv: raw.iv, data: new Uint8Array(raw.data.byteLength).buffer };
+    await db.put('meta', corrupted, 'settings');
+
+    const s = await Session.open(db, ks, C);
+    expect(s.unreadableCount).toBe(1); // só os ajustes
+    expect(s.get('pkg-old')).toBeDefined();
+    await s.setOperator('Beto');
+    expect(s.operator).toBe('Beto');
+    expect(await s.purgeExpired()).toBe(0);
+    await expect(s.updateSettings({ retentionDays: 30 })).rejects.toThrow('Ajustes corrompidos. Use Reparar em Ajustes.');
+    expect(await db.get('packages', 'pkg-old')).toBeDefined();
+    expect(await db.get('meta', 'settings')).toEqual(corrupted); // nada foi sobrescrito
+    expect((await Session.open(db, ks, C)).unreadableCount).toBeGreaterThan(0);
+    await s.receive(input('AINDA-OK')); // receber continua funcionando
+    expect(await db.get('meta', 'settings')).toEqual(corrupted);
+    db.close();
+  });
+
+  it('abrir a sessão não mantém assinaturas nem telefones em memória e não acusa falso corrompido', async () => {
+    const { db, keys } = await v1Db({ contacts: 1 });
+    await migrateVault(db, keys, C);
+    const ks = await openVault(V1_PIN, (await readVaultHeader(db))!);
+    const s = await Session.open(db, ks, C);
+    expect(s.unreadableCount).toBe(0);
+    expect((await s.listContacts()).length).toBe(1); // sob demanda
+    db.close();
+  });
+
   it('fresh: id ilegível dá mensagem clara', async () => {
     const { db, keys } = await v1Db({ corruptPackages: 1 });
     await migrateVault(db, keys, C);

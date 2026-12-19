@@ -88,8 +88,11 @@ export interface Scan {
   unreadable: UnreadableRecord[];
 }
 
-/** Retrato único do banco (uma transação) decifrado com `key`; o que não decifra vai em `unreadable`. */
-export async function scan(db: Db, key: CryptoKey): Promise<Scan> {
+/**
+ * Retrato único do banco (uma transação) decifrado com `key`; o que não decifra vai em `unreadable`.
+ * `light`: assinaturas e telefones só são conferidos (decifrados e descartados), para a abertura da sessão.
+ */
+export async function scan(db: Db, key: CryptoKey, opts: { light?: boolean } = {}): Promise<Scan> {
   const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts'], 'readonly');
   const [rawSettings, rawPackages, rawSignatures, rawContacts] = await Promise.all([
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
@@ -116,13 +119,16 @@ export async function scan(db: Db, key: CryptoKey): Promise<Scan> {
   const signatures: Scan['signatures'] = [];
   for (const r of rawSignatures) {
     try {
-      signatures.push({ id: r.id, bytes: await decryptBytes(key, r, sigContext(r.id)) });
+      // light: só confere decifrando; não guarda os PNGs em memória.
+      const bytes = await decryptBytes(key, r, sigContext(r.id));
+      signatures.push({ id: r.id, bytes: opts.light ? new Uint8Array(0) : bytes });
     } catch {
       unreadable.push({ store: 'signatures', record: r });
     }
   }
   const { records: contacts, unreadable: badContacts } = await decryptContactsLenient(key, rawContacts);
   for (const r of badContacts) unreadable.push({ store: 'contacts', record: r });
+  if (opts.light) contacts.length = 0; // light: telefones só conferidos, não guardados
   let settings: Settings | null = null;
   if (rawSettings) {
     try {

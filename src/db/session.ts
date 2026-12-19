@@ -124,9 +124,21 @@ export class Session {
    */
   static async open(db: Db, keys: VaultKeys, coord: TabCoordinator = browserCoordinator()): Promise<Session> {
     const key = keys.data;
-    const header = await readVaultHeader(db);
-    if (!header || !(await keyOpensHeader(key, header))) throw new VaultChangedError();
-    const found = await scan(db, key);
+    // O cabeçalho é lido antes e depois do scan: se outra aba trocou o cofre no meio (recifragem), refaz,
+    // em vez de acusar registros "corrompidos" que apenas estavam com outra chave.
+    let header: VaultHeader | undefined;
+    let found: Awaited<ReturnType<typeof scan>> | undefined;
+    for (let attempt = 0; attempt < 3 && !found; attempt++) {
+      const before = await readVaultHeader(db);
+      if (!before || !(await keyOpensHeader(key, before))) throw new VaultChangedError();
+      const snapshot = await scan(db, key, { light: true });
+      const after = await readVaultHeader(db);
+      if (after && sameVaultHeader(before, after)) {
+        header = before;
+        found = snapshot;
+      }
+    }
+    if (!header || !found) throw new VaultChangedError();
     // Ajustes ausentes ou que não decifram: padrão (os que não decifram são contados como ilegíveis).
     const settings = found.settings ?? { ...DEFAULT_SETTINGS };
     const packages = new Map(found.packageEntries.map((e) => [e.record.id, e.record]));
@@ -207,7 +219,8 @@ export class Session {
     return this.exclusive(async () => {
       const clean = cleanText(name, LIMITS.operator);
       if (!clean) throw new UserError('Informe seu nome.');
-      await this.writeSettings({ lastOperator: clean });
+      // Ajustes ilegíveis: não grava (não sobrescreve); o nome do turno fica só em memória.
+      if (this.unreadable.settings === 0) await this.writeSettings({ lastOperator: clean });
       this.operator = clean;
     });
   }
@@ -271,7 +284,13 @@ export class Session {
       const record = createPackage(input, this.requireOperator(), new Date(), crypto.randomUUID());
       const sealed = await sealPackage(this.key, record);
       const latest = await this.readSettings();
-      if (record.block !== latest.lastBlock) {
+      if (this.unreadable.settings > 0) {
+        // Ajustes ilegíveis: não os sobrescreve; o último bloco fica só em memória.
+        await this.write(['packages'], (tx, add) => {
+          add(tx.objectStore('packages').put(sealed));
+        });
+        this.currentSettings = { ...this.currentSettings, lastBlock: record.block };
+      } else if (record.block !== latest.lastBlock) {
         const nextSettings = { ...latest, lastBlock: record.block };
         const sealedSettings = await seal(this.key, SETTINGS_CONTEXT, SETTINGS_CONTEXT, nextSettings);
         await this.write(['packages', 'meta'], (tx, add) => {
@@ -279,7 +298,6 @@ export class Session {
           add(tx.objectStore('meta').put(sealedSettings, 'settings'));
         });
         this.currentSettings = nextSettings;
-        this.unreadable.settings = 0;
       } else {
         await this.write(['packages'], (tx, add) => {
           add(tx.objectStore('packages').put(sealed));
@@ -337,6 +355,7 @@ export class Session {
    */
   purgeExpired(now = new Date()): Promise<number> {
     return this.exclusive(async () => {
+      if (this.unreadable.settings > 0) return 0; // sem os ajustes (prazo de retenção) não dá para decidir o que apagar
       // Decide com o que está no banco agora: outra aba pode ter aumentado a retenção ou reaproveitado assinaturas.
       const settings = await this.readSettings();
       this.currentSettings = settings;
@@ -680,12 +699,12 @@ export class Session {
   }
 
   private async writeSettings(patch: Partial<Settings>): Promise<void> {
+    if (this.unreadable.settings > 0) throw new UserError('Ajustes corrompidos. Use Reparar em Ajustes.');
     const next = { ...(await this.readSettings()), ...patch };
     const sealed = await seal(this.key, SETTINGS_CONTEXT, SETTINGS_CONTEXT, next);
     await this.write(['meta'], (tx, add) => {
       add(tx.objectStore('meta').put(sealed, 'settings'));
     });
-    this.unreadable.settings = 0;
     this.currentSettings = next;
     this.emit();
   }

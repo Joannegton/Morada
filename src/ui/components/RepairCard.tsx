@@ -56,6 +56,9 @@ export function RepairCard({ session }: { session: Session }) {
               setOpen(false);
               setMark(0);
               notify(`Reparado. ${r.dropped.length + r.droppedContacts} registro(s) removido(s).`);
+              if (r.dropped.some((u) => u.store === 'settings')) {
+                notify('Os ajustes voltaram ao padrão. Confira o prazo de retenção.', 'error');
+              }
             }}
           />
         </>
