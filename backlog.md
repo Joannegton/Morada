@@ -3,8 +3,7 @@
 Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar ou marcar itens com `[precisa de decisão]` para o pipeline pular.
 
 ## A fazer
-- [ ] **ID-011 [precisa de decisão] Foto do pacote na chegada (prova de avaria)** — ajudaria em disputas sobre pacote danificado, mas a foto da etiqueta mostra nome e endereço do morador (dado pessoal novo) e ocupa muito espaço no aparelho e nos backups. Decisões necessárias: o síndico aceita guardar essa imagem? A foto é opcional, só para avaria? Qual o tamanho máximo e a retenção? Critérios de aceite, se aprovado: (1) foto opcional, comprimida (máx. ~150 KB), cifrada como as assinaturas e apagada junto com o registro pela retenção; (2) entra no backup cifrado; (3) o aviso de LGPD no README é atualizado. Esforço: M (depois da decisão)
-- [ ] **ID-012 [precisa de decisão] Sincronizar entre aparelhos da portaria** — vários celulares por turno hoje não compartilham dados. Exige servidor com autenticação (ex.: Supabase com RLS), o que quebra o princípio "dados só no aparelho" e muda o modelo de ameaça e de LGPD. Decisões necessárias: aceitar backend? Quem hospeda e paga? Os dados vão cifrados ponta a ponta? Se aprovado, este item precisa ser quebrado em vários PRs (desenho de arquitetura, autenticação, sincronização, resolução de conflitos). Esforço: G (quebrar antes de executar)
+- [ ] **ID-012 [em discussão] Sincronizar entre aparelhos da portaria** — vários celulares por turno hoje não compartilham dados. Exige servidor com autenticação (ex.: Supabase com RLS), o que quebra o princípio "dados só no aparelho" e muda o modelo de ameaça e de LGPD. Decisões necessárias: aceitar backend? Quem hospeda e paga? Os dados vão cifrados ponta a ponta? Se aprovado, este item precisa ser quebrado em vários PRs (desenho de arquitetura, autenticação, sincronização, resolução de conflitos). Esforço: G (quebrar antes de executar)
 
 ## Feito
 - [x] **ID-025 Recebimento rápido com muitos registros (cache por IV + tag)** — branch feature/id-025-recebimento-rapido
@@ -30,3 +29,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 - [x] **ID-013 Bloqueio automático também na tela "Quem está no turno?"** — branch feature/id-013-autolock-tela-turno
 - [x] **ID-001 Restauração de backup valida encomendas, assinaturas e ajustes antes de apagar** — branch feature/id-001-restauracao-valida-tudo
 - [x] **ID-010 Resumo do período para o síndico** — branch feature/id-010-resumo-na-pilha
+
+## Descartado
+- [-] **ID-011 Foto do pacote na chegada** — descartado por decisão do usuário (2026-12-18): sem foto (dado pessoal na etiqueta, LGPD; backup maior).
