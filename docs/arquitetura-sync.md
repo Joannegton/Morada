@@ -1,8 +1,8 @@
 # Arquitetura da sincronização entre aparelhos (ID-012)
 
-Status: desenho revisado após a revisão de segurança (rev. 2). Nenhum código do app foi implementado. O esqueleto do servidor é o ID-027, em andamento por outro dev.
+Status: desenho revisado após duas passadas de segurança (rev. 3). Nenhum código do app implementado; esqueleto do servidor em andamento (ID-027, outro dev).
 Base: branch `feature/id-012-sync-desenho`. No início, `npm run typecheck` e `npm test` estavam verdes (26 arquivos, 400 testes).
-A seção 10 relaciona cada achado da revisão ao ponto do documento que o resolve.
+A seção 10 relaciona cada achado das revisões (C, A, M, B e N1–N17) ao trecho que o resolve; em 10.3 estão as mudanças do esquema da rev. 2 para a rev. 3.
 
 ## 0. Decisões já tomadas (não reabrir)
 
@@ -15,11 +15,11 @@ A seção 10 relaciona cada achado da revisão ao ponto do documento que o resol
 
 1. **Chave mestra.** Cada condomínio tem um **segredo mestre M** aleatório de 256 bits. Dele derivam, via HKDF, a chave de dados (AES-GCM) e a chave de ids (HMAC). Em cada aparelho, M fica embrulhado pela chave do PIN (PBKDF2). No desbloqueio, M é desembrulhado direto para uma chave HKDF não extraível.
 2. **O que o servidor guarda.** Apenas envelopes cifrados. Os ids são HMAC e os tamanhos vão em faixas fixas.
-3. **Entrada de aparelho novo.** Por **pareamento em duas etapas**: QR + código de confirmação mostrado no aparelho que autoriza. Ou pelo **código de recuperação** do síndico, com 128 bits aleatórios. Nenhum segredo é derivado de PIN, então vazar o banco não abre ataque de dicionário.
-4. **Autenticação.** Cada aparelho tem um **token aleatório** de 256 bits gerado no próprio aparelho; o servidor guarda só o hash. Há revogação e, após revogar, **rotação de M na v1**.
+3. **Entrada de aparelho novo.** Por **pareamento em duas etapas**: QR mais um código de 6 dígitos: o aparelho novo mostra o código e o porteiro o digita no aparelho que autoriza. Ou pelo **código de recuperação** do síndico, com 128 bits aleatórios. Nenhum segredo é derivado de PIN, então vazar o banco não abre ataque de dicionário.
+4. **Autenticação.** Cada aparelho tem um **token aleatório** de 256 bits gerado no próprio aparelho; o servidor guarda só o hash. Há revogação. Depois de revogar, a **rotação de M** (na v1) exige o código de recuperação atual. Os eventos críticos também vão para um **diário só de acréscimo fora do banco**, que a restauração reaplica.
 5. **Sincronização.** Revisão monotônica por condomínio, com `FOR UPDATE` e **`epoch`**, que detecta restauração do banco. O push leva a revisão base e o pull é incremental.
 6. **Merge sempre.** O pull aplica `merge(local, remoto)` sempre que existe versão local. O merge é comutativo, associativo, idempotente e monotônico, então servidor nenhum faz o aparelho regredir.
-7. **Nenhuma resposta do servidor apaga dado local** (401, 403, 410, ausência de registro, epoch novo). Só um tombstone cifrado apaga, e mesmo assim só registros baixados há 30 dias ou mais.
+7. **Nenhuma resposta do servidor apaga dado local** (401, 403, 410, ausência de registro, epoch novo). Só um tombstone cifrado apaga, e apenas registros que já expiraram pela retenção efetiva local (mesma regra da reconciliação).
 
 ---
 
@@ -43,7 +43,7 @@ A seção 10 relaciona cada achado da revisão ao ponto do documento que o resol
 | Conteúdo (apto, nome, código, assinatura, telefone, ajustes, rótulo do aparelho, eventos de auditoria) | **Não** | AES-GCM com chave que o servidor nunca recebe. |
 | Tipo do registro | **Não** | O tipo vai dentro do envelope. |
 | `rid` | Sim | 128 bits = HMAC(chave de ids, `tipo:id`). Estável por registro: o servidor vê **quantas vezes cada registro mudou**, não o quê. |
-| Tamanho | Por faixa | Faixas de 512 B, 1, 2, 4, 8 e 16 KiB. Assinaturas em múltiplos de 16 KiB, e por isso distinguíveis. Tombstones têm tamanho fixo de 512 B. |
+| Tamanho | Por faixa | Faixas de 512 B, 1, 2, 4, 8 e 16 KiB. Assinaturas em múltiplos de 16 KiB, e por isso distinguíveis. Tombstones têm tamanho fixo de 284 B cifrados, fora das faixas dos registros vivos. |
 | Ordem e momento das mudanças | Sim | A `rev` dá a ordem. O horário da requisição só existe na memória do processo. Nenhuma coluna guarda horário, só datas por dia: `created_on`, `last_seen_on`, `revoked_on`, `deleted_on` e eventos de segurança. |
 | Qual aparelho fez cada requisição | Sim, enquanto a requisição dura | O token identifica o aparelho. Não fica gravado por registro: `records` não tem `device_id`. |
 | Número de aparelhos, datas de cadastro e de revogação, pareamentos e uso do código de recuperação | Sim, por dia | Tabelas `devices` e `security_events`. |
@@ -113,7 +113,7 @@ A **separação de origens** é o que impede o atacante de trocar o JavaScript d
   - Com Cloudflare Tunnel (6.7), a Cloudflare passa a transportar os dados (cifrados) e tem de constar no aviso.
 - **Dado novo.** Nenhum dado pessoal novo. Entram metadados técnicos (2.2) e o rótulo do aparelho, que é cifrado.
 - **Retenção.**
-  - A regra continua a mesma: 180 dias por padrão, com **piso de 30 dias** (4.7).
+  - A regra continua a mesma: 180 dias por padrão, com **piso de 30 dias** (4.8).
   - O aparelho decide a expiração e envia um tombstone; o blob sai do servidor na hora.
   - Tombstones expiram em 90 dias.
   - Limite honesto: sem nenhum aparelho em uso, o servidor não expurga sozinho.
@@ -192,101 +192,128 @@ A migração vale para todos os aparelhos, com ou sem sincronização. Assim há
   4. Grava o cabeçalho v2 na mesma transação.
   5. Anuncia `pin-changed`.
 - **Contatos ilegíveis.** São descartados e o app avisa quantos: "N telefones ilegíveis foram descartados". É a mesma regra da troca de PIN atual.
-- **Encomenda ou assinatura corrompida.** A migração **não roda a cada desbloqueio**. O app grava `meta.migrationBlocked = {reason: 'corrupt', count}` (sem dado pessoal) e mostra em Ajustes: "Há N registros corrompidos. Baixe o backup e toque em Reparar". O Reparar descarta os ilegíveis e migra. Enquanto isso, o app funciona em v1 e a sincronização fica indisponível.
+- **Encomenda ou assinatura corrompida.** A migração **não roda a cada desbloqueio**. O app grava `meta.migrationBlocked = {reason: 'corrupt', count}` (sem dado pessoal) e mostra em Ajustes: "Há N registros corrompidos." **Reparar (N13)** pede o PIN. Antes, oferece **"Baixar cópia dos registros ilegíveis"**: um arquivo com os bytes cifrados como estão no banco, já que não dá para decifrá-los. A tela avisa: "Esses registros não entram no backup e serão apagados deste aparelho." Depois de confirmado, descarta os ilegíveis e migra. Enquanto isso, o app funciona em v1 e a sincronização fica indisponível.
 - **Falha transitória** (ex.: transação abortada). Não grava a marca; tenta de novo no próximo desbloqueio.
 
 ### 3.4 Criação do condomínio (primeiro aparelho)
 
-1. **Código de cadastro.** No servidor, `docker compose exec api node src/cli.ts enroll` gera um código de uso único com cerca de 100 bits, válido por 24 h. O servidor guarda só o hash.
-2. **Requisitos no aparelho.** Cofre v2, desbloqueado e **PIN com 8+ dígitos**. Se o PIN for menor, o app pede a troca antes. Aviso na tela de ativação: "Com a sincronização, o PIN protege os dados de todos os aparelhos. Todos os porteiros precisam de PIN com 8 ou mais dígitos."
-3. **Ativação.** O usuário toca em **Ativar**, digita o código e confirma com o PIN. O app chama `POST /v1/condos {enrollCode, keyId}` e recebe `{condoId, deviceId, epoch}`.
-4. **Token.** O aparelho gera o token localmente e manda só o hash, no mesmo POST (`tokenHash`).
-5. **Rótulo.** Logo depois, o app envia o rótulo com `PUT /v1/devices/me`, cifrado com AAD `device-label:v1:<condoId>:<deviceId>` (M4).
-6. **Push inicial.** O app grava a `sync-config` cifrada, marca tudo como `dirty` e envia.
-7. **Código de recuperação.** O fluxo leva a criar o código; "depois" precisa ser escolhido explicitamente.
+1. **Código de cadastro.** No servidor, rodar `docker compose exec api node src/cli.ts enroll`. O comando gera um código de uso único, com cerca de 100 bits, válido por 24 h. O servidor guarda só o hash (`cli_codes`, `purpose='enroll'`).
+2. **Requisitos no aparelho.** Cofre v2, desbloqueado e **PIN com 8 ou mais dígitos**. Se o PIN for mais curto, o app exige a troca antes. Aviso na tela: "Com a sincronização, o PIN protege os dados de todos os aparelhos. Todos os porteiros precisam de PIN com 8 ou mais dígitos."
+3. **Ativação.** O porteiro toca em **Ativar**, digita o código e confirma com o PIN. O aparelho gera o próprio token e envia `POST /v1/condos {enrollCode, keyId, tokenHash}`. A resposta é `{condoId, deviceId, epoch}`. Na mesma transação, o servidor grava **`recovery_reset_device = deviceId`** (N6) e o evento `device-added`.
+4. **Rótulo.** O app chama `PUT /v1/devices/me` com o rótulo cifrado. AAD: `device-label:v1:<condoId>:<deviceId>`.
+5. **Envio inicial.** O app grava a `sync-config` cifrada, marca tudo como `dirty` e envia.
+6. **Código de recuperação.** O app conduz à criação do código (3.6). Pular exige tocar explicitamente em "depois".
 
-### 3.5 Pareamento em duas etapas (A4)
+### 3.5 Pareamento em duas etapas (A4, N7, N15)
 
-A é um aparelho autorizado e desbloqueado. B é o aparelho novo.
+A é o aparelho autorizado e desbloqueado. B é o aparelho novo.
 
-1. **A gera o pareamento.** A confirma o PIN e gera:
-   - `pairingId` (UUID) e `S` (32 bytes);
-   - `Kp = HKDF(S, "pe:pair-wrap:v1")` e `auth = HKDF(S, "pe:pair-auth:v1")`;
-   - `blob = AES-GCM(Kp, {M, condoId, apiOrigin}, AAD "pair:v1:<pairingId>")`.
+1. **A cria o pareamento.** Após confirmar o PIN, A gera `pairingId` (UUID) e `S` (32 bytes). Deriva `Kp = HKDF(S,"pe:pair-wrap:v1")`, `auth = HKDF(S,"pe:pair-auth:v1")` e `Kc = HKDF(S,"pe:pair-confirm:v1")`. Monta `blob = AES-GCM(Kp, {M, condoId, apiOrigin}, AAD "pair:v1:<pairingId>")`, com no máximo **512 B** (N16). Envia `POST /v1/pairings {pairingId, authHash, blob}`. O pareamento vale 5 min; cada condomínio tem no máximo 3 ativos.
+2. **QR.** A mostra `pe-pair:1:<host-da-api>:<pairingId>:<S em base64url>`.
+3. **Claim de B.** B lê o QR, confere o host, gera o próprio token e envia `POST /v1/pairings/<id>/claim {auth, tokenHash}`. O servidor faz tudo **numa transação** (M8, N15):
+   - `SELECT ... FROM condos WHERE id = (SELECT condo_id FROM pairings WHERE id=$1) FOR UPDATE`;
+   - confere o **limite de 5 aparelhos adicionados por dia** (N12);
+   - roda `UPDATE pairings SET claimed_device=$novo WHERE id=$1 AND claimed_device IS NULL AND expires_at>now() AND failures<5 AND auth_hash=$h RETURNING condo_id`;
+   - se o UPDATE alterou uma linha, faz `INSERT INTO devices (..., pending=true)`.
 
-   Em seguida envia `POST /v1/pairings {pairingId, authHash, blob}`. O pareamento vale 5 minutos e no máximo 3 ficam ativos ao mesmo tempo.
-2. **A mostra o QR** com `pe-pair:1:<host-da-api>:<pairingId>:<S em base64url>`.
-3. **B lê o QR** e confere o host contra o host da API do build. Gera o próprio token e envia `POST /v1/pairings/<id>/claim {auth, tokenHash}`. O rótulo vai nulo nessa etapa.
-4. **Claim atômico (M8).** O servidor executa:
+   Se não alterou nenhuma linha, o servidor incrementa `failures` (quando o id existe) e responde `404`. Em caso de sucesso, devolve `{deviceId}`. O **token pendente só acessa `GET /v1/pairings/<id>/result`**; qualquer outra rota responde `403 pending`.
+4. **Código de confirmação (N7).** A consulta `GET /v1/pairings/<id>` e recebe `{status:"claimed", deviceId, tokenHash}`. Os dois lados calculam:
 
-   ```sql
-   UPDATE pairings SET claimed_device = $novo, failures = failures
-   WHERE id = $1 AND claimed_device IS NULL AND expires_at > now() AND failures < 5 AND auth_hash = $h
-   RETURNING condo_id
+   ```
+   mac    = HMAC-SHA256(Kc, pairingId(16 bytes) || tokenHash_B(32 bytes) || deviceId(16 bytes))
+   codigo = (u32 big-endian dos 4 primeiros bytes de mac) mod 1_000_000, com zeros à esquerda (6 dígitos)
    ```
 
-   Se não atualizar nenhuma linha, incrementa `failures` (quando o id existe) e responde `404`. Quando atualiza, cria o aparelho **pendente** (`pending = true`; o token ainda não vale para dados) e devolve `{deviceId}`.
-5. **Código de confirmação.** Os dois lados calculam `codigo = HKDF(auth, "pe:pair-confirm:v1" || deviceId)`, reduzido a **6 dígitos**.
-   - B mostra: "Código: 482 913. Confira no outro aparelho."
-   - A, que consulta `GET /v1/pairings/<id>`, vê `claimed` + `deviceId` e mostra: "Confirmar aparelho? Código 482 913", com os botões **Confirmar** e **Não fui eu**.
-6. **Confirmar.** A chama `POST /v1/pairings/<id>/confirm`. O servidor ativa o aparelho e o `blob` passa a ser entregue.
-7. **Não fui eu.** A chama `POST /v1/pairings/<id>/reject`. O servidor revoga o aparelho pendente e apaga o pareamento. Isso protege contra quem fotografou o QR e fez o claim primeiro: o código não bate com o que aparece em B, ou B recebe 404.
-8. **B recebe o blob.** B consulta `GET /v1/pairings/<id>/result` com o próprio token e recebe `{blob, condoId, epoch, keyId}` só depois da confirmação, uma única vez. O pareamento é então apagado.
-9. **B conclui.** B decifra o blob e confere `condoId` e `apiOrigin`, que estão dentro do texto cifrado, além de HKDF(M) = `keyId`. Pede o **PIN de 8+ dígitos deste aparelho**, cria o cabeçalho v2, grava o rótulo cifrado e faz o pull completo.
+   B mostra "Código: 482 913". Em A, o porteiro **digita** o código que aparece em B e toca em **Confirmar**. Se o código digitado for diferente do calculado por A, o app não confirma e mostra "Código não confere. Toque em Não fui eu se não reconhece o aparelho." O botão **Não fui eu** fica sempre disponível.
+5. **O que protege cada passo** (corrige a rev. 2, que tratava a mera comparação do código como a proteção principal):
+   - **QR fotografado e usado antes de B.** O claim é de uso único. O claim de B recebe `404`, e B mostra: "Este QR já foi usado. No outro aparelho, toque em Não fui eu." Isso vale para qualquer 404 depois de um QR válido. "Não fui eu" revoga o intruso pendente.
+   - **Servidor trocando o aparelho de B por outro.** O código depende de `Kc`, que só A e B conhecem (vem de S, e o servidor não tem S), e do `tokenHash` de B. Um servidor que trocasse `deviceId` ou `tokenHash` produziria em A um código diferente do que B mostra. Como o porteiro digita o código de B, a troca é detectada.
+   - O porteiro digitar, em vez de só comparar, evita o "confirmar sem olhar".
+6. **Confirmação.** `POST /v1/pairings/<id>/confirm {code}`. O servidor não confere o código, porque não tem `Kc`; o envio é só para o evento de segurança. O aparelho é ativado e o evento `device-added` é gravado. **Não fui eu**: `POST /v1/pairings/<id>/reject`, que revoga o pendente (motivo `pairing-rejected`, não conta no limite de revogações).
+7. **Resultado para B.** B consulta `GET /v1/pairings/<id>/result` com o próprio token e recebe `{blob, condoId, epoch, keyId}` uma única vez, depois de confirmado. Em seguida o pareamento é apagado.
+8. **Abertura do blob.** B decifra o blob e confere `condoId`, `apiOrigin` e `HKDF(M) = keyId`. Pede o PIN de 8 ou mais dígitos, cria o cabeçalho v2, grava o rótulo e faz o pull completo.
+9. **Limpeza.** Um job diário revoga aparelhos pendentes de pareamentos expirados (motivo `pairing-expired`) e apaga esses pareamentos.
 
-Um aparelho que **já tem dados** é tratado no ID-038 (os dados locais são recifrados para o M do condomínio e enviados). Até lá, o pareamento exige aparelho vazio.
+Aparelho que **já tem dados** segue o ID-038. Até esse item ficar pronto, só aparelho vazio pode ser pareado.
 
-### 3.6 Código de recuperação (A2, M6)
+### 3.6 Código de recuperação (A2, M6, N6)
 
-- **Formato.** `R` são 16 bytes aleatórios, mostrados em base32 Crockford: 26 caracteres + 2 de verificação, em grupos de 4. A regra fica em `domain/recovery-code.ts`.
-- **Derivações.** `Kr = HKDF(R,"pe:recovery-wrap:v1")` e `auth = HKDF(R,"pe:recovery-auth:v1")`.
-- **Blob.** `AES-GCM(Kr, {M, condoId, apiOrigin}, AAD "recovery:v1:<condoId>")`.
-- **Criar o primeiro código.** `PUT /v1/condo/recovery {authHash, blob}` com o token. Só é aceito se o condomínio ainda não tem código.
-- **Trocar o código.** O mesmo PUT, com o código **atual** no campo `currentAuth`. Um token sozinho **não troca nem remove** o código.
-- **Usar o código.** Na tela inicial: **Tenho o código de recuperação**. O app chama `POST /v1/recovery/claim {auth, tokenHash}`. Funciona assim:
-  - o servidor encontra o condomínio pelo hash, cria o aparelho já ativo e devolve `{deviceId, condoId, epoch, keyId, blob}`;
-  - o código é **consumido**: o hash é apagado e o servidor grava `recovery_reset_device = deviceId`;
-  - esse aparelho é **obrigado** a gerar um código novo antes de usar o app, e só ele pode fazer o PUT sem `currentAuth`;
-  - fica registrado o evento `recovery-used`.
-- **Revogar com o código.** `POST /v1/recovery/revoke {auth, deviceId}` revoga **qualquer** aparelho e não está sujeito ao limite diário.
-- **Exibição.** O código aparece uma vez, com **Copiar** e **Imprimir** (`window.print`). Aviso na tela: "Guarde lacrado com o síndico. Quem tem este código acessa todos os dados."
+- **Formato.** `R` são 16 bytes aleatórios, em base32 Crockford: 26 caracteres + 2 de verificação, em grupos de 4. Derivações: `Kr = HKDF(R,"pe:recovery-wrap:v1")` e `auth = HKDF(R,"pe:recovery-auth:v1")`. Blob: `AES-GCM(Kr, {M, condoId, apiOrigin}, AAD "recovery:v1:<condoId>")`, até 512 B.
+- **Regra única de `PUT /v1/condo/recovery`:**
+  - **com `currentAuth`**: aceito se `currentAuth` confere com o código atual (troca);
+  - **sem `currentAuth`**: aceito **só se** `recovery_auth_hash IS NULL` **e** o ator é `recovery_reset_device`. Ao gravar, o servidor zera `recovery_reset_device`.
+- **Quem pode ser `recovery_reset_device`:** o criador do condomínio (3.4), o aparelho que acabou de usar o código, ou um aparelho indicado pela CLI `node src/cli.ts reset-recovery <condoId> <deviceId>`. Se esse aparelho for revogado, **só a CLI reabre**.
+- **Uso do código.** `POST /v1/recovery/claim {auth, tokenHash}`. O servidor faz tudo numa transação com `FOR UPDATE` e conta no limite de 5 aparelhos por dia (N12). Cria o aparelho já ativo e devolve `{deviceId, condoId, epoch, keyId, blob}`. O código é **consumido**: `recovery_auth_hash = NULL` e `recovery_reset_device = novo`. O hash consumido vai para o **diário** (N5) e é gravado o evento `recovery-used`. O app exige gerar um código novo antes de liberar o uso.
+- **Revogar com o código.** `POST /v1/recovery/revoke {auth, deviceId}` revoga qualquer aparelho, sem limite diário. O evento é gravado com `via_recovery = true`.
+- **Exibição.** O código aparece uma vez, com **Copiar** e **Imprimir**. Texto: "Guarde lacrado com o síndico. Quem tem este código acessa todos os dados."
 
 ### 3.7 Troca de PIN
 
-É só local. O app decifra M com a KEK antiga, cifra com a nova e grava um cabeçalho v2 novo. Nenhum registro é recifrado e os outros aparelhos não são afetados.
+É só local: decifra M com a KEK antiga, cifra com a nova e grava um cabeçalho v2 novo. Nada é recifrado, e os outros aparelhos não são afetados.
 
-- A assinatura passa a ser `changePin(currentPin, newPin)`.
-- Com a sincronização ligada, o novo PIN precisa ter 8+ dígitos.
-- `droppedContacts` deixa de existir, junto com o aviso correspondente.
-- As outras abas detectam a troca pela comparação de bytes (M2).
+- Nova assinatura: `changePin(currentPin, newPin)`.
+- Com sincronização, o PIN novo precisa ter 8 ou mais dígitos.
+- O campo `droppedContacts` sai.
+- As outras abas detectam a troca comparando os bytes do cabeçalho (M2).
 
-### 3.8 Revogação de aparelho (A2)
+### 3.8 Revogação, saída e respostas 401/403 (A2, N8, N11, N14)
 
-- **Pelo app.** Em Sincronização → **Aparelhos** → **Remover**, com confirmação de PIN. O app chama `DELETE /v1/devices/<id>`.
-- **Limite.** Sem o código de recuperação, o condomínio pode revogar no máximo **2 aparelhos por dia** (`429 revoke_limit`). Com o código, não há limite.
-- **Revogar a si mesmo.** Um aparelho não se revoga por esse caminho; para isso existe **Sair da sincronização**.
-- **Eventos.** Toda revogação gera um evento de segurança (4.8).
-- **Aparelho que recebe `401` ou `403 revoked`.**
-  - Apaga a `sync-config` e limpa o store `sync`.
-  - **Mantém os dados locais.**
-  - Mostra "Este aparelho foi removido da sincronização".
-  - Nenhuma resposta do servidor apaga dados (C2): um servidor comprometido conseguiria destruir os dados de todos os aparelhos se uma resposta bastasse.
+**Revogação pelo app.** Caminho: Sincronização → Aparelhos → **Remover** (com PIN). Chama `DELETE /v1/devices/<id>`.
 
-### 3.9 Rotação de M (v1, A1)
+- O servidor, sob `FOR UPDATE` do condomínio, conta `security_events` do dia com `type='device-revoked' AND via_recovery=false`. A partir de 2, responde `429 revoke_limit`.
+- **Não contam no limite:** revogar um aparelho **pendente**, "Não fui eu" (`pairing-rejected`) e a expiração (`pairing-expired`).
+- **Limite esgotado:** a tela mostra "Limite de remoções de hoje atingido. Use o código de recuperação para remover mais." e abre o campo do código, que chama `POST /v1/recovery/revoke`.
 
-É usada depois de revogar um aparelho perdido. Fica em Sincronização → **Trocar a chave do condomínio**, com confirmação de PIN.
+**Sair da sincronização.** Chama `DELETE /v1/devices/me` (motivo `left`, evento `device-left`).
 
-1. O aparelho R (o que inicia a rotação) gera M′ e recifra tudo localmente com a mesma máquina do `rekey`, na mesma transação do cabeçalho novo.
-2. R chama `POST /v1/rotation {newKeyId}`. O servidor faz, numa transação:
-   - apaga os `records` do condomínio;
-   - grava `key_id = newKeyId` e gera um **`epoch` novo**;
-   - revoga **todos os outros aparelhos**;
-   - apaga o código de recuperação e grava `recovery_reset_device = R`;
-   - registra o evento `key-rotated`.
-3. R envia tudo de novo (novos rids, porque a chave de ids mudou) e é obrigado a gerar um código de recuperação novo.
-4. **Outros aparelhos.** Recebem `403 revoked`. Mantêm os dados e mostram "A chave do condomínio foi trocada. Pareie de novo com um aparelho autorizado". Ao parear de novo, as mudanças locais não enviadas entram pelo fluxo do ID-038 (juntar dados).
-5. **Por que reparear em vez de distribuir M′ cifrado por M:** o aparelho revogado conhece M.
-6. **Se R falhar no meio do reenvio:** R ainda tem tudo localmente, então o envio continua de onde parou.
+**Quando o app age sobre 401/403 (N8):**
+
+1. Só age se a resposta tiver status 401 ou 403, `Content-Type: application/json`, JSON válido e `error` conhecido: `unauthorized`, `revoked` ou `pending`. Qualquer outra resposta (HTML de proxy, JSON inválido, código desconhecido) é **falha transitória** e segue o recuo normal.
+2. **Primeira resposta válida:** só **suspende** a sincronização. Mostra "Sincronização suspensa: este aparelho pode ter sido removido. Tentando confirmar…" e não apaga nada.
+3. **Confirmação:** uma nova tentativa, pelo menos 60 s depois, recebe a mesma resposta válida. Ou o porteiro toca em **Sair**.
+4. Só então o app limpa `sync` e `sync-config`. Os dados locais **ficam**.
+5. A resposta `403 revoked` traz `reason` (`revoked`, `key-rotated`, `left`, `pairing-rejected`, `pairing-expired` ou `restore`) e `on` (data). O app mostra o motivo e a data, por exemplo "Removido em 12/03 (troca de chave)", seguidos de **"Confirme com o síndico antes de parear de novo."** (N2).
+
+**Depois de sair ou ser revogado (N14):** o app gera um **M local novo** e recifra tudo com ele, usando a mesma máquina da migração (3.3). Assim, quem quebrar o PIN de um aparelho desligado não obtém o M do condomínio. Falha transitória: tenta de novo no próximo desbloqueio, sem uma marca que trave o app.
+
+**Nenhuma resposta do servidor apaga dados locais (C2).**
+
+### 3.9 Rotação de M em duas fases (A1, N2, N9)
+
+Usada depois de revogar um aparelho perdido. Caminho: Sincronização → **Trocar a chave do condomínio**, com PIN e **código de recuperação atual**.
+
+**Fase 1, só local (preparar):**
+- O aparelho R gera `rotationId` (UUID), M′ e um novo código de recuperação R′.
+- Grava `meta['pending-rotation']`, cifrado com a KEK (AAD `pending-rotation:v1`): `{rotationId, wrappedNewM, newKeyId, wrappedNewRecovery}`.
+- **M′ fica pendente.** O cabeçalho e os dados continuam com M.
+
+**Fase 2 (confirmar no servidor):** `POST /v1/rotation`:
+
+```json
+{ "rotationId", "newKeyId", "recoveryAuth", "newRecoveryAuthHash", "newRecoveryBlob" }
+```
+
+O servidor executa numa transação:
+1. `FOR UPDATE` no condomínio.
+2. **Exige `recoveryAuth` igual ao código atual.** Sem isso, responde `403 recovery_auth_required`. Se o condomínio não tem código cadastrado, aceita no lugar um código de uso único gerado por `node src/cli.ts authorize-rotation <condoId>` (`cli_codes`, `purpose='rotation'`).
+3. Apaga os `records`.
+4. Troca `key_id`, `epoch` e `last_rotation_id = rotationId`.
+5. **Troca o código de recuperação na mesma transação**, gravando o novo hash e o novo blob.
+6. Revoga os demais aparelhos com motivo `key-rotated`.
+7. Grava o evento `key-rotated`.
+8. Acrescenta ao **diário** (N5) o novo `key_id`, os tokens revogados e o hash do código consumido.
+
+**Idempotência:** se `last_rotation_id` já é igual a esse `rotationId`, o servidor responde `200` com o mesmo `epoch` sem refazer nada. Se é outro rotationId aplicado depois do `key_id` atual de R, responde `409 rotation_conflict`.
+
+**Depois do 200:** R recifra tudo com M′ e troca o cabeçalho numa única transação (máquina do `rekey`). Apaga `pending-rotation`, mostra R′ uma vez para o síndico guardar e reenvia tudo, com rids novos.
+
+**Retomada após queda:**
+- **Entre o envio e o 200:** no próximo desbloqueio, o app encontra `pending-rotation` e repete o POST (idempotente).
+- **Cancelar:** primeiro consulta `GET /v1/rotation/<rotationId>`. Só descarta M′ se a resposta for `404` (não aplicado). Assim M′ nunca se perde depois de o servidor tê-lo adotado.
+- **Envio interrompido:** R ainda tem tudo localmente e continua de onde parou.
+
+**Outros aparelhos:** recebem `403 revoked` com motivo `key-rotated` e seguem o 3.8. Para voltar, pareiam de novo; as mudanças locais entram pelo ID-038. Distribuir M′ cifrado por M não serve, porque o aparelho revogado conhece M.
+
 
 ---
 
@@ -297,34 +324,42 @@ Um aparelho que **já tem dados** é tratado no ID-038 (os dados locais são rec
 ```sql
 CREATE TABLE schema_migrations (version int PRIMARY KEY, applied_on date NOT NULL DEFAULT current_date);
 
-CREATE TABLE enroll_codes (
+-- códigos de uso único gerados pela CLI (antes: enroll_codes)
+CREATE TABLE cli_codes (
   code_hash  bytea PRIMARY KEY,
+  purpose    text NOT NULL CHECK (purpose IN ('enroll','reenroll','rotation')),
+  condo_id   uuid,                                -- nulo só em 'enroll'
   expires_at timestamptz NOT NULL,
-  used       boolean NOT NULL DEFAULT false
+  used       boolean NOT NULL DEFAULT false,
+  CHECK ((purpose = 'enroll') = (condo_id IS NULL))
 );
 
 CREATE TABLE condos (
   id                    uuid PRIMARY KEY,
-  epoch                 uuid NOT NULL,              -- trocado na restauração do dump e na rotação (C3)
+  epoch                 uuid NOT NULL,              -- trocado na restauração e na rotação
   key_id                bytea NOT NULL CHECK (length(key_id) = 16),
   rev                   bigint NOT NULL DEFAULT 0,
   gc_rev                bigint NOT NULL DEFAULT 0,
   bytes_used            bigint NOT NULL DEFAULT 0,
   recovery_auth_hash    bytea UNIQUE,
-  recovery_blob         bytea,
-  recovery_reset_device uuid,                       -- aparelho autorizado a criar código sem currentAuth
+  recovery_blob         bytea CHECK (length(recovery_blob) <= 512),
+  recovery_reset_device uuid,                       -- criador ao criar (N6)
+  last_rotation_id      uuid,                       -- idempotência da rotação (N9)
   created_on            date NOT NULL DEFAULT current_date
 );
 
 CREATE TABLE devices (
-  id           uuid PRIMARY KEY,
-  condo_id     uuid NOT NULL REFERENCES condos ON DELETE CASCADE,
-  token_hash   bytea NOT NULL UNIQUE CHECK (length(token_hash) = 32),
-  label_blob   bytea CHECK (length(label_blob) <= 512),  -- nulo até o aparelho ter M (M4)
-  pending      boolean NOT NULL DEFAULT false,           -- pareamento aguardando confirmação
-  created_on   date NOT NULL DEFAULT current_date,
-  last_seen_on date NOT NULL DEFAULT current_date,
-  revoked_on   date
+  id             uuid PRIMARY KEY,
+  condo_id       uuid NOT NULL REFERENCES condos ON DELETE CASCADE,
+  token_hash     bytea NOT NULL UNIQUE CHECK (length(token_hash) = 32),
+  label_blob     bytea CHECK (length(label_blob) <= 512),
+  pending        boolean NOT NULL DEFAULT false,
+  created_on     date NOT NULL DEFAULT current_date,
+  last_seen_on   date NOT NULL DEFAULT current_date,
+  revoked_on     date,
+  revoked_reason text CHECK (revoked_reason IN
+                   ('revoked','key-rotated','left','pairing-rejected','pairing-expired','restore')),
+  CHECK ((revoked_on IS NULL) = (revoked_reason IS NULL))
 );
 
 CREATE TABLE records (
@@ -334,6 +369,8 @@ CREATE TABLE records (
   blob       bytea   NOT NULL,
   deleted    boolean NOT NULL DEFAULT false,
   deleted_on date,
+  -- tombstone: exatamente 284 B; vivo: a partir de 540 B (N1)
+  CHECK ((deleted AND length(blob) = 284) OR (NOT deleted AND length(blob) BETWEEN 540 AND 262172)),
   PRIMARY KEY (condo_id, rid)
 );
 CREATE UNIQUE INDEX records_by_rev ON records (condo_id, rev);
@@ -342,144 +379,179 @@ CREATE TABLE pairings (
   id             uuid PRIMARY KEY,
   condo_id       uuid NOT NULL REFERENCES condos ON DELETE CASCADE,
   created_by     uuid NOT NULL REFERENCES devices,
-  auth_hash      bytea NOT NULL,
-  blob           bytea NOT NULL CHECK (length(blob) <= 256),
+  auth_hash      bytea NOT NULL CHECK (length(auth_hash) = 32),
+  blob           bytea NOT NULL CHECK (length(blob) <= 512),
   expires_at     timestamptz NOT NULL,
   failures       int NOT NULL DEFAULT 0,
-  claimed_device uuid,
+  claimed_device uuid REFERENCES devices,
   confirmed      boolean NOT NULL DEFAULT false
 );
 
 CREATE TABLE security_events (
   id            bigserial PRIMARY KEY,
   condo_id      uuid NOT NULL REFERENCES condos ON DELETE CASCADE,
-  type          text NOT NULL CHECK (type IN ('device-added','device-revoked','pairing-rejected',
-                  'recovery-created','recovery-changed','recovery-used','key-rotated')),
+  type          text NOT NULL CHECK (type IN (
+                  'device-added','device-revoked','device-left','pairing-rejected','pairing-expired',
+                  'recovery-created','recovery-changed','recovery-used','recovery-reset',
+                  'key-rotated','condo-reenrolled','restore-applied')),
+  via_recovery  boolean NOT NULL DEFAULT false,
   actor_device  uuid,
   target_device uuid,
   occurred_on   date NOT NULL DEFAULT current_date
 );
+CREATE INDEX security_events_by_day ON security_events (condo_id, occurred_on, type);
 ```
 
-- **Contador de revisão por condomínio.** Fica na linha do condomínio, sob `FOR UPDATE`, e não num `bigserial` global. Com `bigserial`, transações concorrentes podem confirmar fora da ordem da sequência, e um pull feito no meio perderia a revisão menor para sempre.
-- **Eventos de segurança.** A tabela `security_events` apaga os registros com mais de 365 dias.
+- **Contador de revisão.** Fica na linha do condomínio, sob `FOR UPDATE`. Um `bigserial` não serve: confirmações fora de ordem fariam o cliente perder revisões.
+- **Limites diários** (revogações sem código: 2; aparelhos adicionados: 5). São contados em `security_events` dentro da transação que trava o condomínio, então dois pedidos simultâneos não estouram o limite (N11, N12).
+- **Expurgo.** Os `security_events` saem com 365 dias.
 
-### 4.2 Envelope
+### 4.2 Diário de segurança fora do banco (N5)
+
+Um arquivo **só de acréscimo** em volume próprio (`/journal/security.log`, diretório `0700`, arquivo `0600`, fora do volume do Postgres e fora dos dumps). Cada linha é um JSON:
+
+```
+{"t":"token-revoked","condo":"<uuid>","hash":"<hex sha256>","on":"2027-03-12"}
+{"t":"recovery-consumed","condo":"<uuid>","hash":"<hex>","on":"..."}
+{"t":"key-id","condo":"<uuid>","keyId":"<hex>","rotationId":"<uuid>","on":"..."}
+```
+
+- **Escrita.** A API acrescenta a linha **antes do COMMIT** e faz `fsync`. Se a transação falhar, sobra uma linha a mais, inofensiva: revogar de novo um token já revogado não tem efeito.
+- **Restauração com diário.** O `restore.sh`, depois do `pg_restore`, faz:
+  1. troca o `epoch` de cada condomínio;
+  2. reaplica o diário: revoga os tokens listados (motivo `restore`), zera `recovery_auth_hash` dos hashes consumidos e, se o `key_id` do dump for diferente do último `key-id` do diário, **apaga os `records` do condomínio e grava o `key_id` do diário**;
+  3. grava o evento `restore-applied`.
+
+  Com isso, um dump anterior a uma rotação ou revogação não ressuscita tokens, códigos ou a chave antiga.
+- **Restauração sem diário.** O `restore.sh` **revoga todos os aparelhos** (motivo `restore`), apaga o código de recuperação e troca o epoch. O recadastro é feito pela CLI: `node src/cli.ts reenroll <condoId>` gera um código de uso único. Um aparelho que ainda tem M usa esse código em `POST /v1/condos/<id>/reenroll {code, keyId, tokenHash}`; o servidor confere o `keyId`. Os demais aparelhos pareiam a partir dele.
+- **Cliente.** `409 key_mismatch` vindo junto com `epoch` novo mostra: **"Servidor restaurado de antes da troca de chave. Avise o administrador."** O aparelho **não** oferece parear de novo, suspende a sincronização e não apaga nada.
+
+### 4.3 Envelope
 
 ```
 texto claro = [u32 BE: tamanho][JSON UTF-8][zeros até a faixa]
 JSON = { "v":1, "kind":"pkg"|"sig"|"contact"|"condo-settings"|"audit", "id":string, "deleted"?:true, "body"?:..., "deviceId":uuid }
 ```
 
-- **Cifragem.** AES-GCM com a chave de dados, IV aleatório e AAD `sync:v1:<condoId>:<rid hex>`.
-- **Validação (`parseEnvelope`, estrita):**
-  - **ids são UUID v4 minúsculos (B6)** para `pkg`, `sig`, `contact`, `audit` e `deviceId`;
-  - `condo-settings` tem id fixo, `"condo-settings"`;
-  - confere `HMAC(kind:id) === rid`;
-  - o corpo é validado pelos parsers do domínio.
-- **Tombstone.** Envelope `{kind, id, deleted:true, deviceId}` com padding de 512 B. O texto cifrado tem **tamanho fixo, 540 bytes**: IV (12) + 512 + tag (16).
+- **Cifragem.** AES-GCM com a chave de dados, IV aleatório e AAD `sync:v1:<condoId>:<rid hex>`. Overhead: 12 B de IV + 16 B de tag.
+- **Faixas de tamanho (N1).**
+  - Registro vivo: 512 B, 1, 2, 4, 8 ou 16 KiB de texto claro; assinaturas em múltiplos de 16 KiB até 256 KiB. Cifrado, ocupa de **540 B** a 262 172 B.
+  - **Tombstone:** **256 B** de texto claro, **284 B** cifrado. Fica **fora** das faixas vivas, e nenhum registro vivo tem esse tamanho.
+- **Ids (B6, N4).**
+  - `pkg`, `sig` e `audit`: UUID v4 minúsculo. `deviceId` também.
+  - `condo-settings`: id fixo `"condo-settings"`.
+  - **`contact`: o id é a chave do apartamento `BLOCO|APTO`**. É validado pelo parser de bloco/apto do domínio (`normalizeBlock` e `normalizeUnit` têm de devolver o próprio valor; apto não pode ser vazio). Não é UUID. O corpo traz `{block, unit, entries, updatedAt}` e não leva o id local do contato, que continua só no aparelho.
+  - Em todos os tipos, `HMAC(kind:id) === rid`.
 - **Exclusões (M5).**
-  - O cliente decide se um registro foi excluído **só pelo `deleted` de dentro do envelope**. A coluna `deleted` do servidor serve apenas para GC e cota. Se a coluna e o envelope divergirem, o registro é suspeito e é ignorado.
-  - O servidor só aceita `deleted:true` com blob de exatamente 540 bytes, e só aceita tamanho de 540 bytes com `deleted:true`. Fora isso, responde `400`.
-- **Falha de validação.** O registro é ignorado e o dado local fica como está. O caso entra no contador **"registros suspeitos do servidor"**, visível na tela de Sincronização.
+  - O cliente decide se algo foi excluído **só pelo `deleted` de dentro do envelope**. Coluna e envelope divergentes contam como suspeito.
+  - O servidor aplica a mesma regra do `CHECK` (tombstone = 284 B com `deleted`, vivo ≥ 540 B sem `deleted`). Um item fora da regra volta como `rejected` no push (4.5).
+- **Falha de validação.** O registro é ignorado, o local é mantido e o contador de **suspeitos** aumenta.
 
-### 4.3 Estado local (IndexedDB v3)
+### 4.4 Estado local (IndexedDB v3)
 
-- **Store `sync`.** Chave `rid` (hex), valor `{rev, dirty}`. Não guarda id local nem tipo.
-- **`meta['sync-config']`.** Cifrada com a chave de dados (AAD `sync-config`). Contém `{condoId, deviceId, token, epoch, cursor, apiOrigin, suspicious, retentionReductionSeenAt?}`.
-- **Limpeza (A3).** O store `sync` e a `sync-config` são **apagados** na mesma transação das ações abaixo:
-  - restauração de backup;
-  - "Apagar todos os dados";
-  - "Sair da sincronização";
-  - resposta 401 ou 403 (os dados locais ficam).
-- **Sincronização desligada.** A `Session` não toca no store `sync`.
+- **Store `sync`:** `{rid → {rev, dirty}}`.
+- **`meta['sync-config']`:** cifrado. Guarda `{condoId, deviceId, token, epoch, cursor, apiOrigin, suspicious, suspendedSince?, retentionReductionSeenAt?}`.
+- **`meta['pending-rotation']`:** só durante a rotação (3.9).
+- **Limpeza (A3).** `sync` e `sync-config` são apagados na restauração de backup, em "Apagar tudo", em "Sair" e na revogação confirmada (3.8). Nesses dois últimos casos, o app também gera um M local novo (N14).
 
-### 4.4 Push
+### 4.5 Push (N1)
 
-1. **Marcação.** Toda gravação da `Session` marca `dirty` nos rids afetados, na mesma transação (o store `sync` entra no `atomicWrite`, e o HMAC é calculado antes).
-2. **Lotes.** Até 100 itens ou 2 MiB. Assinaturas vão antes das encomendas. Cada item leva `baseRev` = rev conhecida (0 se é novo).
-3. **No servidor.** Numa transação com `FOR UPDATE` no condomínio:
-   - se `baseRev` == rev atual do rid, grava com `rev = ++condos.rev`;
-   - se for diferente, inclusive **`baseRev` maior que a rev atual** ou rid inexistente com `baseRev` > 0, devolve **`conflict`** com a versão atual, ou `current: null` se o rid não existe. **Nunca 400.**
-4. **Resposta `ok`.** Grava `{rev, dirty:false}` só se o registro local não mudou durante o envio (a conferência é por IV).
-5. **Resposta `conflict`.** Aplica `merge(local, remoto)` (ou o local, se `current: null`), grava com `rev` remota (ou 0) e marca `dirty` se o resultado for diferente do remoto. Converge em até duas voltas.
+1. **Marcação.** Toda gravação da `Session` marca `dirty` nos rids afetados, na mesma transação.
+2. **Lotes.** Até 100 itens ou 2 MiB. Assinaturas vão antes das encomendas. `baseRev` = rev conhecida, ou 0 se o registro é novo.
+3. **Servidor.** Uma transação com `FOR UPDATE` no condomínio e **status por item**:
+   - `ok`, com a nova `rev`, quando `baseRev` é igual à rev atual;
+   - `conflict`, com `current: {rev, blob, deleted} | null`, quando `baseRev` é diferente, **inclusive maior** que a atual, ou quando o rid não existe e `baseRev` > 0;
+   - **`rejected`**, com `reason` (`size`, `tombstone_size`, `duplicate_rid` ou `quota`), quando o item não passa na validação. Os outros itens do lote seguem normalmente.
 
-### 4.5 Pull (C1)
+   O lote inteiro só recebe `400` se o corpo não for JSON válido ou não tiver a forma esperada.
+4. **Cliente, item `ok`:** grava `{rev, dirty:false}`, desde que o registro local não tenha mudado no meio (a conferência é pelo IV).
+5. **Cliente, item `conflict`:** aplica `merge(local, remoto)`, grava a rev remota (0 se `current: null`) e mantém `dirty` se o resultado diferir do remoto.
+6. **Cliente, item `rejected`:** continua `dirty`, o contador de suspeitos sobe e o item não é reenviado em laço. Ele volta a ser enviado só depois de uma nova gravação local.
 
-- **Requisição.** `GET /v1/sync/pull?since=<cursor>&limit=500`. Toda resposta traz `epoch` e `head`.
-- **Antes de aplicar:** se `epoch` for diferente do guardado, **ou** `head < cursor`, o cliente vai para o **resync completo** (4.6).
-- **Para cada mudança:**
-  - **Existe registro local:** aplica **sempre** `merge(local, remoto)`, esteja o local `dirty` ou não. Se o resultado for diferente do remoto, marca `dirty`. Assim, se o servidor reenviar um blob velho, o aparelho não regride e ainda corrige o servidor no próximo push.
-  - **Não existe registro local:** aplica o remoto, desde que seja válido.
-  - **Tombstone:** segue as regras de 4.7.
-- **Cursor.** Só avança depois de a página estar gravada. A paginação por rev é consistente com escrita concorrente.
+### 4.6 Pull (C1)
 
-### 4.6 Resync completo e reconciliação (C2, C3)
+- `GET /v1/sync/pull?since=<cursor>&limit=500`. Toda resposta traz `epoch` e `head`.
+- Se o `epoch` mudou ou se `head < cursor`, o cliente faz um resync (4.7). Exceção: `key_mismatch` com `epoch` novo segue a regra de 4.2.
+- Para cada mudança recebida:
+  - **Já existe registro local:** aplica sempre `merge(local, remoto)`. Se o resultado diferir do remoto, marca `dirty`.
+  - **Não existe registro local:** aplica o remoto, desde que passe na validação.
+  - **Tombstone:** aplica as regras de 4.8.
+- O cursor só avança depois de gravar a página.
 
-Disparado por qualquer um destes casos:
+### 4.7 Resync completo e reconciliação (C2, C3, N10)
 
-- `410 resync_required` (`since < gc_rev`);
-- `epoch` diferente do guardado;
-- `head < cursor`;
-- `conflict` com `current: null` num rid que o aparelho achava sincronizado.
+**Quando acontece:** resposta `410`, `epoch` diferente, `head < cursor`, ou `conflict` com `current: null` num rid que estava sincronizado.
 
-Passos:
-
-1. Zera as revs do store `sync` (mantém os `dirty`) e baixa `since=0&full=1` (só registros vivos), aplicando merge como em 4.5.
+1. Zera as revs do store `sync`, mantendo os `dirty`. Baixa com `since=0&full=1` e aplica o merge.
 2. **Reconciliação.** Para cada registro local que não veio do servidor:
-   - se já está **expirado pelas regras locais** (`isExpired` com a retenção efetiva local), é apagado localmente;
-   - caso contrário, vira `dirty` com `baseRev = 0` e é reenviado.
+   - `pkg` e `sig`: apaga **só** se `isExpired` com a **retenção efetiva local** (piso de 30 dias e carência, 4.8);
+   - `audit`: apaga só se `at <= agora - 365 dias`;
+   - telefones e ajustes: nunca são apagados;
+   - o restante vira `dirty` com `baseRev=0` e é reenviado.
 
-   **Ausência no servidor nunca apaga** um registro que ainda está no prazo.
-3. Grava o `epoch` e o `head` novos e mostra "O servidor foi restaurado; reenviando N registros".
+   **A ausência no servidor, sozinha, nunca apaga nada.**
+3. Grava o novo `epoch` e o `head`. Avisa: "O servidor foi restaurado; reenviando N registros".
 
-**Procedimento de restauração do `pg_dump`** (guia do ID-041): depois do `pg_restore`, executar obrigatoriamente `UPDATE condos SET epoch = gen_random_uuid();`. O script `restore.sh` faz isso sozinho. Assim, os aparelhos reenviam o que o dump perdeu.
+**Restauração do `pg_dump`:** obrigatoriamente pelo `restore.sh`, que troca o epoch e reaplica o diário (4.2).
 
-### 4.7 Exclusões, tombstones e retenção (A5)
+### 4.8 Exclusões, tombstones e retenção (A5, N3, N10)
 
-- **Origem das exclusões.** A única forma de excluir encomenda é o expurgo por retenção. O "Desfazer" é um cancelamento.
-  - O expurgo envia tombstone da encomenda e da assinatura (se não houver outra referência à assinatura) e de assinaturas em `extraSignatureIds`.
+- **Origem das exclusões.**
+  - Expurgo por retenção de `pkg` (com suas assinaturas, inclusive as de `extraSignatureIds`).
+  - Expurgo de `audit` com mais de 365 dias: também gera tombstone (N10).
+  - O "Desfazer" é um cancelamento, não uma exclusão.
   - "Apagar tudo" e "Sair" são ações só locais.
-- **Quando um tombstone recebido é aplicado.** Só se o registro local:
-  - não existe, ou
-  - está baixado e com `deliveredAt <= agora - 30 dias`.
+- **Quando um tombstone recebido é aplicado (N3).** Vale a **mesma regra do `reconcile`**: `applyTombstone(local, retençãoEfetiva, now)` só apaga se o registro local não existir, ou se:
+  - `pkg`: `isExpired(local, retençãoEfetiva, now)`;
+  - `sig`: todas as encomendas locais que a referenciam podem ser apagadas, ou nenhuma a referencia;
+  - `audit`: `local.at <= now - 365 dias`.
 
-  Fora disso, o tombstone é **ignorado e contado como suspeito**. O registro local fica, e o rid é marcado com a rev do tombstone para não ser reprocessado. Assinaturas seguem a encomenda que as referencia: a assinatura só é apagada se nenhuma encomenda local a referencia ou se todas as que a referenciam podem ser apagadas.
-- **Piso e carência da retenção.**
-  - `retentionDays` sincroniza, com **piso de 30 dias**: `parseCondoSettings` recusa valores menores, e a tela não permite menos de 30 com a sincronização ligada.
-  - Uma **redução** vinda de outro aparelho só vale **7 dias depois de este aparelho vê-la** (`retentionReductionSeenAt`, local). Enquanto isso, o app mostra o aviso "Outro aparelho reduziu a retenção para X dias. Vale a partir de dd/mm."
-  - Aumentos valem na hora.
-  - A carência é contada pelo relógio local de quem recebe, e não pelo `updatedAt` do registro, para que não possa ser burlada com data retroativa.
-- **Datas no futuro.** Versão remota com `updatedAt` (contato, ajustes, auditoria) ou algum `events[].at` (encomenda) **mais de 24 h à frente do relógio local** é recusada e contada como suspeita. Sem isso, uma data futura venceria o LWW "para sempre".
-- **Coleta de tombstones.** Um job diário apaga os de `deleted_on < hoje - 90 dias` e atualiza `gc_rev`.
-- **Backup local × sincronização.** Restaurar um backup num aparelho sincronizado **desliga a sincronização** (com aviso e limpeza do A3) e exige parear de novo. A restauração cria um cofre v2 com **M novo**, então o aparelho restaurado só volta por pareamento (ID-038, juntar dados) ou criando um **condomínio novo**, que usa esse M novo (M9).
+  Fora disso, o tombstone é **ignorado e conta como suspeito**. O registro local fica, e o rid recebe a rev do tombstone.
 
-### 4.8 Eventos de segurança (A2, M6)
+  O servidor **não tem como conferir** idade nem expiração, porque o registro é opaco. As regras de tombstone de `audit` e de `pkg` valem no cliente, que é quem decide apagar.
+- **Retenção efetiva.** `effectiveRetention` aplica:
+  - piso de **30 dias** (`parseCondoSettings` recusa valores menores);
+  - **carência de 7 dias** para uma redução vinda de outro aparelho, contada a partir de quando este aparelho a viu (`retentionReductionSeenAt`), com aviso;
+  - aumento vale na hora.
+- **Datas no futuro.** Versão remota com `updatedAt` ou `events[].at` mais de 24 h à frente do relógio local é recusada e conta como suspeita.
+- **GC.** Um job diário apaga tombstones com `deleted_on < hoje - 90 dias` e atualiza `gc_rev`.
+- **Backup local e sincronização (N17).** Restaurar um backup num aparelho sincronizado:
+  - avisa antes: **"A sincronização será desligada neste aparelho. N mudanças ainda não enviadas serão perdidas."** (N = rids `dirty`; o aviso não aparece se N = 0);
+  - limpa `sync` e `sync-config`;
+  - cria um cofre v2 com M novo.
 
-Os eventos existem em duas camadas, mostradas a todos em Sincronização → **Segurança**:
+  Para voltar, é preciso parear de novo (ID-038) ou criar um condomínio novo, que usa esse M (M9).
 
-1. **Servidor (`security_events`).** Registros só com tipo, ids de aparelho e data por dia. O servidor os grava em toda ação sensível: aparelho adicionado, revogado ou recusado; código de recuperação criado, trocado ou usado; rotação. Um cliente mal-intencionado não consegue deixar de gerá-los. Só um servidor comprometido consegue.
-2. **Cifrada (`kind: "audit"`, imutável).** O aparelho que fez a ação grava `{type, at, by: operador, deviceLabel, targetLabel?}`. Esse registro traz o contexto legível (quem estava no turno, nome do aparelho) que o servidor não pode ver. Os registros de auditoria são expurgados com 365 dias.
+### 4.9 Eventos de segurança (A2, M6)
 
-O app cruza as duas camadas. Um evento do servidor sem par cifrado aparece como "Ação sem registro do aparelho". Vale o limite do 2.6: os eventos cifrados não são autenticados por aparelho.
+São duas camadas, mostradas a todos os aparelhos em Sincronização → **Segurança**:
 
-### 4.9 O que sincroniza
+1. **Servidor (`security_events`).**
+   - Grava: aparelho adicionado, revogado, saiu, recusado, expirado; código de recuperação criado, trocado, usado, reaberto pela CLI; rotação; recadastro; restauração aplicada. Inclui `via_recovery`.
+   - Um cliente desonesto não consegue impedir que esses eventos sejam gravados.
+2. **Cifrada (`kind: "audit"`, imutável, expurgada com 365 dias).**
+   - O aparelho que agiu grava `{type, at, by: operador, deviceLabel, targetLabel?}`.
+   - Um evento do servidor sem o par cifrado aparece destacado: "Ação sem registro do aparelho".
+   - Esses eventos não são autenticados por aparelho (2.6).
+
+### 4.10 O que sincroniza
 
 | Dado | Sincroniza? | Regra |
 |---|---|---|
-| Encomendas | Sim | Merge da seção 5. Tombstone só nas condições de 4.7. |
-| Assinaturas | Sim | **Imutáveis (B7)**: a primeira versão vence. Conteúdo remoto diferente para o mesmo rid é tratado como suspeito, e o local é mantido. |
-| Telefones | Sim | LWW por `(updatedAt, deviceId)`, um por apto (`rid = HMAC("contact:" + BLOCO|APTO)`). Remover = envelope sem telefones (`entries: []`, `deleted: true` no corpo, **não** é tombstone). |
-| Ajustes do condomínio (`retentionDays` ≥ 30, `autoLockMinutes`, `unitList`) | Sim | LWW por `(updatedAt, deviceId)`. Redução de retenção com carência. |
-| Ajustes do aparelho (`lastBlock`, `lastOperator`, `lastBackupAt`) | Não | Locais. O tipo `Settings` não muda. |
-| Eventos de auditoria | Sim | Imutáveis. Expiram com 365 dias. |
-| Bloqueio por tentativas, cabeçalho do cofre | Não | Locais. |
+| Encomendas | Sim | Merge da seção 5; tombstone conforme 4.8 |
+| Assinaturas | Sim | Imutáveis: vale a primeira; uma divergente é suspeita (B7) |
+| Telefones | Sim | Id = `BLOCO\|APTO` (N4). LWW por `(updatedAt, deviceId)`. Remover = corpo com `entries: []` e `deleted: true` (exclusão lógica, **não** é tombstone) |
+| Ajustes do condomínio (`retentionDays` ≥ 30, `autoLockMinutes`, `unitList`) | Sim | LWW; redução de retenção com carência |
+| Ajustes do aparelho (`lastBlock`, `lastOperator`, `lastBackupAt`) | Não | Locais |
+| Auditoria | Sim | Imutável; tombstone só com mais de 365 dias (N10) |
+| Bloqueio por tentativas, cabeçalho do cofre | Não | Locais |
+
 
 ---
 
 ## 5. Resolução de conflitos (domínio puro)
 
-O merge fica em `src/domain/merge.ts`, sem DOM, sem IndexedDB e sem relógio. A conferência de datas futuras (4.7) é uma função separada que recebe `now`.
+O merge fica em `src/domain/merge.ts`, sem DOM, sem IndexedDB e sem relógio. A conferência de datas futuras (4.8) é uma função separada que recebe `now`.
 
 **Propriedades obrigatórias**, cobertas por testes de propriedade:
 
@@ -509,7 +581,13 @@ O merge fica em `src/domain/merge.ts`, sem DOM, sem IndexedDB e sem relógio. A 
 
 ### 5.3 Tombstone
 
-A regra está em 4.7: `applyTombstone(local, now)` só apaga encomenda baixada há 30 dias ou mais. É uma função pura no domínio.
+A função é `applyTombstone(local, retençãoEfetiva, now)`. É pura, fica no domínio e usa exatamente a regra do `reconcile`:
+
+- `pkg`: só se `isExpired`;
+- `sig`: só se as encomendas que a referenciam podem ser apagadas;
+- `audit`: só com mais de 365 dias.
+
+As regras completas estão em 4.8.
 
 ### 5.4 Mesma etiqueta recebida em dois aparelhos offline
 
@@ -527,11 +605,11 @@ São registros com ids diferentes e não há fusão automática.
 
 - `merge.ts`: `mergePackage`, `mergeContact`, `mergeCondoSettings` e `mergeImmutable`, este para assinatura e auditoria.
 - `sync-rules.ts`:
-  - `applyTombstone` (piso de 30 dias);
+  - `applyTombstone(local, retençãoEfetiva, now)`, com a mesma regra do `reconcile` (N3);
   - `rejectsFuture(record, now)` (24 h);
   - `effectiveRetention(local, remoto, seenAt, now)` (piso e carência);
   - `reconcile(localIds, serverIds, isExpired)` (C2).
-- `sync-envelope.ts`: `parseEnvelope` (UUID, id fixo de ajustes, tamanhos).
+- `sync-envelope.ts`: `parseEnvelope` (UUID para pkg, sig e audit; `BLOCO|APTO` validado para contact; id fixo nos ajustes; tamanhos).
 - `recovery-code.ts`: formato e verificação do código de recuperação.
 - `pairing-qr.ts`: formato e leitura do QR.
 - `pairing-confirm.ts`: transforma os bytes do código de confirmação nos 6 dígitos.
@@ -548,7 +626,7 @@ São registros com ids diferentes e não há fusão automática.
   - `migrateFromV1`;
   - `sameVaultHeader` passa a comparar todos os campos.
 - `keys.ts`: derivações HKDF, `deriveSecretKeys(S, contexto)`, `hmacRid`, `sha256` e `confirmationBytes`.
-- `envelope.ts`: `sealEnvelope`, `openEnvelope` e `sealTombstone` (tamanho fixo).
+- `envelope.ts`: `sealEnvelope`, `openEnvelope` e `sealTombstone` (256 B de texto claro e 284 B cifrados, fora das faixas vivas).
 - `backup-key.ts`: chave de backup aleatória embrulhada pela KEK do PIN (A1).
 
 ### 6.3 `src/db/`
@@ -575,13 +653,13 @@ São registros com ids diferentes e não há fusão automática.
 - `sync-transport.ts`:
   - `fetch` só para a origem do build, com timeout de 15 s, `credentials:'omit'`, `cache:'no-store'`, `redirect:'error'`, `Authorization` e `X-Key-Id`;
   - validação estrita das respostas antes de decifrar.
-- `sync-setup.ts`: ativar, parear (os dois lados, em duas etapas), recuperar, revogar, sair e rotacionar.
+- `sync-setup.ts`: ativar, parear (os dois lados, em duas etapas), recuperar, revogar, sair (com M local novo, N14) e rotacionar (duas fases, `pending-rotation`, N9).
 - `backup.ts` (A1):
   - O **backup v3** gera uma chave de backup aleatória BK, recifra os registros com ela e grava BK embrulhada pela KEK de um salt novo, derivado do PIN atual.
   - **Não leva M**, nem `sync`, nem `sync-config`.
   - Restaurar v1, v2 ou v3 cria um cofre v2 com **M novo** e recifra tudo com ele.
   - A restauração continua validando PIN e integridade antes de apagar.
-  - Com a sincronização ligada, avisa: "A sincronização será desligada neste aparelho. Para voltar, pareie de novo."
+  - Com a sincronização ligada, avisa: "A sincronização será desligada neste aparelho. N mudanças ainda não enviadas serão perdidas." (só se N > 0). Para voltar, é preciso parear de novo.
 - `coordination.ts`: nova mensagem `data-changed`, sem dado.
 
 ### 6.4 `src/ui/`
@@ -593,7 +671,7 @@ São registros com ids diferentes e não há fusão automática.
 - **Avisos:** contador de registros suspeitos; redução de retenção em carência; PIN curto (precisa de 8+ dígitos); código de recuperação obrigatório depois de usar o código ou de rotacionar.
 - **Auth, primeira vez:** **Entrar com QR de outro aparelho** e **Usar código de recuperação**.
 - **Pareamento:**
-  - tela de confirmação com o código de 6 dígitos e os botões **Confirmar** e **Não fui eu**, no aparelho que autoriza;
+  - no aparelho que autoriza, campo para **digitar** o código de 6 dígitos mostrado no aparelho novo, com os botões **Confirmar** e **Não fui eu**;
   - o código aparece também no aparelho novo.
 - **Gerador de QR:** `qrcode-generator` (cerca de 20 KB, MIT, sem dependências), carregado por import dinâmico. O desenho é feito em `<canvas>` ou SVG com elementos Preact, sem `innerHTML`.
 - **Histórico:** baixa dupla e assinatura extra. **Na portaria:** etiqueta repetida.
@@ -602,6 +680,7 @@ São registros com ids diferentes e não há fusão automática.
 
 - **Origem da API no build: `VITE_SYNC_ORIGIN`, validada no `vite.config.ts` (B5).** O build falha se a origem não atender a todas estas regras:
   - `URL` válida com protocolo `https:`;
+  - no máximo **200 caracteres** (N16);
   - sem usuário ou senha, caminho diferente de `/`, query ou fragmento;
   - sem curinga (`*`);
   - sem espaço, `;`, `,`, aspas ou caracteres fora de ASCII imprimível (host em punycode);
@@ -644,7 +723,7 @@ São registros com ids diferentes e não há fusão automática.
     - `POST /v1/condos`: 5/h por IP;
     - claim de pareamento: 10/h por IP;
     - claim e revogação por código de recuperação: 5/h por IP;
-    - revogação sem código: 2/dia por condomínio (A2).
+    - revogação sem código: 2/dia por condomínio; aparelhos adicionados: 5/dia por condomínio. Os dois são contados **no Postgres** (`security_events`, sob `FOR UPDATE`), não em memória (N11, N12).
   - Ao exceder: `429` com `Retry-After`.
 - **Logs.** Método, rota-modelo, status e duração. Nunca IP, token, corpo ou ids.
 - **Container.** Usuário não-root, sistema de arquivos read-only, sem porta publicada.
@@ -660,7 +739,8 @@ São registros com ids diferentes e não há fusão automática.
 - **`caddy`:** `caddy:2-alpine@sha256:…`, portas 80 e 443, `log` desligado, HSTS e corpo máximo de 4 MiB.
 - **`backup`:** `pg_dump -Fc` diário com rotação de 7 diários e 4 semanais.
   - **Diretório `0700` e arquivos `0600`**, de um usuário dedicado (`umask 077`).
-  - Script `restore.sh`, que **troca o `epoch`** (4.6).
+  - Script `restore.sh`, que **troca o `epoch` e reaplica o diário de segurança**. Sem diário, revoga todos os aparelhos e apaga o código de recuperação (4.2, 4.7).
+- **`journal`:** volume nomeado só para o diário (`/journal`, diretório `0700`, arquivo `0600`). É montado só na `api`, com permissão de escrita, e no `backup`, só leitura. Entra no backup do servidor separado dos dumps, com as mesmas permissões e a mesma rotação.
   - Teste de restauração documentado.
 - **Atualização das imagens:** um `renovate.json` (ou checklist mensal) troca os digests.
 
@@ -673,180 +753,313 @@ São registros com ids diferentes e não há fusão automática.
 
 ## 7. API HTTP (v1)
 
-- **Formato:** JSON UTF-8, binários em base64 e `rid` em hex (32 caracteres).
-- **Tamanho do corpo:** até 2 MiB (4 MiB no Caddy).
+- **Formato:** JSON UTF-8, binários em base64, `rid` em hex.
+- **Tamanho:** corpo de até 2 MiB (o Caddy aceita até 4 MiB).
 - **Toda resposta autenticada** inclui `epoch` e `head`.
-- **Erros:** `{"error":"<codigo>"}`.
+- **Erros** no formato `{"error":"<codigo>", ...}` com `Content-Type: application/json`. Os cabeçalhos estão em 6.5.
+- **`tokenHash`** é sempre o SHA-256 (32 bytes, em base64) do token gerado no aparelho. O token em si só trafega no `Authorization: Bearer`.
 
 | Método e rota | Auth | Corpo | Resposta |
 |---|---|---|---|
 | `GET /healthz` | — | — | `200 {"ok":true}` |
-| `POST /v1/condos` | código de cadastro | `{enrollCode, keyId, tokenHash}` | `201 {condoId, deviceId, epoch}` |
-| `GET /v1/devices` | token | — | `200 {devices:[{id, label, pending, createdOn, lastSeenOn, revokedOn?, self}]}` |
-| `PUT /v1/devices/me` | token | `{label(b64, ≤512)}` | `204` |
-| `DELETE /v1/devices/:id` | token | — | `204`; `409 cannot_revoke_self`; `429 revoke_limit` |
-| `DELETE /v1/devices/me` | token | — | `204` |
-| `POST /v1/pairings` | token | `{pairingId, authHash, blob(≤256)}` | `201 {expiresAt}` |
-| `GET /v1/pairings/:id` | token (criador) | — | `200 {status:"waiting"\|"claimed"\|"confirmed"\|"expired", deviceId?}` |
-| `POST /v1/pairings/:id/claim` | `auth` no corpo | `{auth, tokenHash}` | `200 {deviceId}` (aparelho pendente); `404 not_found` (sempre igual) |
-| `POST /v1/pairings/:id/confirm` | token (criador) | — | `204` |
-| `POST /v1/pairings/:id/reject` | token (criador) | — | `204` (revoga o pendente) |
-| `GET /v1/pairings/:id/result` | token do pendente | — | `200 {blob, condoId, epoch, keyId}` uma vez, só depois de confirmado; `202` enquanto aguarda; `404` se recusado ou expirado |
-| `PUT /v1/condo/recovery` | token | `{authHash, blob, currentAuth?}` | `204`; `403 recovery_auth_required` |
-| `POST /v1/recovery/claim` | `auth` no corpo | `{auth, tokenHash}` | `200 {deviceId, condoId, epoch, keyId, blob}`; `404` |
-| `POST /v1/recovery/revoke` | `auth` no corpo | `{auth, deviceId}` | `204`; `404` |
-| `GET /v1/security-events?since=N` | token | — | `200 {events:[{id, type, actorDevice, targetDevice, on}]}` |
-| `POST /v1/rotation` | token | `{newKeyId}` | `200 {epoch}` |
-| `POST /v1/sync/push` | token + `X-Key-Id` | `{changes:[{rid, baseRev, blob, deleted?}]}`, de 1 a 100 itens | `200 {results:[{rid,status:"ok",rev} \| {rid,status:"conflict",current:{rev,blob,deleted}\|null}], epoch, head}` |
+| `POST /v1/condos` | código `enroll` | `{enrollCode, keyId, tokenHash}` | `201 {condoId, deviceId, epoch}` |
+| `POST /v1/condos/:id/reenroll` | código `reenroll` | `{code, keyId, tokenHash}` | `201 {deviceId, epoch}`; `409 key_mismatch` |
+| `GET /v1/devices` | token | — | `200 {devices:[{id, label, pending, createdOn, lastSeenOn, revokedOn?, revokedReason?, self}]}` |
+| `PUT /v1/devices/me` | token | `{label(≤512)}` | `204` |
+| `DELETE /v1/devices/:id` | token | — | `204`; `409 cannot_revoke_self`; `429 revoke_limit` (aparelho pendente não conta) |
+| `DELETE /v1/devices/me` | token | — | `204` (motivo `left`) |
+| `POST /v1/pairings` | token | `{pairingId, authHash, blob(≤512)}` | `201 {expiresAt}` |
+| `GET /v1/pairings/:id` | token (criador) | — | `200 {status:"waiting"\|"claimed"\|"confirmed"\|"expired", deviceId?, tokenHash?}` |
+| `POST /v1/pairings/:id/claim` | `auth` no corpo | `{auth, tokenHash}` | `200 {deviceId}` (pendente); `404 not_found`; `429 add_limit` |
+| `POST /v1/pairings/:id/confirm` | token (criador) | `{code}` | `204` |
+| `POST /v1/pairings/:id/reject` | token (criador) | — | `204` (revoga o pendente; não conta no limite) |
+| `GET /v1/pairings/:id/result` | token pendente | — | `200 {blob, condoId, epoch, keyId}` uma única vez; `202` enquanto aguarda; `404` |
+| `PUT /v1/condo/recovery` | token | `{authHash, blob(≤512), currentAuth?}` | `204`; `403 recovery_auth_required` |
+| `POST /v1/recovery/claim` | `auth` | `{auth, tokenHash}` | `200 {deviceId, condoId, epoch, keyId, blob}`; `404`; `429 add_limit` |
+| `POST /v1/recovery/revoke` | `auth` | `{auth, deviceId}` | `204`; `404` |
+| `GET /v1/security-events?since=N` | token | — | `200 {events:[{id, type, viaRecovery, actorDevice, targetDevice, on}]}` |
+| `POST /v1/rotation` | token | `{rotationId, newKeyId, recoveryAuth, newRecoveryAuthHash, newRecoveryBlob(≤512)}` | `200 {epoch}` (idempotente por `rotationId`); `403 recovery_auth_required`; `409 rotation_conflict` |
+| `GET /v1/rotation/:rotationId` | token | — | `200 {epoch}` se aplicada; `404` se não |
+| `POST /v1/sync/push` | token + `X-Key-Id` | `{changes:[{rid, baseRev, blob, deleted?}]}` (1 a 100) | `200 {results:[{rid,status:"ok",rev} \| {rid,status:"conflict",current:{rev,blob,deleted}\|null} \| {rid,status:"rejected",reason}], epoch, head}` |
 | `GET /v1/sync/pull?since=N&limit=L[&full=1]` | token + `X-Key-Id` | — | `200 {changes:[...], next, hasMore, epoch, head}` |
 
-**Limites:**
+No `POST /v1/rotation`, o `recoveryAuth` pode ser o código `rotation` da CLI quando o condomínio não tem código de recuperação cadastrado.
 
-- blob entre 28 e 262 172 bytes;
-- tombstone com exatamente 540 bytes e `deleted:true`, e vice-versa (M5);
-- `limit` de no máximo 1000 itens, com páginas de até 4 MiB;
-- cota de 2 GiB e 300 mil registros por condomínio (`507 quota_exceeded`);
-- `rid` repetido no mesmo push: `400`;
-- **`baseRev` acima da rev atual: `conflict`, nunca `400` (C3).**
+Um token **pendente** só é aceito em `GET /v1/pairings/:id/result`. Em qualquer outra rota recebe `403 pending`.
 
-**Códigos de erro:**
+**Limites**
+
+- Registro vivo cifrado: de 540 a 262 172 B.
+- Tombstone cifrado: exatamente 284 B e `deleted:true`.
+- Pull: até 1000 itens ou 4 MiB por página.
+- Cota por condomínio: 2 GiB e 300 mil registros (item `rejected` com `quota`).
+- Blobs de pareamento e de recuperação: até 512 B.
+- Por dia: 5 aparelhos adicionados e 2 revogações sem código.
+- `baseRev` acima da rev atual gera `conflict`, nunca `400`.
+
+**Erros**
 
 | Status | Códigos |
 |---|---|
-| 400 | `bad_request` |
+| 400 | `bad_request` (só quando o corpo inteiro é inválido) |
 | 401 | `unauthorized` |
-| 403 | `revoked`, `pending`, `recovery_auth_required` |
+| 403 | `revoked` (com `reason` e `on`), `pending`, `recovery_auth_required` |
 | 404 | `not_found` |
-| 409 | `key_mismatch`, `cannot_revoke_self` |
+| 409 | `key_mismatch`, `cannot_revoke_self`, `rotation_conflict` |
 | 410 | `resync_required` |
 | 413 | `too_large` |
-| 429 | `rate_limited`, `revoke_limit` (com `Retry-After`) |
+| 429 | `rate_limited`, `revoke_limit`, `add_limit` (com `Retry-After`) |
 | 503 | `unavailable` |
 
-**Comportamento do cliente:**
+**Como o cliente reage**
 
-- **5xx e falha de rede:** tentar de novo mais tarde.
-- **401 e 403:** desligar a sincronização sem apagar dados (C2).
-- **`key_mismatch`:** a chave do condomínio foi trocada, então é preciso parear de novo. Os dados também não são apagados.
+- **5xx, erro de rede ou resposta fora do formato:** trata como falha transitória e tenta de novo.
+- **401 ou 403 válidos:** segue 3.8 (primeiro suspende, depois confirma; nunca apaga dados).
+- **`key_mismatch` com o mesmo epoch:** a chave foi trocada; o aparelho precisa parear de novo, confirmando antes com o síndico.
+- **`key_mismatch` com epoch novo:** mostra o aviso de 4.2.
+
 
 ---
 
 ## 8. Backlog (ID-027 a ID-041)
 
-Ordem de entrega: cada item é entregável e testável sozinho. O usuário só vê a sincronização a partir do ID-036. Os itens 028 a 031 não dependem do servidor.
+Cada item é entregável e testável sozinho. O usuário só vê a sincronização a partir do ID-036. Os itens 028 a 031 não dependem do servidor.
 
-- [ ] **ID-027 Esqueleto do servidor** (P). Inclui: `server/`, `node:http`, `/healthz`, adaptadores para pg e PGlite, runner de migrations e `0001_init.sql` (esquema de 4.1, **com `condos.epoch`**, `devices.pending`, `security_events`), compose com `db`+`api` e CI.
+- [ ] **ID-027 Esqueleto do servidor** (P). Inclui:
+  - `server/`, `node:http`, `/healthz`;
+  - adaptadores pg e PGlite, runner de migrations;
+  - `0001_init.sql` com **o esquema completo de 4.1 (rev. 3)**: `cli_codes`, `condos.epoch`/`last_rotation_id`/`recovery_reset_device`, `devices.pending`/`revoked_reason`, `CHECK` de tamanho em `records`, `pairings.blob ≤ 512`, `security_events.via_recovery` com os tipos novos;
+  - compose `db`+`api` e CI.
+
   *Aceite:*
-  - testes com PGlite passam no Windows sem Docker;
-  - `docker compose up` responde 200 em `/healthz`;
+  - PGlite roda no Windows sem Docker;
+  - `/healthz` responde 200;
   - migrations idempotentes;
+  - os `CHECK` recusam tombstone ≠ 284 B e registro vivo < 540 B;
   - o app não muda.
-- [ ] **ID-028 Regras puras de sincronização no domínio** (M). Inclui: `merge.ts`, `sync-rules.ts`, `sync-envelope.ts`, `recovery-code.ts`, `pairing-qr.ts`, `pairing-confirm.ts`, `duplicates.ts` e o campo `extraSignatureIds`.
+
+- [ ] **ID-028 Regras puras de sincronização no domínio** (M). Inclui:
+  - `merge.ts`, `sync-rules.ts` (`applyTombstone` com a mesma regra do `reconcile`, `effectiveRetention`, `rejectsFuture`);
+  - `sync-envelope.ts` (UUID para pkg/sig/audit, **`BLOCO|APTO` para contact**);
+  - `recovery-code.ts`, `pairing-qr.ts`, `pairing-confirm.ts` (u32 BE mod 10^6), `duplicates.ts`, `extraSignatureIds`.
+
   *Aceite:*
-  - propriedades comutativa, associativa, idempotente e monotônica;
-  - **"servidor reenvia versão antiga de pkg, contato ou ajustes → o merge mantém a nova"**;
-  - assinatura imutável (primeira vence, divergente é suspeita);
-  - `applyTombstone` respeita o piso de 30 dias;
-  - recusa de data mais de 24 h no futuro;
-  - piso e carência de retenção;
+  - merge comutativo, associativo, idempotente e monotônico;
+  - **servidor reenviando versão antiga de pkg, contato ou ajustes → aparelho não regride**;
+  - assinatura imutável;
+  - tombstone de pkg só apaga se `isExpired` com a retenção efetiva (piso de 30 dias, carência de 7);
+  - tombstone de audit só com mais de 365 dias;
+  - data mais de 24 h no futuro é recusada;
   - `reconcile` só apaga o que já expirou;
-  - envelope rejeita id que não é UUID v4.
-- [ ] **ID-029 Primitivas de cripto** (M). Inclui: `keys.ts`, `envelope.ts` (tombstone com tamanho fixo de 540 B), `unwrapKey` para HKDF e `backup-key.ts`.
+  - id de contato inválido (bloco/apto não normalizado) é recusado;
+  - vetor fixo do código de confirmação.
+
+- [ ] **ID-029 Primitivas de cripto** (M). Inclui:
+  - `keys.ts` (inclui `Kc` e o HMAC do código de confirmação);
+  - `envelope.ts` (faixas vivas a partir de 512 B, tombstone com **256 B de texto claro / 284 B cifrado**);
+  - `unwrapKey` para HKDF, `backup-key.ts`.
+
   *Aceite:*
   - vetores fixos;
-  - AAD trocada (condomínio, rid, papel) falha;
-  - faixas de tamanho;
-  - chaves derivadas não extraíveis;
-  - `unwrapKey` com PIN errado falha.
-- [ ] **ID-030 Cofre v2 + IndexedDB v3 + migração** (G). Inclui: cabeçalho v2, `DB_VERSION=3` com o store `sync`, migração no desbloqueio, `changePin(currentPin,newPin)` que só reembrulha, `assertVaultCurrent` comparando bytes.
+  - troca de AAD falha;
+  - **nenhuma faixa viva tem o tamanho do tombstone**;
+  - chaves não extraíveis;
+  - PIN errado falha no `unwrapKey`.
+
+- [ ] **ID-030 Cofre v2 + IndexedDB v3 + migração** (G). Inclui:
+  - cabeçalho v2, `DB_VERSION=3`, migração;
+  - `changePin(currentPin,newPin)`, `assertVaultCurrent` por bytes;
+  - **Reparar** com PIN, que antes oferece a cópia bruta cifrada dos registros ilegíveis e avisa que eles não entram no backup;
+  - máquina de "M local novo" reutilizável (para o N14).
+
   *Aceite:*
-  - banco v1 completo migra sem perda;
+  - um v1 completo migra;
   - falha simulada deixa o v1 intacto;
-  - **aba com código antigo não grava nem conta tentativa errada depois da migração**;
-  - telefones ilegíveis são descartados com aviso;
-  - **registro corrompido não faz a migração rodar a cada desbloqueio** (fica a marca e aparece "Reparar");
-  - troca de PIN não muda os IVs;
-  - outra aba detecta a troca de PIN pela comparação de bytes;
-  - os e2e existentes passam.
-- [ ] **ID-031 Backup v3 com chave de backup** (M). BK aleatória embrulhada pelo PIN, sem M. Restaurar v1, v2 ou v3 gera M novo.
+  - aba antiga não grava nem conta tentativa errada;
+  - telefones ilegíveis geram aviso;
+  - registro corrompido não faz a migração rodar a cada desbloqueio;
+  - Reparar sem PIN é recusado;
+  - a cópia bruta contém exatamente os ilegíveis;
+  - troca de PIN não muda IVs;
+  - outra aba detecta a troca;
+  - os e2e passam.
+
+- [ ] **ID-031 Backup v3 com chave de backup** (M). Inclui:
+  - BK aleatória embrulhada pelo PIN, sem M;
+  - restauração gera M novo;
+  - aviso "N mudanças ainda não enviadas serão perdidas".
+
   *Aceite:*
   - round-trip;
-  - **o arquivo não contém M**: com o PIN do backup só se abre o próprio backup, e nenhum campo deriva do `keyId` do cofre;
-  - fixtures v1 e v2 restauram;
+  - o arquivo não contém M;
+  - fixtures v1 e v2;
   - adulteração não apaga nada;
-  - **a restauração limpa `sync` e `sync-config`**.
-- [ ] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites** (M). Inclui: CLI `enroll`, `POST /v1/condos` com `tokenHash`, autenticação por hash, rotas de `devices`, limite de 2 revogações por dia, `security_events`, rate limit por IP (/64 no IPv6, `TRUST_PROXY`) sem limite global, CORS, cabeçalhos de segurança, logs sem IP.
+  - a restauração limpa `sync` e `sync-config`;
+  - o aviso mostra o número de `dirty` e não aparece com zero.
+
+- [ ] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites** (M). Inclui:
+  - CLI `enroll`;
+  - `POST /v1/condos` (grava `recovery_reset_device` = criador);
+  - autenticação por hash; token pendente só em `/result`;
+  - rotas de `devices` com `revoked_reason`;
+  - limite de **2 revogações/dia contado em `security_events` sob `FOR UPDATE`**, sem contar pendentes;
+  - limite de **5 aparelhos adicionados/dia**;
+  - rate limit por IP (/64, `TRUST_PROXY`) sem limite global;
+  - CORS, cabeçalhos, logs sem IP;
+  - diário só de acréscimo (escrita antes do COMMIT, `fsync`).
+
   *Aceite:*
-  - código de cadastro de uso único e com expiração;
-  - 401 e 403 corretos;
-  - terceira revogação do dia dá `429 revoke_limit`;
-  - CORS recusa outra origem;
-  - cabeçalhos `no-store`, `nosniff` e CSP presentes;
-  - teste de que o log não contém IP nem token;
-  - duas faixas /64 diferentes têm baldes independentes.
-- [ ] **ID-033 Servidor: push, pull e epoch** (M). Inclui: rev por condomínio com `FOR UPDATE`, `conflict` também quando `baseRev` está acima da rev atual, tombstone só com 540 bytes, GC e `gc_rev`, 410, cotas, `X-Key-Id`, `epoch` e `head` em toda resposta, `restore.sh` trocando o epoch.
+  - código de uso único;
+  - 403 `revoked` traz `reason` e `on`;
+  - token pendente recebe `403 pending` fora de `/result`;
+  - **duas revogações concorrentes não ultrapassam o limite** (Docker);
+  - revogar pendente não conta;
+  - o 6º aparelho do dia recebe `429 add_limit`;
+  - CORS e cabeçalhos corretos;
+  - o log não tem IP nem token;
+  - revogação aparece no diário.
+
+- [ ] **ID-033 Servidor: push, pull e epoch** (M). Inclui:
+  - rev com `FOR UPDATE`;
+  - **status por item** (`ok`/`conflict`/`rejected` com motivo);
+  - `baseRev` maior que a atual → `conflict`;
+  - tombstone só com 284 B;
+  - GC, 410, cotas como `rejected`, `X-Key-Id`, `epoch`/`head`.
+
   *Aceite:*
-  - PGlite: push, pull, conflito, paginação e 410;
-  - `baseRev` acima da atual não dá 400;
-  - deleted com tamanho errado dá 400;
-  - Docker: pushes concorrentes sem buraco na sequência;
-  - restaurar um dump muda o epoch.
-- [ ] **ID-034 Servidor: pareamento em duas etapas, recuperação e rotação** (M). Inclui: pairings (criar, claim atômico, status, confirm, reject, result), recuperação (criar, trocar exigindo o código atual, claim que consome o código, revogação por código), `recovery_reset_device`, `POST /v1/rotation` e eventos.
+  - push, pull, conflito, paginação e 410;
+  - item inválido não derruba o lote;
+  - pushes concorrentes sem buraco (Docker).
+
+- [ ] **ID-034 Servidor: pareamento, recuperação e rotação** (M). Inclui:
+  - pareamento: criação, **claim e criação do aparelho na mesma transação**, status com `tokenHash`, confirm, reject, result;
+  - **job diário que revoga pendentes expirados**;
+  - recuperação com a regra única do `recovery_reset_device`;
+  - CLI `reset-recovery`, `authorize-rotation`, `reenroll` + rota de recadastro;
+  - **rotação em duas fases, idempotente por `rotationId`, que exige o código atual e troca o código na mesma transação**;
+  - eventos e diário.
+
   *Aceite:*
   - **dois claims simultâneos: só um vence** (Docker);
-  - `result` só depois do `confirm`, e uma única vez;
-  - `reject` revoga o pendente;
-  - token sozinho não troca o código;
+  - `result` só depois de `confirm`, e uma única vez;
+  - reject revoga sem contar no limite;
+  - pendente expirado é revogado pelo job;
+  - PUT de recuperação sem `currentAuth` recusado quando já existe código ou quando o ator não é `recovery_reset_device`;
   - código usado deixa de valer;
-  - revogação por código ignora o limite diário;
-  - rotação troca epoch e `key_id`, revoga os outros aparelhos e apaga o código;
-  - todo fluxo gera `security_events`.
-- [ ] **ID-035 App: origem da API, CSP e transporte** (M). Inclui: validação de `VITE_SYNC_ORIGIN`, `connect-src` e `_headers` gerados, `sync-transport.ts` com `redirect:'error'` e `AbortController`, `sync-config` cifrada.
+  - revogação por código ignora o limite;
+  - **rotação sem o código atual → 403**;
+  - rotação repetida com o mesmo `rotationId` → 200 com o mesmo epoch;
+  - outro `rotationId` → 409;
+  - rotação troca epoch, `key_id` e código de recuperação e revoga os outros aparelhos com `key-rotated`;
+  - sem código cadastrado, só com o código `rotation` da CLI;
+  - `reenroll` confere o `keyId`;
+  - todo fluxo gera `security_events` e linha no diário.
+
+- [ ] **ID-035 App: origem da API, CSP e transporte** (M). Inclui:
+  - `VITE_SYNC_ORIGIN` validada (**até 200 caracteres**);
+  - `connect-src` e `_headers` gerados;
+  - transporte com `redirect:'error'` e `AbortController`;
+  - **classificação de 401/403 (só JSON válido com `error` conhecido)**.
+
   *Aceite:*
-  - sem a variável, CSP e `_headers` ficam idênticos aos de hoje;
-  - origens inválidas (http, caminho, curinga, `;`, aspas, usuário e senha) quebram o build;
+  - sem a variável, CSP e headers idênticos aos atuais;
+  - origens inválidas ou com mais de 200 caracteres quebram o build;
   - resposta malformada é rejeitada antes de decifrar;
-  - **bloquear o app aborta as requisições pendentes e respostas tardias não são aplicadas**.
-- [ ] **ID-036 App: motor de sincronização + ativação** (G). Inclui: `dirty`, push, pull com **merge sempre**, resync por epoch, `head` ou 410 com reconciliação C2, tombstone com piso, recusa de data futura, carência de retenção, suspeitos, trava entre abas, `data-changed`, **Ativar** (PIN 8+ e aviso), tombstones do expurgo, limpeza de `sync`, indicador de status.
+  - bloquear aborta as requisições;
+  - **401/403 com HTML ou `error` desconhecido é tratado como falha transitória**.
+
+- [ ] **ID-036 App: motor de sincronização + ativação** (G). Inclui:
+  - `dirty`, push com tratamento de `rejected`, pull com merge sempre;
+  - resync com reconciliação C2/N10, tombstone pela regra do `reconcile`;
+  - data futura, carência, suspeitos, trava entre abas, `data-changed`;
+  - **Ativar** (PIN 8+);
+  - tombstones do expurgo de pkg e de audit;
+  - **suspensão e confirmação de 401/403**;
+  - Sair e revogação confirmada → limpa `sync` e **gera M local novo**;
+  - aviso de `key_mismatch` com epoch novo.
+
   *Aceite:*
-  - servidor falso: dois aparelhos convergem;
-  - **servidor reenvia blob antigo → o aparelho não regride e corrige o servidor**;
-  - **resposta 401, 403 ou 410, ou ausência no servidor, não apaga dado no prazo**;
-  - **epoch novo ou `head` abaixo do cursor dispara resync e reenvio**;
-  - tombstone de encomenda pendente ou baixada há menos de 30 dias é ignorado;
-  - **Apagar tudo e Sair limpam `sync`**;
-  - e2e com dois contextos contra a API sobre PGlite;
-  - offline grava e envia depois;
+  - convergência com servidor falso;
+  - blob antigo não faz regredir;
+  - 401/403/410/ausência não apagam dado dentro do prazo;
+  - **o primeiro 401 válido só suspende; a confirmação limpa a configuração e mantém os dados**;
+  - epoch novo dispara resync;
+  - tombstone de pkg não expirado pela retenção efetiva é ignorado;
+  - tombstone de audit com menos de 365 dias é ignorado;
+  - item `rejected` não entra em laço;
+  - **depois de Sair, a chave dos dados locais não é mais a do condomínio** (`keyId` diferente);
+  - `key_mismatch` com epoch novo mostra o aviso e não oferece parear;
+  - e2e com dois contextos;
+  - offline;
   - sem configuração, nenhuma requisição.
-- [ ] **ID-037 App: pareamento em duas etapas** (G). Inclui: QR com gerador carregado sob demanda, claim, código de 6 dígitos nos dois aparelhos, **Confirmar** e **Não fui eu**, conferência de `condoId` e `apiOrigin` dentro do blob, PIN 8+, rótulo com AAD `device-label`, aparelho vazio.
+
+- [ ] **ID-037 App: pareamento em duas etapas** (G). Inclui:
+  - QR, claim, código de 6 dígitos (HMAC de `Kc`);
+  - **o porteiro digita em A o código mostrado em B**;
+  - Confirmar e Não fui eu;
+  - mensagem "Este QR já foi usado. No outro aparelho, toque em Não fui eu" em B no 404;
+  - conferência de `condoId`/`apiOrigin`, PIN 8+, rótulo com AAD, aparelho vazio.
+
   *Aceite:*
   - e2e com dois contextos;
-  - QR expirado, usado ou de outro host é recusado;
-  - "Não fui eu" revoga;
-  - blob com `apiOrigin` diferente é recusado;
-  - gerador fora do bundle inicial.
-- [ ] **ID-038 App: juntar dados ao parear** (M). Recifra os dados locais para o M do condomínio, envia, avisa de etiquetas repetidas. Serve também para reparear depois de restaurar um backup ou de uma rotação.
+  - código digitado errado não confirma;
+  - `tokenHash` trocado pelo servidor (servidor falso) produz código diferente e não confirma;
+  - QR usado mostra a mensagem;
+  - QR expirado ou de outro host é recusado;
+  - gerador de QR fora do bundle inicial.
+
+- [ ] **ID-038 App: juntar dados ao parear** (M). Recifra para o M do condomínio, envia e sinaliza duplicatas. Também usado para reparear depois de restaurar backup, sair ou rotacionar.
+
   *Aceite:*
-  - dois aparelhos com dados independentes terminam com a união;
-  - duplicatas aparecem no aviso;
-  - contatos se resolvem por LWW.
-- [ ] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** (M). Inclui: gerar, trocar (pede o código atual) e imprimir o código; entrar com o código (que o consome e obriga a gerar outro); lista de aparelhos; remover (limite diário, sem limite com o código); tela **Segurança** com os eventos do servidor e os cifrados; 401 e 403 desligam a sincronização mantendo os dados.
+  - união de dois aparelhos;
+  - duplicatas sinalizadas;
+  - LWW nos contatos.
+
+- [ ] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** (M). Inclui:
+  - gerar, trocar (pede o código atual) e imprimir;
+  - entrar com o código (consome e obriga a gerar outro);
+  - lista de aparelhos com motivo e data;
+  - remover, com o caminho do código quando o limite diário acaba;
+  - tela Segurança.
+
   *Aceite:*
   - troca sem o código atual é recusada;
   - depois de usar o código, o app exige um novo;
-  - aparelho revogado mantém os dados e limpa `sync`;
-  - evento do servidor sem par cifrado aparece destacado.
-- [ ] **ID-040 App: rotação da chave do condomínio** (G). Inclui: **Trocar a chave do condomínio** (M′, recifrar, `POST /v1/rotation`, reenviar tudo, novo código obrigatório) e, nos outros aparelhos, a tela "pareie de novo", que mantém os dados.
+  - limite esgotado oferece o código de recuperação;
+  - revogado mostra motivo, data e "Confirme com o síndico antes de parear de novo";
+  - evento sem par cifrado aparece destacado.
+
+- [ ] **ID-040 App: rotação da chave do condomínio** (G). Inclui:
+  - fase 1 local (`pending-rotation` com M′ e R′);
+  - `POST /v1/rotation` com o código atual;
+  - **M′ só ativo depois do 200**;
+  - retomada idempotente, cancelar só após `GET` responder 404;
+  - reenvio, R′ exibido.
+
   *Aceite:*
-  - depois da rotação, um aparelho revogado com o M antigo não decifra nenhum blob novo;
-  - os outros aparelhos repareiam e não perdem mudanças locais;
-  - falha no meio do reenvio é retomada.
-- [ ] **ID-041 Operação e documentação** (M). Inclui: Caddy, backup com `0700`/`0600` e rotação, `restore.sh` com troca de epoch, Postgres sem logs com IP, imagens fixadas por digest, guia de exposição (Let's Encrypt; Cloudflare Tunnel com `TRUST_PROXY=cloudflare`), README (2.4 e 2.7: aviso aos moradores com MVCC, WAL e dumps; controlador = condomínio), nova redação do CLAUDE.md (3.1).
+  - queda antes do 200 → retomada sem perder M′;
+  - queda depois do 200 → o desbloqueio conclui;
+  - cancelar não descarta M′ se a rotação foi aplicada;
+  - aparelho revogado com M antigo não decifra blobs novos;
+  - os outros aparelhos repareiam sem perder mudanças.
+
+- [ ] **ID-041 Operação e documentação** (M). Inclui:
+  - Caddy, backup `0700`/`0600` com rotação;
+  - **volume do diário separado, `0600`**;
+  - **`restore.sh` que troca o epoch e reaplica o diário (sem diário: revoga todos, apaga o código, recadastro via `reenroll`)**;
+  - Postgres sem logs com IP, digest das imagens;
+  - guia de exposição;
+  - README (2.4, 2.7);
+  - nova redação do CLAUDE.md.
+
   *Aceite:*
-  - o guia leva do zero até `/healthz` verde;
-  - restaurar o dump numa instância limpa troca o epoch e os aparelhos reenviam;
+  - o guia leva até `/healthz` verde;
+  - **dump anterior a uma revogação + diário → o token revogado continua recusado**;
+  - **dump anterior a uma rotação + diário → `key_id` atual, records antigos apagados, aparelhos reenviam**;
+  - **restauração sem diário → todos revogados, código apagado, `reenroll` funciona**;
   - permissões conferidas;
-  - README e CLAUDE.md atualizados.
+  - documentação atualizada.
+
 
 ---
 
@@ -865,6 +1078,8 @@ Ordem de entrega: cada item é entregável e testável sozinho. O usuário só v
 - **Perder o código de recuperação e todos os aparelhos ao mesmo tempo** significa perder os dados.
 - **Depois da rotação**, todos os outros aparelhos precisam ser pareados de novo. É trabalhoso, mas é raro e seguro.
 - **CGNAT** pode impedir a exposição recomendada.
+- **Diário de segurança perdido junto com o banco:** a restauração sem diário revoga todos os aparelhos e exige recadastro pela CLI (4.2). O volume do diário precisa entrar no backup do servidor, separado dos dumps.
+- **Limites diários** (2 revogações e 5 aparelhos novos) podem atrapalhar uma troca grande de aparelhos. Nesses casos, use o código de recuperação para revogar; para adicionar, espere o dia seguinte ou distribua as trocas ao longo dos dias.
 
 ### Precisam de decisão do usuário
 
@@ -887,34 +1102,66 @@ Ordem de entrega: cada item é entregável e testável sozinho. O usuário só v
 
 ---
 
-## 10. Rastreabilidade da revisão de segurança
+## 10. Rastreabilidade das revisões de segurança
+
+### 10.1 Primeira passada (rev. 2)
 
 | Achado | Onde |
 |---|---|
-| C1 merge sempre, monotônico | 1, 4.5, 5, ID-028, ID-036 |
-| C2 resposta nunca apaga; reconciliação só apaga o que expirou | 1, 3.8, 4.6, 7, ID-036 |
-| C3 epoch, `head` < cursor, `baseRev` > atual = conflict | 4.1, 4.4, 4.6, 7, ID-027, ID-033, ID-036 |
-| A1 backup v3 sem M, PIN 8+, rotação na v1, 2.4 corrigido, texto do README | 2.4, 2.6, 3.4, 3.9, 6.3, ID-031, ID-040, ID-041 |
-| A2 código de recuperação protegido, revogação por código, limite diário, eventos | 3.6, 3.8, 4.8, ID-032, ID-034, ID-039 |
-| A3 limpeza do store `sync` | 4.3, ID-031, ID-036, ID-039 |
-| A4 pareamento em duas etapas, claim atômico, `condoId` e origem cifrados | 3.5, 3.6, ID-034, ID-037 |
-| A5 piso do tombstone, piso e carência da retenção, data futura | 4.7, 5.3, ID-028, ID-036 |
-| M1 `unwrapKey` para HKDF | 3.1, 6.2, ID-029 |
-| M2 cabeçalho comparado byte a byte | 3.2, ID-030 |
-| M3 migração com `DB_VERSION`, SW, aba antiga, ilegíveis, corrompidos | 3.3, ID-030 |
-| M4 rótulo nulo no claim, AAD `device-label` | 3.4, 3.5, 4.1 |
-| M5 exclusão decidida pelo envelope, tamanho do tombstone | 4.2, 7, ID-033 |
-| M6 uso do código gera evento e exige código novo | 3.6, 4.8, ID-039 |
-| M7 rate limit sem limite global, /64, `CF-Connecting-IP` | 6.6, ID-032 |
-| M8 claim atômico | 3.5, ID-034 |
-| M9 condomínio criado de backup usa M novo | 4.7, 6.3 |
-| B1 metadados precisos | 2.2 |
-| B2 Postgres sem logs com IP | 2.7, 6.7 |
-| B3 MVCC, WAL, dumps | 2.7 |
-| B4 cabeçalhos da API | 6.5 |
-| B5 validação de `VITE_SYNC_ORIGIN` | 6.5, ID-035 |
-| B6 ids UUID | 4.2 |
-| B7 assinatura imutável | 4.9, 5.2 |
-| B8 auditoria não autenticada | 2.6 |
-| B9 `AbortController` | 6.3, ID-035 |
-| B10 401 não apaga, permissões dos backups, digest, controlador = condomínio, decisão da KEK | 3.8, 6.7, 2.7, 3.1 |
+| C1 merge sempre, monotônico | 1, 4.6, 5, ID-028, ID-036 |
+| C2 nenhuma resposta apaga; reconciliação só apaga o expirado | 1, 3.8, 4.7, 7, ID-036 |
+| C3 epoch; head < cursor; baseRev > atual = conflict | 4.1, 4.5, 4.7, 7, ID-027, ID-033, ID-036 |
+| A1 backup sem M; PIN 8+; rotação na v1; 2.4; README | 2.4, 2.6, 3.4, 3.9, 6.3, ID-031, ID-040, ID-041 |
+| A2 recuperação protegida; revogação por código; limite; eventos | 3.6, 3.8, 4.9, ID-032, ID-034, ID-039 |
+| A3 limpeza do store `sync` | 4.4, ID-031, ID-036 |
+| A4 pareamento em duas etapas, claim atômico, condoId e origem no blob | 3.5, ID-034, ID-037 |
+| A5 piso do tombstone, piso e carência da retenção, data futura | 4.8, 5.3, ID-028, ID-036 |
+| M1–M9 | 3.1, 3.2, 3.3, 3.4/3.5, 4.3, 3.6/4.9, 6.6, 3.5, 4.8 |
+| B1–B10 | 2.2, 2.7, 6.5, 4.3, 4.10, 2.6, 6.3, 3.8, 6.7, 3.1 |
+
+### 10.2 Segunda passada (rev. 3)
+
+| Achado | Resolução | Onde |
+|---|---|---|
+| N1 tombstone confundível com faixa viva; 400 derrubava o lote | Tombstone com 256 B de texto claro (284 B cifrado), fora das faixas; vivo ≥ 540 B; `CHECK` no banco; push com `rejected` por item | 4.1, 4.3, 4.5, 7, ID-027, ID-029, ID-033 |
+| N2 rotação só com token | Exige o código atual e troca o código na mesma transação; sem código, só com a CLI; 403 com `reason`/`on` e "Confirme com o síndico" | 3.8, 3.9, 7, ID-034, ID-039 |
+| N3 tombstone com piso fixo de 30 dias | `applyTombstone` = regra do `reconcile` (`isExpired` com a retenção efetiva) | 4.8, 5.3, ID-028 |
+| N4 id de contato como UUID | Id = `BLOCO\|APTO` validado pelo parser de bloco/apto | 4.3, 4.10, ID-028 |
+| N5 restauração ressuscitava tokens, códigos e chave | Diário só de acréscimo fora do banco; `restore.sh` reaplica; sem diário, revoga tudo e recadastra; aviso no cliente | 4.2, 7, ID-032, ID-041 |
+| N6 regra do `recovery_reset_device` | Criador ao criar; regra única; revogado → só a CLI | 3.4, 3.6, ID-034 |
+| N7 código de confirmação fraco ou mal explicado | `Kc` + HMAC sobre pairingId, tokenHash e deviceId; u32 BE mod 10^6; o porteiro digita; mensagem no 404; texto corrigido | 3.5, 7, ID-028, ID-037 |
+| N8 401/403 forjados por proxy | Só JSON válido com `error` conhecido; primeiro suspende, segundo confirma | 3.8, ID-035, ID-036 |
+| N9 rotação não atômica entre cliente e servidor | Duas fases, `rotationId` idempotente, M′ pendente até o 200, cancelar só após 404 | 3.9, 7, ID-034, ID-040 |
+| N10 audit sem expurgo | Tombstone de audit só com mais de 365 dias (regra no cliente; o servidor não consegue ver a idade); reconcile igual | 4.7, 4.8, ID-028, ID-036 |
+| N11 limite de revogação em memória | Contado em `security_events` sob `FOR UPDATE`, com `via_recovery`; pendentes e "Não fui eu" não contam; caminho do código | 3.8, 4.1, ID-032, ID-039 |
+| N12 sem limite de aparelhos adicionados | 5 por dia por condomínio | 3.5, 3.6, 4.1, ID-032 |
+| N13 Reparar sem PIN e sem cópia | PIN; cópia bruta cifrada; aviso de que não entra no backup | 3.3, ID-030 |
+| N14 aparelho que saiu mantinha M | M local novo e recifragem | 3.8, ID-036 |
+| N15 pendentes órfãos; token pendente com acesso amplo | Job diário; claim e aparelho na mesma transação; `403 pending` | 3.5, 7, ID-034 |
+| N16 limites de tamanho | Blob de pareamento ≤ 512 B; origem ≤ 200 caracteres | 3.5, 4.1, 6.5, ID-035 |
+| N17 inconsistências | Tipos de `security_events` (`device-left` etc.) + `via_recovery`; tombstone de 284 B em todo o documento; `tokenHash` definido em 7; campos da rotação; aceites do ID-034; aviso de mudanças não enviadas ao restaurar | 4.1, 4.3, 4.8, 7, ID-031, ID-034 |
+
+### 10.3 O que mudou no esquema 4.1 (rev. 2 → rev. 3), para o ID-027
+
+1. **`enroll_codes` → `cli_codes`**:
+   - nova coluna `purpose text NOT NULL CHECK (purpose IN ('enroll','reenroll','rotation'))`;
+   - nova coluna `condo_id uuid` (nulo só em `enroll`);
+   - novo `CHECK ((purpose = 'enroll') = (condo_id IS NULL))`.
+2. **`condos`**:
+   - nova coluna `last_rotation_id uuid`;
+   - `recovery_blob` ganha `CHECK (length(recovery_blob) <= 512)`;
+   - `recovery_reset_device` continua com o mesmo tipo, mas passa a ser **preenchido com o criador** no `POST /v1/condos`.
+3. **`devices`**:
+   - nova coluna `revoked_reason text CHECK (IN ('revoked','key-rotated','left','pairing-rejected','pairing-expired','restore'))`;
+   - novo `CHECK ((revoked_on IS NULL) = (revoked_reason IS NULL))`.
+4. **`records`**:
+   - novo `CHECK ((deleted AND length(blob) = 284) OR (NOT deleted AND length(blob) BETWEEN 540 AND 262172))`.
+5. **`pairings`**:
+   - `blob` passa de `<= 256` para `<= 512`;
+   - `auth_hash` ganha `CHECK (length = 32)`;
+   - `claimed_device` passa a ser `REFERENCES devices`.
+6. **`security_events`**:
+   - nova coluna `via_recovery boolean NOT NULL DEFAULT false`;
+   - o `CHECK` de `type` ganha `device-left`, `pairing-expired`, `recovery-reset`, `condo-reenrolled` e `restore-applied`;
+   - novo índice `security_events_by_day (condo_id, occurred_on, type)`.
+7. **Fora do banco:** volume do diário (`/journal/security.log`), que fica no ID-032 e no ID-041, não no 0001.
