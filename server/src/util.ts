@@ -15,13 +15,20 @@ export function isUuid(v: unknown): v is string {
 }
 
 /**
- * Decodifica base64 ou base64url (com ou sem padding) para exatamente `len` bytes.
- * Exige forma canônica (sem bits sobrando), para que cada valor tenha uma única representação.
+ * Decodifica base64 para bytes. Regras: um alfabeto só por valor (padrão `+/` ou URL-safe `-_`, nunca misturados);
+ * padding exato (`=` até fechar múltiplo de 4) ou nenhum; forma canônica (sem bits sobrando), para que cada
+ * valor tenha uma única representação. Tamanhos opcionais em bytes e teto de caracteres (padrão 4096).
  */
-export function decodeB64(value: unknown, len?: { exact?: number; min?: number; max?: number }): Buffer | null {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return null;
-  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return null;
-  const norm = value.replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+export function decodeB64(value: unknown, len?: { exact?: number; min?: number; max?: number; maxChars?: number }): Buffer | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > (len?.maxChars ?? 4096)) return null;
+  const m = /^([A-Za-z0-9+/_-]+)(={0,2})$/.exec(value);
+  if (!m) return null;
+  const body = m[1] ?? '';
+  const pad = m[2] ?? '';
+  if (/[+/]/.test(body) && /[-_]/.test(body)) return null;
+  if (body.length % 4 === 1) return null;
+  if (pad.length > 0 && (body.length + pad.length) % 4 !== 0) return null;
+  const norm = body.replace(/\+/g, '-').replace(/\//g, '_');
   const bytes = Buffer.from(norm, 'base64url');
   if (bytes.toString('base64url') !== norm) return null;
   if (len?.exact !== undefined && bytes.length !== len.exact) return null;

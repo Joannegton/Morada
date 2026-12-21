@@ -233,7 +233,10 @@ export function createApp({
           return;
         }
         if (err instanceof HttpError) {
-          send(res, err.status, { error: err.code, ...err.extra }, { close: err.status === 413 || err.status === 411, req, headers: err.headers });
+          // Fecha a conexão se o corpo não foi lido até o fim (erro antes da leitura, 413, 411): sobra de corpo
+          // no socket keep-alive viraria a próxima requisição.
+          const unread = !req.readableEnded && (req.headers['content-length'] !== undefined ? req.headers['content-length'] !== '0' : req.headers['transfer-encoding'] !== undefined);
+          send(res, err.status, { error: err.code, ...err.extra }, { close: err.status === 413 || err.status === 411 || unread, req, headers: err.headers });
           return;
         }
         // Sem stack nem mensagem (pode carregar dados de conexão).

@@ -6,6 +6,7 @@ import { Journal } from './journal.ts';
 import { parseCidrs } from './ratelimit.ts';
 import { runMigrations } from './migrate.ts';
 import { buildRoutes } from './routes.ts';
+import { startGcJob } from './sync.ts';
 
 const log = consoleLogger;
 
@@ -78,6 +79,8 @@ const server = createApp({
   extraRoutes: buildRoutes({ journal }),
 });
 
+const gc = startGcJob(db, log.info);
+
 server.on('error', (err: NodeJS.ErrnoException) => {
   log.error(err.code === 'EADDRINUSE' ? `porta ${config.port} já está em uso` : `erro no servidor HTTP: ${describe(err)}`);
   process.exit(1);
@@ -89,9 +92,10 @@ function shutdown(signal: string): void {
   if (stopping) return;
   stopping = true;
   log.info(`${signal} recebido, encerrando`);
+  const gcDone = gc.stop(); // espera o GC em curso (limitado pelos 10 s abaixo; transação interrompida dá rollback)
   // Conexões ociosas (keep-alive) são fechadas na hora; requisições em curso terminam.
   server.close(() => {
-    Promise.all([db.close(), journal.close()]).then(
+    gcDone.then(() => Promise.all([db.close(), journal.close()])).then(
       () => process.exit(0),
       () => process.exit(1),
     );

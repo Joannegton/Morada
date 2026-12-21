@@ -519,9 +519,9 @@ JSON = { "v":1, "kind":"pkg"|"sig"|"contact"|"condo-settings"|"audit", "id":stri
 3. **Servidor.** Uma transação com `FOR UPDATE` no condomínio e **status por item**:
    - `ok`, com a nova `rev`, quando `baseRev` é igual à rev atual;
    - `conflict`, com `current: {rev, blob, deleted} | null`, quando `baseRev` é diferente, **inclusive maior** que a atual, ou quando o rid não existe e `baseRev` > 0;
-   - **`rejected`**, com `reason` (`size`, `tombstone_size`, `duplicate_rid` ou `quota`), quando o item não passa na validação. Os outros itens do lote seguem normalmente.
+   - **`rejected`**, com `reason` (`size`, `tombstone_size`, `duplicate_rid`, `quota` ou `invalid` — item malformado), quando o item não passa na validação. Os outros itens do lote seguem normalmente. O cliente trata `reason` desconhecido como rejeição genérica, sem reenviar em laço. Um `conflict` pode vir com `truncated: true` e `current` sem blob quando a resposta passa do orçamento de 4 MiB; o cliente busca o registro pelo pull.
 
-   O lote inteiro só recebe `400` se o corpo não for JSON válido ou não tiver a forma esperada.
+   O lote inteiro só recebe `400` se o corpo não for JSON válido, não tiver a forma esperada ou faltar `X-Key-Id`; `X-Key-Id` diferente do condomínio dá `409 key_mismatch` com `epoch` e `head`. O pull inicial e o resync usam `full=1` em todas as páginas, sempre começando em `since=0` (sem `full=1`, `since < gc_rev` dá `410`).
 4. **Cliente, item `ok`:** grava `{rev, dirty:false}`, desde que o registro local não tenha mudado no meio (a conferência é pelo IV).
 5. **Cliente, item `conflict`:** aplica `merge(local, remoto)`, grava a rev remota (0 se `current: null`) e mantém `dirty` se o resultado diferir do remoto.
 6. **Cliente, item `rejected`:** continua `dirty`, o contador de suspeitos sobe e o item não é reenviado em laço. Ele volta a ser enviado só depois de uma nova gravação local.
@@ -861,7 +861,7 @@ Um token **pendente** só é aceito em `GET /v1/pairings/:id/result`. Em qualque
 
 | Status | Códigos |
 |---|---|
-| 400 | `bad_request` (só quando o corpo inteiro é inválido) |
+| 400 | `bad_request` (corpo inteiro inválido ou `X-Key-Id` ausente) |
 | 401 | `unauthorized` |
 | 403 | `revoked` (com `reason` e `on`), `pending`, `recovery_auth_required` |
 | 404 | `not_found` |

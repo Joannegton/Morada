@@ -20,17 +20,8 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-033 Servidor: push, pull e epoch** (M). Inclui:
-  - rev com `FOR UPDATE`;
-  - **status por item** (`ok`/`conflict`/`rejected` com motivo);
-  - `baseRev` maior que a atual → `conflict`;
-  - tombstone só com 284 B;
-  - GC, 410, cotas como `rejected`, `X-Key-Id`, `epoch`/`head`.
-  *Aceite:*
-  - push, pull, conflito, paginação e 410;
-  - item inválido não derruba o lote;
-  - pushes concorrentes sem buraco (Docker).
 - [ ] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** (M). Inclui:
+  - **da revisão do ID-033:** rotação/recadastro com `lockCondo` na mesma ordem do push; recadastro com keyId novo zera `bytes_used`, `records_count` e `gc_rev` junto com os `records`; troca o `epoch`;
   - **da revisão do ID-032:** contar também `pairing-rejected` de hoje no limite de adição (claim + "Não fui eu" em ciclo devolve o saldo); usar `assertActorActive` em confirm, reject, rotação e recuperação; claim e recuperação no limitador de 1 h agregado em /48;
   - **pareamento:** criação; claim + aparelho na mesma transação, com limite de adição (`added_today + pending_now`); status com `tokenHash`; **confirm com `{code, deviceId, tokenHash}`** e `UPDATE … WHERE claimed_device = $deviceId`, que **confere de novo o limite de adição**; reject; result; job dos pendentes expirados;
   - **recuperação:** regra única do `recovery_reset_device`; claim **fora do limite diário** (só rate limit por IP); revogação por código;
@@ -190,6 +181,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-033 Servidor: push, pull, epoch, GC e cotas** — branch feature/id-033-servidor-sync
 - [x] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** — branch feature/id-032-servidor-auth
 - [x] **ID-029 Primitivas de cripto da sincronização (chaves, rid, envelope, pareamento)** — branch feature/id-029-cripto-sync
 - [x] **ID-031 Backup v3 com chave de backup (sem M, manifest cifrado, M novo na restauração)** — branch feature/id-031-backup-v3

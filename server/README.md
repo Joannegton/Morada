@@ -1,7 +1,7 @@
-# Servidor de sincronização (esqueleto)
+# Servidor de sincronização
 
 Guarda blobs cifrados de ponta a ponta e metadados mínimos. Desenho completo em `../docs/arquitetura-sync.md`.
-Estado atual (ID-027 + ID-032): `GET /healthz`, adaptador de banco, migrations, esquema da seção 4.1, CLI `enroll`, cadastro (`POST /v1/condos`), autenticação por token, rotas de aparelhos, limites diários, rate limit, CORS e diário de segurança. Sync (push/pull) e pareamento/recuperação/rotação ainda não existem (ID-033/034).
+Estado atual (ID-027 + ID-032): `GET /healthz`, adaptador de banco, migrations, esquema da seção 4.1, CLI `enroll`, cadastro (`POST /v1/condos`), autenticação por token, rotas de aparelhos, limites diários, rate limit, CORS e diário de segurança. Push/pull (ID-033) existem; pareamento/recuperação/rotação ainda não (ID-034).
 
 ## Requisitos e execução
 
@@ -42,6 +42,21 @@ Limites: `headersTimeout` 10 s, `requestTimeout` 30 s, `keepAliveTimeout` 5 s, c
 - **Rate limit** (memória, sem limite global): 120 req/min por IP, 600/min para preflight `OPTIONS`, 60 req/min por aparelho, `POST /v1/condos` 5/h por IP. IPv6 agregado em /64 (/48 nas chaves de 1 h, que ficam num mapa próprio). Mapa cheio de janelas vivas: chave nova recebe 429 e nenhuma chave viva é removida. 429 com `Retry-After`.
 - **Aparelho que age:** toda rota que altera estado trava o condomínio e a linha do aparelho (`assertActorActive`); dois aparelhos que se revogam ao mesmo tempo, só um passa (o outro recebe 403 `revoked`). Erros de resposta autenticada também levam `jseq`.
 - **Diário** (`src/journal.ts`): `intent` + fsync dentro da transação, antes do COMMIT; `commit` + fsync depois. `seq` e `h` encadeados; `verifyJournalFile()` confere a cadeia e lista os `tx` sem `commit`. Ao abrir, a cadeia é conferida (quebrada: a API não sobe) e uma última linha incompleta é cortada. Se a escrita falhar, o diário recusa novas gravações, `/healthz` passa a 503 e o processo loga e encerra (o orquestrador reinicia e relê a cadeia). Ao criar o arquivo, faz fsync do diretório; o corte da ponta incompleta também faz fsync, loga só a quantidade de bytes, e uma linha selada válida sem `\n` recusa subir. O número de `tx` sem `commit` é logado na abertura. Todo motivo de revogação emite `token-revoked` (`revokeDevice` em `src/devices.ts`).
+
+### Sync (ID-033, `src/sync.ts`)
+
+- `POST /v1/sync/push` e `GET /v1/sync/pull` exigem token ativo e `X-Key-Id` (16 bytes em base64). Ausente ou malformado: 400; diferente de `condos.key_id`: 409 `key_mismatch` com `epoch` e `head` no corpo.
+- **Push** (1 a 100 itens): uma transação com `FOR UPDATE` no condomínio (`lockCondo`) e `assertActorActive`; um único SELECT traz os metadados de todos os rids do lote. A `rev` sobe 1 a 1 por item `ok`, sem buraco.
+  - **Corpo de 2 MiB, contado no JSON serializado** (base64 incluído). O cliente corta o lote por tamanho; o limite de 100 itens vale junto.
+  - **Status por item:** `ok`; `conflict` (`baseRev` diferente da atual, inclusive maior, ou rid inexistente com `baseRev` > 0; `current` com o blob atual ou `null`); `rejected` com `reason`: `size` (vivo fora de 540..262172 B), `tombstone_size` (`deleted` sem 284 B exatos), `duplicate_rid`, `quota` (2 GiB ou 300 mil registros por condomínio, via `condos.records_count`; encolher nunca é recusado) e `invalid` (extensão do doc: rid, `baseRev`, `deleted` ou base64 malformado). Só corpo fora de forma, sem `changes` ou com 0 ou mais de 100 itens dá 400.
+  - **`reason` desconhecido:** o cliente trata como rejeição genérica, mantém o item sujo e não reenvia em laço; só uma nova gravação local o reenvia.
+  - **Conflito com orçamento:** os blobs de `current` somam no máximo 4 MiB de base64 por resposta. Esgotado o orçamento, ou com `baseRev` acima da rev atual (o blob nem é lido), o item vem `conflict` com `current: {rev, deleted}` sem `blob` e `truncated: true`; o cliente busca o registro pelo pull.
+- **Pull:** `since`, `limit` (1 a 1000, padrão 500) e `full=1`. Página cortada por quantidade e por 4 MiB de base64 (sempre ao menos 1 item). Resposta: `changes`, `next`, `hasMore`, `epoch`, `head`. A consulta final (depois dos registros) relê `head`, `gc_rev`, `key_id` e se o aparelho foi revogado: GC no meio da leitura dá 410 (sem `full=1`), revogação no meio dá 403.
+  - **`full=1` em todas as páginas** do pull inicial e do resync, **sempre começando em `since=0`**; as páginas seguintes seguem `next` com `full=1`. Sem `full=1`, `since < gc_rev` (inclusive 0) dá 410 `resync_required`.
+- **GC** (`gcTombstones`; job diário `startGcJob`, 1º disparo 60 s após o boot, sem sobreposição): apaga tombstones com `deleted_on` anterior a hoje menos 90 dias, por condomínio e em lotes sob o `FOR UPDATE`; abate `bytes_used` e `records_count` e leva `gc_rev` à maior rev apagada. Cada transação usa `SET LOCAL statement_timeout = 60000` (a API usa 5 s). Índice parcial `records_gc` (migration 0002). Erros logam só nome e código. O shutdown espera o GC em curso (até o teto de 10 s do desligamento; uma transação interrompida dá rollback).
+- **Base64** (`decodeB64`): um alfabeto por valor (`+/` ou `-_`, nunca misturados), padding exato ou nenhum, forma canônica.
+- Erro de rota que aceita corpo antes de ler o corpo fecha a conexão (`Connection: close`).
+- Sync não grava no diário de segurança (não é evento de segurança).
 
 ### Limites e garantias (leia antes de operar)
 

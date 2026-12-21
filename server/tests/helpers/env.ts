@@ -27,6 +27,7 @@ export interface EnvOptions {
   optionsPerMinute?: number;
   condosPerHour?: number;
   devicePerMinute?: number;
+  quotaRecords?: number;
 }
 
 export interface Res {
@@ -79,6 +80,7 @@ export async function makeEnv(opts: EnvOptions = {}) {
       journal,
       condosPerHour: opts.condosPerHour ?? 100_000,
       ...(opts.devicePerMinute ? { devicePerMinute: opts.devicePerMinute } : {}),
+      ...(opts.quotaRecords ? { quotaRecords: opts.quotaRecords } : {}),
     }),
   });
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));

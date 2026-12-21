@@ -4,20 +4,21 @@ import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 import { createApp, readBody, send, type Logger, type Route } from '../src/app.ts';
 import type { Db } from '../src/db.ts';
-import { createPgliteDb } from './helpers/pglite-db.ts';
 
 const lines: string[] = [];
 const logger: Logger = { info: (l) => lines.push(l), error: (l) => lines.push(l) };
 
-const db = createPgliteDb();
 let broken = false;
 let queries = 0;
+// Sem banco de verdade: o /healthz só faz SELECT 1. Determinístico, sem PGlite.
 const flaky: Db = {
-  ...db,
-  query: (sql, params) => {
+  query: <T extends object>() => {
     queries++;
-    return broken ? Promise.reject(new Error('postgres://u:senha@host caiu')) : db.query(sql, params);
+    return broken ? Promise.reject(new Error('postgres://u:senha@host caiu')) : Promise.resolve({ rows: [] as T[] });
   },
+  exec: () => Promise.resolve(),
+  transaction: () => Promise.reject(new Error('não usado')),
+  close: () => Promise.resolve(),
 };
 
 const extraRoutes: Record<string, Route> = {
@@ -53,7 +54,6 @@ before(async () => {
 after(async () => {
   server.closeAllConnections();
   await new Promise((ok) => server.close(ok));
-  await db.close();
 });
 
 /** Requisição crua, para controlar cabeçalhos que o fetch não deixa. */
@@ -94,7 +94,7 @@ test('healthz: 503 sem detalhes quando o banco cai', async () => {
 });
 
 test('healthz: 503 quando o banco trava além do timeout', async () => {
-  const slow = createApp({ db: { ...db, query: () => new Promise(() => {}) }, logger, healthTimeoutMs: 50, healthCacheMs: 0 });
+  const slow = createApp({ db: { ...flaky, query: () => new Promise(() => {}) }, logger, healthTimeoutMs: 50, healthCacheMs: 0 });
   await new Promise<void>((ok) => slow.listen(0, '127.0.0.1', ok));
   try {
     const r = await fetch(`http://127.0.0.1:${(slow.address() as AddressInfo).port}/healthz`);

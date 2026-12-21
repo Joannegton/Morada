@@ -4,6 +4,7 @@ import { authenticate, reply, withJseq, type AuthDevice } from './auth.ts';
 import { revokeDevice } from './devices.ts';
 import { journaled, type Journal } from './journal.ts';
 import { assertActorActive, assertRevokeLimit, lockCondo } from './limits.ts';
+import { syncRoutes } from './sync.ts';
 import { decodeB64, hashCliCode, isUuid, toBuffer } from './util.ts';
 
 export const CONDOS_PER_HOUR_PER_IP = 5;
@@ -31,9 +32,11 @@ export interface RouteDeps {
   journal: Journal;
   condosPerHour?: number;
   devicePerMinute?: number;
+  /** Só para testes: cota de registros por condomínio (padrão 300 mil). */
+  quotaRecords?: number;
 }
 
-export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, devicePerMinute }: RouteDeps): Record<string, Route> {
+export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, devicePerMinute, quotaRecords }: RouteDeps): Record<string, Route> {
   const authed =
     (fn: (ctx: Ctx, auth: AuthDevice) => Promise<void>, opts: { allowPending?: boolean } = {}) =>
     async (ctx: Ctx): Promise<void> => {
@@ -212,6 +215,8 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
       ),
     },
   };
+
+  Object.assign(routes, syncRoutes(authed, journal, quotaRecords ? { quotaRecords } : {}));
 
   return routes;
 }
