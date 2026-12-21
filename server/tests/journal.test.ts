@@ -106,9 +106,11 @@ test('jseq: em toda resposta autenticada, cresce a cada evento do diário', asyn
 });
 
 test('queda entre o COMMIT e a linha commit: o banco avançou e o diário fica só com o intent', async () => {
+  const env = await makeEnv(); // próprio: a queda envenena o diário
+  try {
   const a = await env.enroll();
   const x = await env.addDevice(a.condoId);
-  const before = journalLines().length;
+  const before = journalLines(env.journalPath).length;
   env.faults.crashBeforeCommitLine = true;
   try {
     assert.equal((await env.call('DELETE', `/v1/devices/${x.deviceId}`, { token: a.token })).status, 500);
@@ -117,7 +119,7 @@ test('queda entre o COMMIT e a linha commit: o banco avançou e o diário fica s
   }
   const dev = await env.db.query<{ revoked_reason: string | null }>('SELECT revoked_reason FROM devices WHERE id = $1', [x.deviceId]);
   assert.equal(dev.rows[0]?.revoked_reason, 'revoked', 'o COMMIT aconteceu');
-  const added = journalLines().slice(before);
+  const added = journalLines(env.journalPath).slice(before);
   assert.equal(added.length, 1);
   assert.equal(added[0]!.phase, 'intent');
   assert.equal(added[0]!.reason, 'revoked');
@@ -125,6 +127,13 @@ test('queda entre o COMMIT e a linha commit: o banco avançou e o diário fica s
   assert.equal(check.ok, true);
   assert.deepEqual(check.uncommitted, [added[0]!.tx]);
   assert.equal((await env.call('GET', '/v1/devices', { token: x.token })).status, 403);
+  // Falha na linha `commit` depois do COMMIT envenena o diário (a API encerra); não é só um 500.
+  assert.equal(env.faults.poisoned, 1);
+  assert.equal(env.journal.healthy, false);
+  assert.equal((await env.call('GET', '/healthz')).status, 503);
+  } finally {
+    await env.close();
+  }
 });
 
 test('o intent chega ao arquivo antes do COMMIT (ordem do diário)', async () => {

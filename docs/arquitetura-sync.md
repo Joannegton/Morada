@@ -198,7 +198,7 @@ A migração vale para todos os aparelhos, com ou sem sincronização. Assim há
 
 ### 3.4 Criação do condomínio (primeiro aparelho)
 
-1. **Código de cadastro.** No servidor, rodar `docker compose exec api node src/cli.ts enroll`. O comando gera um código de uso único, com cerca de 100 bits, válido por 24 h. O servidor guarda só o hash (`cli_codes`, `purpose='enroll'`).
+1. **Código de cadastro.** No servidor, rodar `docker compose exec api node src/cli.ts enroll`. A CLI também tem `reset-recovery <condoId> <deviceId>` (o aparelho precisa estar ativo), `authorize-rotation <condoId>` (recusado se o condomínio tem código de recuperação) e `reenroll <condoId>` (códigos de uso único; `rotation` vale 24 h e `reenroll` 2 h). `reset-recovery` passa pela API (ver 4.2). O comando gera um código de uso único, com cerca de 100 bits, válido por 24 h. O servidor guarda só o hash (`cli_codes`, `purpose='enroll'`).
 2. **Requisitos no aparelho.** Cofre v2, desbloqueado e **PIN com 8 ou mais dígitos**. Se o PIN for mais curto, o app exige a troca antes. Aviso na tela: "Com a sincronização, o PIN protege os dados de todos os aparelhos. Todos os porteiros precisam de PIN com 8 ou mais dígitos."
 3. **Ativação.** O porteiro toca em **Ativar**, digita o código e confirma com o PIN. O aparelho gera o próprio token e envia `POST /v1/condos {enrollCode, keyId, tokenHash}`. A resposta é `{condoId, deviceId, epoch}`. Na mesma transação, o servidor grava **`recovery_reset_device = deviceId`** (N6) e o evento `device-added`.
 4. **Rótulo.** O app chama `PUT /v1/devices/me` com o rótulo cifrado. AAD: `device-label:v1:<condoId>:<deviceId>`.
@@ -209,11 +209,12 @@ A migração vale para todos os aparelhos, com ou sem sincronização. Assim há
 
 A é o aparelho autorizado e desbloqueado. B é o aparelho novo.
 
-1. **A cria o pareamento.** Após confirmar o PIN, A gera `pairingId` (UUID) e `S` (32 bytes). Deriva `Kp = HKDF(S,"pe:pair-wrap:v1")`, `auth = HKDF(S,"pe:pair-auth:v1")` e `Kc = HKDF(S,"pe:pair-confirm:v1")`. Monta `blob = AES-GCM(Kp, {M, condoId, apiOrigin}, AAD "pair:v1:<pairingId>")`, com no máximo **512 B** (N16). Envia `POST /v1/pairings {pairingId, authHash, blob}`. O pareamento vale 5 min; cada condomínio tem no máximo 3 ativos.
+1. **A cria o pareamento.** Após confirmar o PIN, A gera `pairingId` (UUID) e `S` (32 bytes). Deriva `Kp = HKDF(S,"pe:pair-wrap:v1")`, `auth = HKDF(S,"pe:pair-auth:v1")` e `Kc = HKDF(S,"pe:pair-confirm:v1")`. Monta `blob = AES-GCM(Kp, {M, condoId, apiOrigin}, AAD "pair:v1:<pairingId>")`, com no máximo **512 B** (N16). Envia `POST /v1/pairings {pairingId, authHash, blob}`. O pareamento vale 5 min; cada condomínio tem no máximo 3 ativos (vigentes, não vencidos); o 4º recebe `429 rate_limited`.
 2. **QR.** A mostra `pe-pair:1:<host-da-api>:<pairingId>:<S em base64url>`.
-3. **Claim de B.** B lê o QR, confere o host, gera o próprio token e envia `POST /v1/pairings/<id>/claim {auth, tokenHash}`. O servidor faz tudo **numa transação** (M8, N15):
+3. **Claim de B.** O criador do pareamento precisa estar ativo (não revogado nem pendente); senão `404`. Revogar o criador apaga os pareamentos dele e revoga, como `pairing-expired`, os pendentes que ele deixou.
+   Passos: B lê o QR, confere o host, gera o próprio token e envia `POST /v1/pairings/<id>/claim {auth, tokenHash}`. O servidor faz tudo **numa transação** (M8, N15):
    - `SELECT ... FROM condos WHERE id = (SELECT condo_id FROM pairings WHERE id=$1) FOR UPDATE`;
-   - confere o **limite de 5 aparelhos adicionados por dia**, contando os adicionados hoje mais os pendentes (consulta exata em 4.1; N12, R6). O limite é conferido de novo no confirm;
+   - confere o **limite de 5 aparelhos adicionados por dia**, contando os adicionados hoje, os `pairing-rejected` de hoje e os pendentes (consulta exata em 4.1; N12, R6). Sem os recusados, o ciclo claim + "Não fui eu" devolveria o saldo. O limite é conferido de novo no confirm;
    - roda `UPDATE pairings SET claimed_device=$novo WHERE id=$1 AND claimed_device IS NULL AND expires_at>now() AND failures<5 AND auth_hash=$h RETURNING condo_id`;
    - se o UPDATE alterou uma linha, faz `INSERT INTO devices (..., pending=true)`.
 
@@ -230,10 +231,10 @@ A é o aparelho autorizado e desbloqueado. B é o aparelho novo.
    - **QR fotografado e usado antes de B.** O claim é de uso único. O claim de B recebe `404`, e B mostra: "Este QR já foi usado. No outro aparelho, toque em Não fui eu." Isso vale para qualquer 404 depois de um QR válido. "Não fui eu" revoga o intruso pendente.
    - **Servidor trocando o aparelho de B por outro.** O código depende de `Kc`, que só A e B conhecem (vem de S, e o servidor não tem S), e do `tokenHash` de B. Um servidor que trocasse `deviceId` ou `tokenHash` produziria em A um código diferente do que B mostra. Como o porteiro digita o código de B, a troca é detectada.
    - O porteiro digitar, em vez de só comparar, evita o "confirmar sem olhar".
-6. **Confirmação (R8).** `POST /v1/pairings/<id>/confirm {code, deviceId, tokenHash}`, enviado **só depois de A conferir localmente o código para esse `deviceId` e esse `tokenHash`**. Se houver timeout ou nova tentativa, A reenvia os mesmos valores já conferidos e nunca confirma "às cegas". O servidor, sob `FOR UPDATE` do condomínio, faz duas coisas: confere de novo o limite de adição (`429 add_limit`) e executa `UPDATE pairings SET confirmed = true WHERE id = $1 AND claimed_device = $deviceId AND confirmed = false AND expires_at > now()`, exigindo `devices.token_hash = $tokenHash` para esse aparelho. Se nenhuma linha for alterada, responde `404` e não ativa nada. O servidor não confere o código, porque não tem `Kc`; o código vai só para o evento de segurança. Em caso de sucesso, ativa o aparelho e grava `device-added`. **Não fui eu**: `POST /v1/pairings/<id>/reject` revoga o pendente com o evento `pairing-rejected`, que não conta no limite de revogações.
-7. **Resultado para B.** B consulta `GET /v1/pairings/<id>/result` com o próprio token e recebe `{blob, condoId, epoch, keyId}` uma única vez, depois de confirmado. Em seguida o pareamento é apagado.
+6. **Confirmação (R8).** `POST /v1/pairings/<id>/confirm {code, deviceId, tokenHash}`, enviado **só depois de A conferir localmente o código para esse `deviceId` e esse `tokenHash`**. Se houver timeout ou nova tentativa, A reenvia os mesmos valores já conferidos e nunca confirma "às cegas". O servidor, sob `FOR UPDATE` do condomínio, faz duas coisas: confere de novo o limite de adição (`429 add_limit`) e executa `UPDATE pairings SET confirmed = true WHERE id = $1 AND claimed_device = $deviceId AND confirmed = false AND expires_at > now()`, exigindo `devices.token_hash = $tokenHash` para esse aparelho (pendente e não revogado). O limite é conferido depois do UPDATE: o `429` desfaz o UPDATE (rollback) e o aparelho segue pendente. Se nenhuma linha for alterada, responde `404` e não ativa nada. O servidor não confere o código, porque não tem `Kc`: valida só o formato (6 dígitos) e **não o guarda** (`security_events` não tem coluna para ele, e o código não tem valor depois da confirmação). Em caso de sucesso, ativa o aparelho e grava `device-added`. **Não fui eu**: `POST /v1/pairings/<id>/reject` revoga o pendente com o evento `pairing-rejected`, que não conta no limite de revogações, e apaga o pareamento. Reject sem claim só cancela o pareamento (sem evento); depois do confirm responde `404` (o aparelho já é ativo e sai por `DELETE /v1/devices/<id>`). O claim de B tem rate limit de 10/h por IP (agregado em /48).
+7. **Resultado para B.** B consulta `GET /v1/pairings/<id>/result` com o próprio token e recebe `{blob, condoId, epoch, keyId}`, só depois de confirmado e só o aparelho reivindicado (outro token recebe `404`; `HEAD` recebe `405`). A primeira entrega grava `delivered_at`; o **mesmo** aparelho pode buscar de novo por 1 h (o blob só abre com `Kp`, derivada de S, que está no QR e o servidor não tem; repetir a entrega ao mesmo B autenticado é seguro). Passada a carência, o resultado dá `404` e a limpeza apaga o pareamento.
 8. **Abertura do blob.** B decifra o blob e confere `condoId`, `apiOrigin` e `HKDF(M) = keyId`. Pede o PIN de 8 ou mais dígitos, cria o cabeçalho v2, grava o rótulo e faz o pull completo.
-9. **Limpeza.** Um job diário revoga aparelhos pendentes de pareamentos expirados (motivo `pairing-expired`) e apaga esses pareamentos.
+9. **Limpeza.** Um job (a cada 5 min, e não diário: o pendente conta no limite de adição até sair) revoga os aparelhos de pareamentos vencidos (motivo `pairing-expired`, com `token-revoked` no diário) e apaga esses pareamentos. Pareamento confirmado que B nunca retirou vale mais 1 h; depois some e o aparelho, que nunca recebeu M, é revogado do mesmo modo.
 
 Aparelho que **já tem dados** segue o ID-038. Até esse item ficar pronto, só aparelho vazio pode ser pareado.
 
@@ -245,7 +246,7 @@ Aparelho que **já tem dados** segue o ID-038. Até esse item ficar pronto, só 
   - **sem `currentAuth`**: aceito **só se** `recovery_auth_hash IS NULL` **e** o ator é `recovery_reset_device`. Ao gravar, o servidor zera `recovery_reset_device`.
 - **Diário (R1):** todo PUT aceito grava `recovery-set {hash, blob}` e, se for uma troca, também `recovery-retired {hash antigo}`. O `cli.ts reset-recovery` grava `recovery-retired` do código vigente, se houver.
 - **Quem pode ser `recovery_reset_device`:** o criador do condomínio (3.4), o aparelho que acabou de usar o código, ou um aparelho indicado pela CLI `node src/cli.ts reset-recovery <condoId> <deviceId>`. Se esse aparelho for revogado, **só a CLI reabre**.
-- **Uso do código.** `POST /v1/recovery/claim {auth, tokenHash}`. Roda numa transação com `FOR UPDATE`. Fica **fora do limite diário de adição** (R6): o código já é a autorização máxima e o abuso é contido pelo rate limit de 5/h por IP. O servidor cria o aparelho já ativo, grava `device-added` com `via_recovery=true` e devolve `{deviceId, condoId, epoch, keyId, blob}`. O código é **consumido**: `recovery_auth_hash = NULL` e `recovery_reset_device = novo`. No diário entra `recovery-retired`, e no banco o evento `recovery-used`. O app exige gerar um código novo antes de liberar o uso; esse código novo gera `recovery-set`.
+- **Uso do código.** `POST /v1/recovery/claim {auth, tokenHash}`. Roda numa transação com `FOR UPDATE`; o hash é relido sob o lock, então dois usos simultâneos do mesmo código têm um só vencedor. O `blob` fica `NULL` junto com o hash. O rate limit de 5/h por IP (/48) é **compartilhado** com `POST /v1/recovery/revoke`. Fica **fora do limite diário de adição** (R6): o código já é a autorização máxima e o abuso é contido pelo rate limit de 5/h por IP. O servidor cria o aparelho já ativo, grava `device-added` com `via_recovery=true` e devolve `{deviceId, condoId, epoch, keyId, blob}`. O código é **consumido**: `recovery_auth_hash = NULL` e `recovery_reset_device = novo`. No diário entra `recovery-retired`, e no banco o evento `recovery-used`. O app exige gerar um código novo antes de liberar o uso; esse código novo gera `recovery-set`.
 - **Revogar com o código.** `POST /v1/recovery/revoke {auth, deviceId}` revoga qualquer aparelho, sem limite diário. O evento é gravado com `via_recovery = true`.
 - **Exibição.** O código aparece uma vez, com **Copiar** e **Imprimir**. Texto: "Guarde lacrado com o síndico. Quem tem este código acessa todos os dados."
 
@@ -306,6 +307,8 @@ O servidor executa numa transação:
 6. Revoga os demais aparelhos com motivo `key-rotated`. Cada revogação vira um `device-revoked` com `via_recovery=true`, que não conta no limite (R6).
 7. Grava o evento `key-rotated`.
 8. Diário (R1, R2, R9), tudo no mesmo `tx`: `key-id {keyId, rotationId}`, `recovery-retired` do código antigo, `recovery-set` do novo e `token-revoked` de cada aparelho revogado. O `intent` vai antes do COMMIT e o `commit` depois.
+
+**Detalhes da implementação.** `recoveryAuth` é texto: os 32 bytes do código em base64 ou, sem código cadastrado, o código `rotation` da CLI (consumido na mesma transação; com código cadastrado, o da CLI não vale). A rotação zera também `bytes_used`, `records_count` e `gc_rev` junto com os `records` (`rev` nunca volta). `newKeyId` igual ao atual responde `409 rotation_conflict`; `newRecoveryAuthHash` igual ao atual, `400`. A ordem de locks é a do push: condomínio, depois o aparelho que age. O evento `recovery-changed` (ou `recovery-created`, se não havia código) acompanha o `key-rotated`. Gravar um código de recuperação (PUT ou rotação) invalida os códigos `rotation` pendentes do condomínio. Repetir o mesmo `rotationId` exige o mesmo `newKeyId` já adotado; outro valor responde `409 rotation_conflict`.
 
 **Idempotência:** se `last_rotation_id` já é igual a esse `rotationId`, o servidor responde `200` com o mesmo `epoch` sem refazer nada. Nesse caso não confere `X-Key-Id`, porque o aparelho ainda usa a chave antiga. `rotationId` novo com `X-Key-Id` desatualizado: `409 key_mismatch`.
 
@@ -413,8 +416,8 @@ CREATE INDEX security_events_by_day ON security_events (condo_id, occurred_on, t
   - revogações sem código, em `DELETE /v1/devices/:id` de um aparelho **não pendente**:
     `SELECT count(*) FROM security_events WHERE condo_id=$c AND type='device-revoked' AND NOT via_recovery AND occurred_on=current_date`. Com 2 ou mais, responde `429 revoke_limit`;
   - adições no **claim** de pareamento:
-    `(SELECT count(*) FROM security_events WHERE condo_id=$c AND type='device-added' AND NOT via_recovery AND occurred_on=current_date) + (SELECT count(*) FROM devices WHERE condo_id=$c AND pending AND revoked_on IS NULL)`. Com 5 ou mais, responde `429 add_limit`;
-  - adições no **confirm**: só a primeira parcela, que precisa ficar abaixo de 5;
+    `(SELECT count(*) FROM security_events WHERE condo_id=$c AND type IN ('device-added','pairing-rejected') AND NOT via_recovery AND occurred_on=current_date) + (SELECT count(*) FROM devices WHERE condo_id=$c AND pending AND revoked_on IS NULL)`. Com 5 ou mais, responde `429 add_limit`;
+  - adições no **confirm**: só a primeira parcela (adicionados + recusados de hoje), que precisa ficar abaixo de 5;
   - eventos gravados com `via_recovery=true`, e que por isso não entram nas contagens: claim por código de recuperação (`device-added`), revogação por código e revogações da rotação (`device-revoked`);
   - revogar pendente grava `pairing-rejected`; o recadastro grava `condo-reenrolled`. Nenhum dos dois conta.
 - **Expurgo.** Os `security_events` saem com 365 dias.
@@ -431,7 +434,8 @@ O diário é um arquivo **só de acréscimo**, num volume próprio (`/journal/se
 ```
 
 - **Encadeamento (R3).** `h = SHA-256(h_anterior || linha_sem_h)`. A linha 1 usa `h_anterior` = 32 bytes zero. `seq` cresce de um em um e nunca se repete.
-- **Tipos de evento:**
+- **Um único escritor.** Só a API escreve no diário, como **instância única** (não há réplicas): `seq` e `h` vivem na memória dela. `Journal.open`, que repara a última linha incompleta, só roda na subida da API. A CLI nunca abre o arquivo: o que precisa gravar nele (`reset-recovery`) vai por um **listener administrativo** da própria API, em `127.0.0.1:ADMIN_PORT` (padrão 8788), porta separada e não publicada no compose. A API gera a cada subida um segredo de 32 bytes, grava em `os.tmpdir()/portaria-admin.secret` (0600; configurável por `ADMIN_SECRET_PATH`; **fora do volume do diário**, para a cópia dele não levar o segredo) e o compara em tempo constante; qualquer rota que não seja `POST /admin/reset-recovery` responde `404`, segredo errado `401`. Sem a API rodando, a CLI falha com mensagem clara, sem gravar. **Garantia do escritor único:** na subida, antes de abrir o diário, a API toma `pg_try_advisory_lock` numa conexão dedicada, presa enquanto o processo vive; sem o lock, recusa subir com mensagem clara, e se a conexão cair a API encerra. Uma falha ao gravar a linha `commit` depois do COMMIT envenena o diário (a API encerra), como a falha de escrita.
+- **Tipos de evento** (`hash` e `keyId` em hex; `blob` em base64):
 
 | `t` | Campos | Quando |
 |---|---|---|
@@ -479,7 +483,9 @@ O diário continua sendo acrescentado: o `seq` nunca volta.
   1. Confere que o código existe, tem `purpose='reenroll'`, é do condomínio, não foi usado e não expirou. Marca como usado (**consumo atômico**).
   2. Exige **zero aparelhos ativos**, isto é, `SELECT count(*) FROM devices WHERE condo_id=$c AND revoked_on IS NULL` = 0, contando também os pendentes. Se houver algum, responde `409 devices_active`.
   3. **Adota o `keyId` apresentado.** Se for diferente do atual, apaga os `records`, grava `key_id`, registra `key-id` no diário e troca o `epoch`.
-  4. Cria o aparelho, grava `recovery_reset_device` com ele e registra o evento `condo-reenrolled`.
+  4. Cria o aparelho, grava `recovery_reset_device` com ele e registra o evento `condo-reenrolled` (que não conta no limite de adição).
+  5. Aposenta o código de recuperação vigente, se houver (`recovery-retired` no diário, hash e blob a `NULL`): ele pode ser de antes da restauração ou embrulhar o M antigo, e o aparelho novo cadastra outro sem `currentAuth`. Apaga também os `pairings`.
+  - Ordem: código válido (só leitura; senão `404`, para não revelar o estado do condomínio a quem não tem código) → zero aparelhos ativos ou pendentes (senão `409 devices_active`, **sem tocar em `cli_codes`**: o operador reaproveita o código) → consumo atômico. O código `reenroll` vale **2 h**. Com `keyId` novo, `last_rotation_id` volta a `NULL`; com o mesmo `keyId`, `records` e `epoch` ficam e não há `key-id` no diário. Rate limit de 5/h por IP.
 - **Depois:** o aparelho reenvia tudo, pelo resync de 4.7, e cria um código de recuperação novo. Os demais pareiam a partir dele.
 
 **`key_mismatch` com `epoch` novo:** o cliente suspende e mostra "Servidor restaurado de antes da troca de chave. Avise o administrador." Não oferece parear de novo e não apaga nada.
@@ -779,9 +785,11 @@ São registros com ids diferentes e não há fusão automática.
   - Limites:
     - 120 req/min por IP;
     - 60 req/min por aparelho;
+    - os limites de 1 h têm **um mapa por finalidade** (criação de condomínio, pareamento, recuperação, recadastro): encher um não afeta a recuperação. A chave agrega IPv4 em /24 e IPv6 em /48 (atrás de CGNAT, todo o bloco /24 divide o mesmo saldo);
     - `POST /v1/condos`: 5/h por IP;
     - claim de pareamento: 10/h por IP;
     - claim e revogação por código de recuperação: 5/h por IP;
+  - recadastro (`reenroll`): 5/h por IP;
     - revogação sem código: 2/dia por condomínio; aparelhos adicionados: 5/dia por condomínio. Os dois são contados **no Postgres** (`security_events`, sob `FOR UPDATE`), não em memória (N11, N12).
   - Ao exceder: `429` com `Retry-After`.
 - **Logs.** Método, rota-modelo, status e duração. Nunca IP, token, corpo ou ids.
@@ -833,7 +841,7 @@ São registros com ids diferentes e não há fusão automática.
 | `POST /v1/pairings/:id/claim` | `auth` no corpo | `{auth, tokenHash}` | `200 {deviceId}` (pendente); `404 not_found`; `429 add_limit` |
 | `POST /v1/pairings/:id/confirm` | token (criador) | `{code, deviceId, tokenHash}` | `204`; `404` (`deviceId`/`tokenHash` diferentes do reivindicado, expirado ou já confirmado); `429 add_limit` |
 | `POST /v1/pairings/:id/reject` | token (criador) | — | `204` (revoga o pendente; não conta no limite) |
-| `GET /v1/pairings/:id/result` | token pendente | — | `200 {blob, condoId, epoch, keyId}` uma única vez; `202` enquanto aguarda; `404` |
+| `GET /v1/pairings/:id/result` | token pendente | — | `200 {blob, condoId, epoch, keyId}` (de novo por 1 h para o mesmo aparelho); `202` enquanto aguarda; `404`; `405` em `HEAD` |
 | `PUT /v1/condo/recovery` | token | `{authHash, blob(≤512), currentAuth?}` | `204`; `403 recovery_auth_required` |
 | `POST /v1/recovery/claim` | `auth` | `{auth, tokenHash}` | `200 {deviceId, condoId, epoch, keyId, blob}`; `404`; `429 add_limit` |
 | `POST /v1/recovery/revoke` | `auth` | `{auth, deviceId}` | `204`; `404` |
@@ -1005,7 +1013,7 @@ Cada item é entregável e testável sozinho. O usuário só vê a sincronizaç�
     - dois claims simultâneos: só um vence (Docker);
     - **confirm com `deviceId` ou `tokenHash` diferente do reivindicado → 404/409, sem ativar**;
     - **confirm quando o limite já foi atingido entre o claim e o confirm → 429**;
-    - `result` só depois do confirm, uma vez;
+    - `result` só depois do confirm, só para o aparelho reivindicado (migração 0003, `delivered_at`);
     - pendente expirado é revogado;
   - **recuperação:**
     - PUT sem `currentAuth` recusado fora da regra;

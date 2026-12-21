@@ -39,17 +39,22 @@ class BucketMap {
 
 /**
  * Janela fixa em memória, por chave. Sem limite global: cada IP/aparelho só gasta o próprio saldo.
- * Dois mapas: `hit` (janelas curtas: IP e aparelho) e `hitLong` (janelas de 1 h: cadastro, claim, recuperação).
+ * Mapas separados: `hit` (janelas curtas: IP e aparelho) e um mapa por finalidade nas janelas de 1 h
+ * (`LongPurpose`). Encher o mapa de uma finalidade (um atacante com muitos IPs) não bloqueia as outras,
+ * em especial a recuperação.
  */
+export type LongPurpose = 'condos' | 'pairing' | 'recovery' | 'reenroll';
+
 export class RateLimiter {
   private short: BucketMap;
-  private long: BucketMap;
+  private long = new Map<LongPurpose, BucketMap>();
+  private maxLongKeys: number;
   private now: () => number;
 
   constructor(now: () => number = Date.now, maxKeys = 50_000, maxLongKeys = 20_000) {
     this.now = now;
     this.short = new BucketMap(maxKeys);
-    this.long = new BucketMap(maxLongKeys);
+    this.maxLongKeys = maxLongKeys;
   }
 
   /** Conta uma requisição. Devolve 0 se passou, ou os segundos até a janela abrir. */
@@ -57,8 +62,10 @@ export class RateLimiter {
     return this.short.hit(this.now(), key, max, windowMs);
   }
 
-  hitLong(key: string, max: number, windowMs: number): number {
-    return this.long.hit(this.now(), key, max, windowMs);
+  hitLong(purpose: LongPurpose, key: string, max: number, windowMs: number): number {
+    let map = this.long.get(purpose);
+    if (!map) this.long.set(purpose, (map = new BucketMap(this.maxLongKeys)));
+    return map.hit(this.now(), key, max, windowMs);
   }
 }
 
@@ -79,14 +86,19 @@ function expandV6(ip: string): number[] | null {
   return groups.length === 8 && groups.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? groups : null;
 }
 
-/** IPv4 inteiro; IPv6 agregado no prefixo /64 (um atacante com um /64 não ganha endereços novos). */
-export function ipKey(ip: string, v6Groups = 4): string {
-  if (net.isIPv4(ip)) return ip;
+const v4Key = (ip: string, aggregate: boolean): string => (aggregate ? `${ip.split('.').slice(0, 3).join('.')}.0/24` : ip);
+
+/**
+ * IPv4 inteiro; IPv6 agregado no prefixo /64 (um atacante com um /64 não ganha endereços novos).
+ * `aggregate4`: nos limites de 1 h, IPv4 agregado em /24 (e o IPv6 em /48, por `v6Groups = 3`).
+ */
+export function ipKey(ip: string, v6Groups = 4, aggregate4 = false): string {
+  if (net.isIPv4(ip)) return v4Key(ip, aggregate4);
   const g = net.isIPv6(ip) ? expandV6(ip) : null;
   if (!g) return 'invalid';
   // ::ffff:a.b.c.d é um IPv4 que chegou por socket dual-stack.
   if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
-    return `${g[6]! >> 8}.${g[6]! & 255}.${g[7]! >> 8}.${g[7]! & 255}`;
+    return v4Key(`${g[6]! >> 8}.${g[6]! & 255}.${g[7]! >> 8}.${g[7]! & 255}`, aggregate4);
   }
   return `v6/${v6Groups * 16}:${g.slice(0, v6Groups).map((x) => x.toString(16)).join(':')}`;
 }
@@ -119,9 +131,9 @@ function inList(bl: net.BlockList, ip: string): boolean {
  * Chave de IP do cliente. Cabeçalhos de proxy só valem com TRUST_PROXY configurado E com o socket dentro de
  * TRUST_PROXY_FROM: `caddy` lê o último item do X-Forwarded-For, `cloudflare` lê CF-Connecting-IP.
  * Valor ausente, inválido ou socket fora da lista cai no IP do socket.
- * `v6Groups`: 4 = /64 (limites curtos), 3 = /48 (limites de 1 h).
+ * `long`: limites de 1 h, com IPv4 em /24 e IPv6 em /48 (curtos: IPv4 inteiro e IPv6 em /64).
  */
-export function clientKey(req: http.IncomingMessage, trust: TrustProxy, from: net.BlockList | null = null, v6Groups = 4): string {
+export function clientKey(req: http.IncomingMessage, trust: TrustProxy, from: net.BlockList | null = null, long = false): string {
   const socketIp = req.socket.remoteAddress ?? '';
   let candidate: string | undefined;
   if (trust !== 'none' && from && inList(from, socketIp)) {
@@ -134,6 +146,7 @@ export function clientKey(req: http.IncomingMessage, trust: TrustProxy, from: ne
       candidate = raw?.split(',').at(-1)?.trim();
     }
   }
-  if (candidate && net.isIP(candidate)) return ipKey(candidate, v6Groups);
-  return ipKey(socketIp, v6Groups);
+  const groups = long ? 3 : 4;
+  if (candidate && net.isIP(candidate)) return ipKey(candidate, groups, long);
+  return ipKey(socketIp, groups, long);
 }

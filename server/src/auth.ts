@@ -85,3 +85,9 @@ export function reply(ctx: Ctx, journal: Journal, auth: AuthDevice, status: numb
     { headers: { 'X-Jseq': String(jseq), 'X-Epoch': auth.epoch, 'X-Head': String(auth.head) } },
   );
 }
+
+/** Embrulha um handler com a autenticação do token (ver `buildRoutes`). */
+export type AuthedFn = (
+  fn: (ctx: Ctx, auth: AuthDevice) => Promise<void>,
+  opts?: { allowPending?: boolean },
+) => (ctx: Ctx) => Promise<void>;

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { HttpError } from './app.ts';
 import type { Db, Queryable } from './db.ts';
 import { assertAddLimit, lockCondo } from './limits.ts';
 import type { JournalEvent } from './journal.ts';
-import { toBuffer } from './util.ts';
+import { isDupe, toBuffer } from './util.ts';
 
 export type RevokeReason = 'revoked' | 'key-rotated' | 'left' | 'pairing-rejected' | 'pairing-expired' | 'restore';
 
@@ -48,20 +49,49 @@ export async function revokeDevice(
     );
   }
   emit({ t: 'token-revoked', condo: p.condoId, hash: toBuffer(p.target.token_hash).toString('hex'), reason: p.reason, on });
+
+  // Pareamentos criados por quem saiu somem; quem os reivindicou e ainda não recebeu o resultado é revogado junto
+  // (senão ficaria pendente para sempre, contando no limite de adição).
+  const orphans = await tx.query<RevokeTarget>(
+    `SELECT d.id, d.token_hash FROM pairings p JOIN devices d ON d.id = p.claimed_device
+      WHERE p.created_by = $1 AND p.delivered_at IS NULL AND d.revoked_on IS NULL AND d.id <> $1 FOR UPDATE OF d`,
+    [p.target.id],
+  );
+  await tx.query('DELETE FROM pairings WHERE created_by = $1', [p.target.id]);
+  for (const o of orphans.rows) await revokeDevice(tx, emit, { condoId: p.condoId, actor: p.actor, target: o, reason: 'pairing-expired' });
   return true;
 }
 
 /**
- * Cria um aparelho pendente respeitando o limite de adição (`added_today + pending_now`), sob FOR UPDATE.
- * É o miolo do claim de pareamento; as rotas de pareamento (claim com `auth`, confirm, reject, result)
- * são do ID-034 e devem chamar esta função dentro da mesma transação do UPDATE do pairing.
+ * Cria um aparelho (ativo ou pendente) com o token dado. Token já em uso por outro aparelho: 400 `bad_request`
+ * (a transação do chamador desfaz o que consumiu; a violação de unicidade de uma corrida vira o mesmo 400 em `mapDupe`).
  */
+export async function createDevice(tx: Queryable, p: { condoId: string; tokenHash: Uint8Array; pending?: boolean }): Promise<string> {
+  const dupe = await tx.query('SELECT 1 FROM devices WHERE token_hash = $1', [p.tokenHash]);
+  if (dupe.rows.length > 0) throw new HttpError(400, 'bad_request');
+  const id = randomUUID();
+  await tx.query('INSERT INTO devices (id, condo_id, token_hash, pending) VALUES ($1, $2, $3, $4)', [id, p.condoId, p.tokenHash, p.pending ?? false]);
+  return id;
+}
+
+/** Corrida no UNIQUE de `token_hash` (23505) também é 400. Use em volta da transação que chama `createDevice`. */
+export function mapDupe(err: unknown): unknown {
+  return isDupe(err) ? new HttpError(400, 'bad_request') : err;
+}
+
+/**
+ * Dentro da transação do claim, com o condomínio já sob `lockCondo`: confere o limite de adição
+ * (`added_today + rejected_today + pending_now`) e insere o aparelho pendente.
+ */
+export async function insertPendingDevice(tx: Queryable, p: { condoId: string; tokenHash: Uint8Array }): Promise<string> {
+  await assertAddLimit(tx, p.condoId);
+  return createDevice(tx, { ...p, pending: true });
+}
+
+/** Versão autônoma (própria transação), usada nos testes de limite. */
 export async function addPendingDevice(db: Db, p: { condoId: string; tokenHash: Uint8Array }): Promise<string> {
-  const deviceId = randomUUID();
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     await lockCondo(tx, p.condoId);
-    await assertAddLimit(tx, p.condoId);
-    await tx.query(`INSERT INTO devices (id, condo_id, token_hash, pending) VALUES ($1, $2, $3, true)`, [deviceId, p.condoId, p.tokenHash]);
+    return insertPendingDevice(tx, p);
   });
-  return deviceId;
 }

@@ -49,14 +49,14 @@ function parseItem(raw: unknown): ParsedItem {
 }
 
 /** `X-Key-Id`: 16 bytes em base64. Ausente ou malformado: 400. Diferente de `condos.key_id`: 409 `key_mismatch`. */
-function readKeyId(ctx: Ctx): Buffer {
+export function readKeyId(ctx: Ctx): Buffer {
   const h = ctx.req.headers['x-key-id'];
   const keyId = typeof h === 'string' ? decodeB64(h, { exact: 16 }) : null;
   if (!keyId) throw new HttpError(400, 'bad_request');
   return keyId;
 }
 
-interface CondoState {
+export interface CondoState {
   epoch: string;
   key_id: Uint8Array;
   rev: string;
@@ -65,7 +65,7 @@ interface CondoState {
   records_count: string;
 }
 
-function assertKeyId(c: CondoState, keyId: Buffer): void {
+export function assertKeyId(c: Pick<CondoState, 'epoch' | 'key_id' | 'rev'>, keyId: Buffer): void {
   if (!safeEqual(toBuffer(c.key_id), keyId)) {
     // `epoch` e `head` no erro: o cliente distingue "chave trocada" de "servidor restaurado" (4.2).
     throw new HttpError(409, 'key_mismatch', { epoch: c.epoch, head: Number(c.rev) });

@@ -43,9 +43,9 @@ test('clientKey: cabeçalhos de proxy só valem com TRUST_PROXY e com o socket e
   const a = clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8::1' }), 'caddy', from);
   assert.equal(a, clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8::99' }), 'caddy', from));
   // /48 para os limites de 1 h.
-  const l1 = clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8:1:1::1' }), 'caddy', from, 3);
-  assert.equal(l1, clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8:1:ffff::9' }), 'caddy', from, 3));
-  assert.notEqual(l1, clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8:2:1::1' }), 'caddy', from, 3));
+  const l1 = clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8:1:1::1' }), 'caddy', from, true);
+  assert.equal(l1, clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8:1:ffff::9' }), 'caddy', from, true));
+  assert.notEqual(l1, clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': '2001:db8:2:1::1' }), 'caddy', from, true));
   assert.throws(() => parseCidrs(['10.0.0.0/33']));
 });
 
@@ -56,12 +56,35 @@ test('RateLimiter: cheio de janelas vivas recusa chave nova e nunca remove uma v
   assert.equal(rl.hit('b', 1, 10_000), 0);
   assert.ok(rl.hit('c', 1, 10_000) > 0, 'chave nova recusada');
   assert.ok(rl.hit('a', 1, 10_000) > 0, 'a continua contada (não foi removida)');
-  assert.equal(rl.hitLong('x', 1, 3_600_000), 0);
-  assert.equal(rl.hitLong('y', 1, 3_600_000), 0);
-  assert.ok(rl.hitLong('z', 1, 3_600_000) > 0);
+  assert.equal(rl.hitLong('pairing', 'x', 1, 3_600_000), 0);
+  assert.equal(rl.hitLong('pairing', 'y', 1, 3_600_000), 0);
+  assert.ok(rl.hitLong('pairing', 'z', 1, 3_600_000) > 0);
   assert.equal(rl.hit('c', 1, 10_000) > 0, true, 'mapa curto não é afetado pelo longo, mas segue cheio');
   now = 10_001;
   assert.equal(rl.hit('c', 1, 10_000), 0, 'janelas vencidas liberam espaço');
+});
+
+test('limites de 1 h: IPv4 agregado em /24, IPv6 em /48; os curtos seguem com IPv4 inteiro', () => {
+  const from = parseCidrs(['10.0.0.0/8']);
+  const via = (ip: string, long: boolean) => clientKey(fakeReq('10.0.0.2', { 'x-forwarded-for': ip }), 'caddy', from, long);
+  assert.equal(via('203.0.113.9', true), via('203.0.113.200', true));
+  assert.notEqual(via('203.0.113.9', true), via('203.0.114.9', true));
+  assert.notEqual(via('203.0.113.9', false), via('203.0.113.200', false));
+  assert.equal(via('::ffff:203.0.113.9', true), via('203.0.113.77', true));
+  assert.equal(ipKey('203.0.113.9'), '203.0.113.9');
+});
+
+test('RateLimiter: um mapa de 1 h por finalidade; encher um não afeta a recuperação', () => {
+  const rl = new RateLimiter(() => 0, 10, 2);
+  for (const purpose of ['pairing', 'condos', 'reenroll'] as const) {
+    assert.equal(rl.hitLong(purpose, 'a', 5, 3_600_000), 0);
+    assert.equal(rl.hitLong(purpose, 'b', 5, 3_600_000), 0);
+    assert.ok(rl.hitLong(purpose, 'c', 5, 3_600_000) > 0, `${purpose} cheio recusa chave nova`);
+  }
+  // A recuperação tem mapa próprio: chave nova continua entrando e o saldo é por chave.
+  assert.equal(rl.hitLong('recovery', 'c', 1, 3_600_000), 0);
+  assert.ok(rl.hitLong('recovery', 'c', 1, 3_600_000) > 0);
+  assert.equal(rl.hitLong('recovery', 'd', 1, 3_600_000), 0);
 });
 
 test('RateLimiter: janela fixa por chave, sem limite global, memória limitada', () => {

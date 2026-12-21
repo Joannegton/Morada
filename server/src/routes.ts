@@ -1,25 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { HttpError, readBody, send, tooMany, type Ctx, type Route } from './app.ts';
-import { authenticate, reply, withJseq, type AuthDevice } from './auth.ts';
+import { HttpError, readJson, send, tooMany, type Ctx, type Route } from './app.ts';
+import { authenticate, reply, withJseq, type AuthDevice, type AuthedFn } from './auth.ts';
 import { revokeDevice } from './devices.ts';
 import { journaled, type Journal } from './journal.ts';
 import { assertActorActive, assertRevokeLimit, lockCondo } from './limits.ts';
+import { pairingRoutes } from './pairing.ts';
+import { recoveryRoutes } from './recovery.ts';
+import { rotationRoutes } from './rotation.ts';
 import { syncRoutes } from './sync.ts';
-import { decodeB64, hashCliCode, isUuid, toBuffer } from './util.ts';
+import { consumeCliCode } from './codes.ts';
+import { decodeB64, isDupe, isUuid, toBuffer } from './util.ts';
 
 export const CONDOS_PER_HOUR_PER_IP = 5;
-
-async function readJson(ctx: Ctx): Promise<Record<string, unknown>> {
-  const buf = await readBody(ctx.req, 64 * 1024);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(buf.toString('utf8'));
-  } catch {
-    throw new HttpError(400, 'bad_request');
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new HttpError(400, 'bad_request');
-  return parsed as Record<string, unknown>;
-}
 
 interface Target {
   id: string;
@@ -34,10 +26,14 @@ export interface RouteDeps {
   devicePerMinute?: number;
   /** Só para testes: cota de registros por condomínio (padrão 300 mil). */
   quotaRecords?: number;
+  /** Só para testes: limites de 1 h por IP (padrões 10, 5 e 5). */
+  claimsPerHour?: number;
+  recoveryPerHour?: number;
+  reenrollPerHour?: number;
 }
 
-export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, devicePerMinute, quotaRecords }: RouteDeps): Record<string, Route> {
-  const authed =
+export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, devicePerMinute, quotaRecords, claimsPerHour, recoveryPerHour, reenrollPerHour }: RouteDeps): Record<string, Route> {
+  const authed: AuthedFn =
     (fn: (ctx: Ctx, auth: AuthDevice) => Promise<void>, opts: { allowPending?: boolean } = {}) =>
     async (ctx: Ctx): Promise<void> => {
       const auth = await authenticate(ctx, journal, { ...opts, ...(devicePerMinute ? { devicePerMinute } : {}) });
@@ -56,7 +52,7 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
     acceptsBody: true,
     handlers: {
       POST: async (ctx) => {
-        const wait = ctx.limiter.hitLong(`condos:${ctx.ipLong}`, condosPerHour, 3_600_000);
+        const wait = ctx.limiter.hitLong('condos', ctx.ipLong, condosPerHour, 3_600_000);
         if (wait > 0) throw tooMany('rate_limited', wait);
         const body = await readJson(ctx);
         const keyId = decodeB64(body.keyId, { exact: 16 });
@@ -67,18 +63,13 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
         // Token já em uso: 400 sem passar pela violação de unicidade (que o INSERT ainda cobre numa corrida).
         const dupe = await ctx.db.query('SELECT 1 FROM devices WHERE token_hash = $1', [tokenHash]);
         if (dupe.rows.length > 0) throw new HttpError(400, 'bad_request');
-        const codeHash = hashCliCode(body.enrollCode);
+        const enrollCode = body.enrollCode;
         const condoId = randomUUID();
         const deviceId = randomUUID();
         try {
           const epoch = await ctx.db.transaction(async (tx) => {
             // Consumo atômico: dois cadastros com o mesmo código, só um passa.
-            const used = await tx.query(
-              `UPDATE cli_codes SET used = true
-                WHERE code_hash = $1 AND purpose = 'enroll' AND NOT used AND expires_at > now() RETURNING 1`,
-              [codeHash],
-            );
-            if (used.rows.length === 0) throw new HttpError(404, 'not_found');
+            if (!(await consumeCliCode(tx, enrollCode, 'enroll', null))) throw new HttpError(404, 'not_found');
             const c = await tx.query<{ epoch: string }>(
               `INSERT INTO condos (id, key_id, recovery_reset_device) VALUES ($1, $2, $3) RETURNING epoch`,
               [condoId, keyId, deviceId],
@@ -93,7 +84,7 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
           send(ctx.res, 201, { condoId, deviceId, epoch });
         } catch (err) {
           // tokenHash já usado por outro aparelho: o código não é consumido (rollback).
-          if ((err as { code?: string }).code === '23505') throw new HttpError(400, 'bad_request');
+          if (isDupe(err)) throw new HttpError(400, 'bad_request');
           throw err;
         }
       },
@@ -194,28 +185,9 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
     },
   };
 
-  // Mínimo para o aceite "token pendente só funciona em /result". O pareamento completo (criar, claim,
-  // confirm, reject e a entrega única do blob) é o ID-034; aqui só existe a porta de entrada do token pendente.
-  routes['/v1/pairings/:id/result'] = {
-    name: '/v1/pairings/:id/result',
-    handlers: {
-      GET: authed(
-        async (ctx, auth) => {
-          const id = ctx.params.id;
-          if (!isUuid(id)) throw new HttpError(404, 'not_found');
-          const { rows } = await ctx.db.query<{ confirmed: boolean }>(
-            'SELECT confirmed FROM pairings WHERE id = $1 AND claimed_device = $2',
-            [id, auth.deviceId],
-          );
-          // TODO(ID-034): confirmado => entregar {blob, condoId, epoch, keyId} uma única vez.
-          if (!rows[0] || rows[0].confirmed) throw new HttpError(404, 'not_found');
-          reply(ctx, journal, auth, 202, { status: 'waiting' });
-        },
-        { allowPending: true },
-      ),
-    },
-  };
-
+  Object.assign(routes, pairingRoutes(authed, journal, claimsPerHour ? { claimsPerHour } : {}));
+  Object.assign(routes, recoveryRoutes(authed, journal, recoveryPerHour ? { perHour: recoveryPerHour } : {}));
+  Object.assign(routes, rotationRoutes(authed, journal, reenrollPerHour ? { reenrollPerHour } : {}));
   Object.assign(routes, syncRoutes(authed, journal, quotaRecords ? { quotaRecords } : {}));
 
   return routes;

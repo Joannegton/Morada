@@ -61,3 +61,8 @@ export function normalizeCliCode(input: string): string {
 export function hashCliCode(input: string): Buffer {
   return sha256(normalizeCliCode(input));
 }
+
+/** Violação de unicidade do Postgres (23505). */
+export function isDupe(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === '23505';
+}

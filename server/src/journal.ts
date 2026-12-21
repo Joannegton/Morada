@@ -12,15 +12,15 @@ import { sha256 } from './util.ts';
  *   {"seq":42,"phase":"commit","tx":"<uuid>","h":"<hex>"}
  *
  * h = SHA-256(h_anterior || linha_sem_h); a linha 1 usa 32 bytes zero.
- * Por enquanto só `token-revoked` é gravado (ID-032); recovery-set/retired e key-id entram no ID-034.
+ * Só a API escreve (instância única): a CLI pede por um listener administrativo local (src/admin-server.ts).
+ * Tipos: `token-revoked` (ID-032) e `recovery-set`, `recovery-retired`, `key-id` (ID-034).
+ * Hashes e keyId em hex; blob em base64.
  */
-export type JournalEvent = {
-  t: 'token-revoked';
-  condo: string;
-  hash: string;
-  reason: string;
-  on: string;
-};
+export type JournalEvent =
+  | { t: 'token-revoked'; condo: string; hash: string; reason: string; on: string }
+  | { t: 'recovery-set'; condo: string; hash: string; blob: string }
+  | { t: 'recovery-retired'; condo: string; hash: string }
+  | { t: 'key-id'; condo: string; keyId: string; rotationId?: string };
 
 const ZERO_H = Buffer.alloc(32);
 const LINE_RE = /^(\{.*),"h":"([0-9a-f]{64})"\}$/;
@@ -206,7 +206,8 @@ export class Journal {
     try {
       this.opts.beforeCommitLine?.();
     } catch {
-      return Promise.reject(new JournalError('queda simulada'));
+      // Depois do COMMIT, sem a linha `commit` o estado é incerto: envenena o diário (a API encerra), nunca só um 500.
+      return Promise.reject(this.poison());
     }
     return this.append((next) => [next({ phase: 'commit', tx })]);
   }
@@ -231,10 +232,7 @@ export class Journal {
         await (this.opts.write ?? ((fh, d) => fh.write(d)))(this.fh, lines.join(''));
         await this.fh.sync();
       } catch {
-        // Estado em disco incerto: não aceita mais gravações até reiniciar (releitura da cadeia).
-        this.poisoned = true;
-        this.opts.onPoison?.();
-        throw new JournalError('falha ao gravar o diário');
+        throw this.poison();
       }
       this.seq = seq;
       this.prevH = prevH;
@@ -243,6 +241,15 @@ export class Journal {
     const result = this.chain.then(run, run);
     this.chain = result.catch(() => {});
     return result;
+  }
+
+  private poison(): JournalError {
+    // Estado em disco incerto: não aceita mais gravações até reiniciar (releitura da cadeia).
+    if (!this.poisoned) {
+      this.poisoned = true;
+      this.opts.onPoison?.();
+    }
+    return new JournalError('falha ao gravar o diário');
   }
 }
 

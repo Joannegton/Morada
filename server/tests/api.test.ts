@@ -221,8 +221,8 @@ test('rate limit por IP em /v1/condos (5/h) e por aparelho, sem limite global', 
     assert.equal(blocked.status, 429);
     assert.equal(blocked.json?.error, 'rate_limited');
     assert.ok(Number(blocked.headers.get('retry-after')) >= 1);
-    // Outro IP não é afetado.
-    assert.equal((await e.call('POST', '/v1/condos', { body: body(), headers: from('203.0.113.8') })).status, 404);
+    // Outro IP (outro /24) não é afetado.
+    assert.equal((await e.call('POST', '/v1/condos', { body: body(), headers: from('203.0.114.8') })).status, 404);
 
     // Por aparelho: 3 por minuto.
     const a = await e.enroll();

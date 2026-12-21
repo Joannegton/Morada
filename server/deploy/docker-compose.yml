@@ -79,6 +79,9 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-}
       TRUST_PROXY_FROM: ${TRUST_PROXY_FROM:-}
       JOURNAL_DIR: /journal
+      # Listener administrativo (CLI `reset-recovery`): só 127.0.0.1 dentro do container, NÃO publicado em "ports".
+      # O segredo é gerado a cada subida e fica em /tmp/portaria-admin.secret (tmpfs, 0600), fora do volume do diário. A API é instância única: não escale.
+      ADMIN_PORT: "8788"
     read_only: true
     tmpfs:
       - /tmp

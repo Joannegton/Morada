@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ConfigError, loadConfig, loadMigrationConfig } from '../src/config.ts';
 
@@ -10,6 +12,15 @@ const files = (m: Record<string, string>) => (p: string) => {
   return v;
 };
 
+test('config: ADMIN_PORT válida, fora do intervalo ou igual a PORT', () => {
+  const c = loadConfig({ DATABASE_URL: URL_OK, ADMIN_PORT: '9100', JOURNAL_DIR: '/var/j/' });
+  assert.deepEqual([c.adminPort, c.adminSecretPath], [9100, join(tmpdir(), 'portaria-admin.secret')], 'fora do volume do diário');
+  assert.equal(loadConfig({ DATABASE_URL: URL_OK, ADMIN_SECRET_PATH: '/run/x/s' }).adminSecretPath, '/run/x/s');
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, ADMIN_SECRET_PATH: 'relativo' }), /ADMIN_SECRET_PATH/);
+  for (const bad of ['0', '70000', 'x']) assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, ADMIN_PORT: bad }), /ADMIN_PORT/);
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, ADMIN_PORT: '8080' }), /diferente de PORT/);
+});
+
 test('config: padrões e valores válidos', () => {
   assert.deepEqual(loadConfig({ DATABASE_URL: URL_OK }), {
     databaseUrl: URL_OK,
@@ -17,6 +28,8 @@ test('config: padrões e valores válidos', () => {
     port: 8080,
     corsOrigin: null,
     journalPath: '/journal/security.log',
+    adminSecretPath: join(tmpdir(), 'portaria-admin.secret'),
+    adminPort: 8788,
     trustProxy: 'none',
     trustProxyFrom: [],
   });

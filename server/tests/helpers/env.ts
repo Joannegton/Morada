@@ -28,6 +28,9 @@ export interface EnvOptions {
   condosPerHour?: number;
   devicePerMinute?: number;
   quotaRecords?: number;
+  claimsPerHour?: number;
+  recoveryPerHour?: number;
+  reenrollPerHour?: number;
 }
 
 export interface Res {
@@ -53,13 +56,14 @@ export async function makeEnv(opts: EnvOptions = {}) {
   if (!opts.db) await runMigrations(db, MIGRATIONS_DIR);
   const dir = mkdtempSync(join(tmpdir(), 'portaria-journal-'));
   const journalPath = join(dir, 'security.log');
-  const faults = { crashBeforeCommitLine: false, failWrite: false, poisoned: 0 };
+  const faults = { crashBeforeCommitLine: false, failWrite: false, writeDelayMs: 0, poisoned: 0 };
   const journal = await Journal.open(journalPath, {
     beforeCommitLine: () => {
       if (faults.crashBeforeCommitLine) throw new Error('queda simulada');
     },
     write: async (fh, data) => {
       if (faults.failWrite) throw new Error('disco cheio');
+      if (faults.writeDelayMs > 0) await new Promise((ok) => setTimeout(ok, faults.writeDelayMs));
       return fh.write(data);
     },
     onPoison: () => {
@@ -81,6 +85,9 @@ export async function makeEnv(opts: EnvOptions = {}) {
       condosPerHour: opts.condosPerHour ?? 100_000,
       ...(opts.devicePerMinute ? { devicePerMinute: opts.devicePerMinute } : {}),
       ...(opts.quotaRecords ? { quotaRecords: opts.quotaRecords } : {}),
+      ...(opts.claimsPerHour ? { claimsPerHour: opts.claimsPerHour } : {}),
+      ...(opts.recoveryPerHour ? { recoveryPerHour: opts.recoveryPerHour } : {}),
+      ...(opts.reenrollPerHour ? { reenrollPerHour: opts.reenrollPerHour } : {}),
     }),
   });
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
@@ -114,8 +121,8 @@ export async function makeEnv(opts: EnvOptions = {}) {
     return { condoId: r.json!.condoId as string, deviceId: r.json!.deviceId as string, token: t.token };
   }
 
-  /** Aparelho ativo ou pendente inserido direto no banco (o pareamento é do ID-034). */
-  async function addDevice(condoId: string, o: { pending?: boolean } = {}): Promise<{ deviceId: string; token: string }> {
+  /** Aparelho ativo ou pendente inserido direto no banco (atalho: os fluxos reais estão em tests/helpers/flows.ts). */
+  async function addDevice(condoId: string, o: { pending?: boolean } = {}): Promise<Account> {
     const t = newToken();
     const deviceId = randomUUID();
     await db.query('INSERT INTO devices (id, condo_id, token_hash, pending) VALUES ($1, $2, $3, $4)', [
@@ -124,7 +131,7 @@ export async function makeEnv(opts: EnvOptions = {}) {
       t.hash,
       o.pending ?? false,
     ]);
-    return { deviceId, token: t.token };
+    return { condoId, deviceId, token: t.token };
   }
 
   async function close(): Promise<void> {

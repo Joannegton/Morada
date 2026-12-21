@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, posix, win32 } from 'node:path';
 import { parseCidrs, type TrustProxy } from './ratelimit.ts';
 
 export interface Config {
@@ -12,6 +13,10 @@ export interface Config {
   corsOrigin: string | null;
   /** Arquivo do diário de segurança (seção 4.2). Fica num volume próprio, fora do Postgres e dos dumps. */
   journalPath: string;
+  /** Segredo do listener administrativo (gerado pela API a cada subida, 0600). Fora do volume do diário, para a cópia dele não levar o segredo. */
+  adminSecretPath: string;
+  /** Porta do listener administrativo (só 127.0.0.1, não publicada). */
+  adminPort: number;
   /** Em quem confiar para o IP do cliente: `none` (socket), `caddy` (X-Forwarded-For) ou `cloudflare` (CF-Connecting-IP). */
   trustProxy: TrustProxy;
   /** CIDRs dos proxies confiáveis (obrigatório com TRUST_PROXY): só deles se lê X-Forwarded-For/CF-Connecting-IP. */
@@ -45,6 +50,14 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: Re
     } else port = Number(rawPort);
   }
 
+  let adminPort = 8788;
+  const rawAdmin = env.ADMIN_PORT?.trim();
+  if (rawAdmin) {
+    if (!/^\d{1,5}$/.test(rawAdmin) || Number(rawAdmin) < 1 || Number(rawAdmin) > 65535) problems.push('ADMIN_PORT deve ser um inteiro entre 1 e 65535');
+    else adminPort = Number(rawAdmin);
+  }
+  if (adminPort === port) problems.push('ADMIN_PORT deve ser diferente de PORT');
+
   let corsOrigin: string | null = null;
   const rawCors = env.CORS_ORIGIN?.trim();
   if (rawCors) {
@@ -57,6 +70,13 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: Re
   if (rawJournal) {
     if (!(posix.isAbsolute(rawJournal) || win32.isAbsolute(rawJournal))) problems.push('JOURNAL_DIR deve ser um caminho absoluto');
     else journalPath = `${rawJournal.replace(/[\\/]+$/, '')}/security.log`;
+  }
+
+  let adminSecretPath = join(tmpdir(), 'portaria-admin.secret');
+  const rawSecret = env.ADMIN_SECRET_PATH?.trim();
+  if (rawSecret) {
+    if (!(posix.isAbsolute(rawSecret) || win32.isAbsolute(rawSecret))) problems.push('ADMIN_SECRET_PATH deve ser um caminho absoluto');
+    else adminSecretPath = rawSecret;
   }
 
   let trustProxy: TrustProxy = 'none';
@@ -77,7 +97,7 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: Re
   }
 
   if (problems.length > 0 || databaseUrl === null) throw new ConfigError(problems);
-  return { databaseUrl, migrationDatabaseUrl: migrationUrl, port, corsOrigin, journalPath, trustProxy, trustProxyFrom };
+  return { databaseUrl, migrationDatabaseUrl: migrationUrl, port, corsOrigin, journalPath, adminSecretPath, adminPort, trustProxy, trustProxyFrom };
 }
 
 /** Só a conexão das migrations (serviço `api-migrate`): MIGRATION_DATABASE_URL é obrigatória. */

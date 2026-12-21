@@ -49,14 +49,15 @@ export async function assertRevokeLimit(tx: Queryable, condoId: string): Promise
 
 /**
  * Adições de hoje (consulta exata de 4.1): `device-added` sem código de recuperação de hoje
- * + aparelhos pendentes. Com 5 ou mais: 429 `add_limit`.
- * No claim usa as duas parcelas; no confirm (`includePending: false`) só a primeira, que precisa ficar abaixo de 5.
+ * + `pairing-rejected` de hoje (claim + "Não fui eu" em ciclo não devolve o saldo) + aparelhos pendentes.
+ * Com 5 ou mais: 429 `add_limit`.
+ * No claim usa as três parcelas; no confirm (`includePending: false`) só as duas primeiras, que precisam ficar abaixo de 5.
  */
 export async function assertAddLimit(tx: Queryable, condoId: string, opts: { includePending?: boolean } = {}): Promise<void> {
   const includePending = opts.includePending ?? true;
   const { rows } = await tx.query<{ n: number }>(
     `SELECT ((SELECT count(*) FROM security_events
-               WHERE condo_id = $1 AND type = 'device-added' AND NOT via_recovery AND occurred_on = current_date)
+               WHERE condo_id = $1 AND type IN ('device-added', 'pairing-rejected') AND NOT via_recovery AND occurred_on = current_date)
           + (CASE WHEN $2::boolean THEN (SELECT count(*) FROM devices WHERE condo_id = $1 AND pending AND revoked_on IS NULL) ELSE 0 END))::int AS n`,
     [condoId, includePending],
   );

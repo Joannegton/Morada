@@ -41,7 +41,7 @@ export interface Ctx {
   db: Db;
   /** Chave do IP do cliente (IPv4 inteiro ou prefixo /64 do IPv6). Nunca é logada. */
   ip: string;
-  /** Idem, mas com IPv6 agregado em /48: para limites de 1 h (cadastro, claim, recuperação). */
+  /** Idem, mas com IPv4 em /24 e IPv6 em /48: para limites de 1 h (cadastro, claim, recuperação). */
   ipLong: string;
   /** Parâmetros de caminho (`:id`). */
   params: Record<string, string>;
@@ -137,6 +137,19 @@ export function readBody(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): 
     req.on('end', () => !done && resolve(Buffer.concat(chunks)));
     req.on('error', (err) => !done && reject(err));
   });
+}
+
+/** Corpo JSON (objeto) de até 64 KiB; qualquer outra coisa é 400. */
+export async function readJson(ctx: Ctx): Promise<Record<string, unknown>> {
+  const buf = await readBody(ctx.req, 64 * 1024);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(buf.toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'bad_request');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new HttpError(400, 'bad_request');
+  return parsed as Record<string, unknown>;
 }
 
 async function dbIsUp(db: Db, timeoutMs: number): Promise<boolean> {
@@ -278,7 +291,7 @@ export function createApp({
 
         // Limite por IP (sem limite global): vale também para 404 e método errado.
         const ip = clientKey(req, trustProxy, trustProxyFrom);
-        const ipLong = clientKey(req, trustProxy, trustProxyFrom, 3);
+        const ipLong = clientKey(req, trustProxy, trustProxyFrom, true);
         const wait = limiter.hit(`ip:${ip}`, ipPerMinute, 60_000);
         if (wait > 0) throw tooMany('rate_limited', wait);
 
