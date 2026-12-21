@@ -67,12 +67,22 @@ function criaSw(opts: { fetchImpl: (url: string) => Promise<FakeResponse>; cache
     await Promise.all(pendentes);
     return r;
   }
+  /** Pedido genérico: devolve se o SW tomou a resposta (respondWith) ou deixou passar direto para a rede. */
+  function interceptou(url: string, opts: { mode?: string; authorization?: boolean } = {}): boolean {
+    let tomou = false;
+    handlers.fetch?.({
+      request: { method: 'GET', url, mode: opts.mode ?? 'cors', headers: { has: (n: string) => Boolean(opts.authorization) && n.toLowerCase() === 'authorization' } },
+      respondWith: () => void (tomou = true),
+      waitUntil: () => {},
+    });
+    return tomou;
+  }
   async function ativa() {
     const p: Promise<unknown>[] = [];
     handlers.activate?.({ waitUntil: (x: Promise<unknown>) => void p.push(x) });
     await Promise.all(p);
   }
-  return { navega, ativa, store, cachedIndex: () => store.get('portaria-shell-v2')?.get(abs('./index.html')) };
+  return { navega, ativa, interceptou, store, cachedIndex: () => store.get('portaria-shell-v2')?.get(abs('./index.html')) };
 }
 
 const BOM = resp(200, 'shell-bom');
@@ -136,5 +146,23 @@ describe('service worker: activate', () => {
     });
     await sw.ativa();
     expect([...sw.store.keys()]).toEqual(['portaria-shell-v1', 'portaria-shell-v2', 'outro']);
+  });
+});
+
+describe('service worker: API de sincronização', () => {
+  const sw = () => criaSw({ fetchImpl: async () => resp(200, 'x') });
+
+  it('não intercepta caminhos /v1/ da própria origem (API na mesma origem do app)', () => {
+    const s = sw();
+    expect(s.interceptou('https://app.test/v1/sync/pull?since=0')).toBe(false);
+    expect(s.interceptou('https://app.test/v1/health', { mode: 'navigate' })).toBe(false);
+  });
+
+  it('não intercepta pedido com Authorization', () => {
+    expect(sw().interceptou('https://app.test/app/qualquer', { authorization: true })).toBe(false);
+  });
+
+  it('continua interceptando os assets do app', () => {
+    expect(sw().interceptou('https://app.test/app/assets/index-abc.js')).toBe(true);
   });
 });

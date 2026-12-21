@@ -23,6 +23,20 @@ npm run build      # gera dist/ (typecheck + build)
 
 A câmera só funciona em **HTTPS** (ou `localhost`). Por isso o `dev` usa certificado autoassinado.
 
+## Sincronização (opcional)
+
+Por padrão o app não fala com ninguém: a CSP é `connect-src 'self'`. Para usar o servidor próprio de sincronização, defina
+`VITE_SYNC_ORIGIN` na hora do build (variável de ambiente ou `.env.local`):
+
+```bash
+VITE_SYNC_ORIGIN=https://api.exemplo.com.br npm run build
+```
+
+- Só `https://`, origem pura (sem caminho, query, fragmento ou usuário), host sem ponto final, até 200 caracteres. Se for inválida, o build falha.
+- A origem entra em `connect-src 'self' <origem>` na CSP e no `dist/_headers`. Sem a variável, nada muda.
+- `VITE_SYNC_ALLOW_LOCAL=1` libera localhost e IPs privados, só fora do modo `production` (ex.: `vite --mode dev-sync`). O build de produção sempre recusa origem local.
+- A API pode ficar na mesma origem do app: o service worker não intercepta `/v1/` nem pedidos com `Authorization`.
+
 ## Publicar (grátis)
 
 O `dist/` é estático. Opções sem custo e com HTTPS:

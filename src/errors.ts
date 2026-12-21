@@ -24,3 +24,92 @@ export class VaultChangedError extends UserError {
     this.name = 'VaultChangedError';
   }
 }
+
+/** Base dos erros do transporte de sincronização. Nunca carrega token, chave nem corpo da resposta. */
+export class SyncError extends UserError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SyncError';
+  }
+}
+
+/** Falha transitória: rede, timeout, 5xx, resposta fora do formato ou 401/403 que não vieram do servidor. Tenta de novo com recuo. */
+export class SyncTransientError extends SyncError {
+  constructor(message = 'Sem conexão com o servidor. Tentaremos de novo.') {
+    super(message);
+    this.name = 'SyncTransientError';
+  }
+}
+
+/** A requisição foi cancelada por `abortAll` (app bloqueado). Não é falha do servidor: não gera recuo nem aviso. */
+export class SyncAbortedError extends SyncError {
+  constructor() {
+    super('Sincronização interrompida.');
+    this.name = 'SyncAbortedError';
+  }
+}
+
+export type SyncAuthCode = 'unauthorized' | 'revoked' | 'pending';
+
+/** 401/403 com JSON válido e `error` conhecido. Só isto suspende a sincronização (3.8); nunca apaga dado. */
+export class SyncAuthError extends SyncError {
+  constructor(
+    public readonly status: 401 | 403,
+    public readonly code: SyncAuthCode,
+    /** Só em `revoked`: motivo e data informados pelo servidor, já validados. */
+    public readonly reason: string | null = null,
+    public readonly on: string | null = null,
+  ) {
+    super('Este aparelho não tem mais acesso à sincronização.');
+    this.name = 'SyncAuthError';
+  }
+}
+
+/** 410: o cursor ficou para trás do GC. O motor faz o resync completo. */
+export class SyncResyncRequiredError extends SyncError {
+  constructor(
+    public readonly epoch: string,
+    public readonly head: number,
+  ) {
+    super('Sincronização precisa recomeçar.');
+    this.name = 'SyncResyncRequiredError';
+  }
+}
+
+/** 409 `key_mismatch`: a chave do condomínio mudou (ou o servidor voltou no tempo, se o epoch for novo). */
+export class SyncKeyMismatchError extends SyncError {
+  constructor(
+    public readonly epoch: string,
+    public readonly head: number,
+  ) {
+    super('A chave do condomínio mudou.');
+    this.name = 'SyncKeyMismatchError';
+  }
+}
+
+/** 429: espere `retryAfterSec` segundos antes de tentar de novo. */
+export class SyncRateLimitedError extends SyncError {
+  constructor(public readonly retryAfterSec: number) {
+    super('Muitas tentativas. Aguarde um pouco.');
+    this.name = 'SyncRateLimitedError';
+  }
+}
+
+/** Erro do servidor com `error` conhecido que não tem tratamento próprio (400, 403 recovery_auth_required, 404, 409 outros, 413). */
+export class SyncApiError extends SyncError {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+  ) {
+    super('O servidor recusou o pedido.');
+    this.name = 'SyncApiError';
+  }
+}
+
+/** O corpo do pedido passa do limite do servidor (2 MiB): não adianta tentar de novo; o motor deve dividir o lote. */
+export class SyncPayloadTooLargeError extends SyncError {
+  constructor() {
+    super('Pedido grande demais para enviar.');
+    this.name = 'SyncPayloadTooLargeError';
+  }
+}

@@ -20,21 +20,15 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-035 App: origem da API, CSP e transporte** (M). Inclui:
-  - `VITE_SYNC_ORIGIN` validada (**até 200 caracteres**);
-  - `connect-src` e `_headers` gerados;
-  - transporte com `redirect:'error'` e `AbortController`;
-  - **classificação de 401/403 (só JSON válido com `error` conhecido)**.
-  *Aceite:*
-  - sem a variável, CSP e headers idênticos aos atuais;
-  - origens inválidas ou com mais de 200 caracteres quebram o build;
-  - resposta malformada é rejeitada antes de decifrar;
-  - bloquear aborta as requisições;
-  - **401/403 com HTML ou `error` desconhecido é tratado como falha transitória**.
 - [ ] **ID-036 App: motor de sincronização + ativação** (G). Inclui:
   - **Notas das revisões do ID-028/ID-030 (obrigatórias):** ativar o condomínio chama `renewLocalMaster` antes (M novo que nunca esteve num backup) e exige o ID-031 já entregue; com sync ativo, `changePin` só reembrulha; armazenar por item o `seenAt` local (baixa e assinatura órfã) usado pelas regras de exclusão; quarentena local da assinatura perdedora; tombstone ignorado é reenviado como dirty sobre a rev do tombstone; guardar a versão anterior de contato/ajustes para desfazer; Reparar em v2 não troca M.
   - **Notas do domínio (ID-028):** persistir `closedSeenAt`/`seenAt` (itens já existentes: `seenAt = deliveredAt`/`at`; atualizar quando a baixa vencedora mudar) e `GraceSeen` de retenção e autoLock; apagar encomenda apaga junto `signaturesLeftOrphan`; passar o predicado `prefer` no merge de sig; `unitList` gravada canônica, ordenada e omitida se vazia (≈1500 aptos cabem em 16 KiB); `parseEnvelope` antes de todo merge; contadores de suspeito e aviso de `conflictingClosures` no histórico; ajustes remotos passam por `effectiveRetention`/`effectiveAutoLock`.
   - **Notas da reconferência (obrigatórias):** o expurgo local (`purgeExpired`) passa a usar `isPackageExpired` com `closedSeenAt` e a retenção efetiva; na ativação, preencher `closedSeenAt`/`seenAt` só dos registros que já existiam e normalizar registros locais fora do formato estrito; calcular e gravar `signatureSha256` ao registrar a retirada e, na ativação, para as encomendas antigas.
+  - **Notas do ID-035 (obrigatórias):**
+    - montar os lotes de push por bytes (≤ 2 MiB, o `SyncPayloadTooLargeError` do transporte é só a última barreira);
+    - checar a sessão ou geração antes de decifrar e gravar cada página;
+    - chamar `resume()` do transporte ao abrir a sessão e tolerar push abortado já aplicado no servidor;
+    - testes: "410 e `key_mismatch` falsos não apagam nada não expirado" e "um único 401 não limpa a `sync-config`".
   - `syncActive()` só considera o sync ativo se `sync-config` decifrar com a chave de dados e passar na validação (na dúvida, a troca de PIN recifra).
   - Não reenviar o mesmo local mais de uma vez para a mesma rev remota (evita laço entre aparelhos com locais incompatíveis); validar com o parser de sync antes de qualquer envio.
   - Lembrar localmente os ids expurgados até o GC dos tombstones (90 dias) e tratar como suspeita uma versão viva de id expurgado (evita ressuscitar dado vencido ou pendente falsa).
@@ -72,6 +66,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
     - offline;
     - sem configuração, nenhuma requisição.
 - [ ] **ID-037 App: pareamento em duas etapas** (G). Inclui:
+  - **nota do ID-035:** o transporte (`src/db/sync-transport.ts`) hoje só aceita 200 e 204 como sucesso; precisa aceitar também 201/202 nas rotas de pareamento e cadastro;
   - QR, claim, código de 6 dígitos (HMAC de `Kc`); o porteiro digita em A o código mostrado em B;
   - **texto contra engenharia social em A** ("Digite só o código que aparece no aparelho novo que está na sua mão. Ninguém da administração pede este código por telefone ou mensagem.");
   - Confirmar envia `{code, deviceId, tokenHash}`; Não fui eu;
@@ -149,6 +144,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-035 App: origem da API, CSP e transporte** — branch feature/id-035-app-transporte
 - [x] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** — branch feature/id-034-servidor-pareamento
 - [x] **ID-033 Servidor: push, pull, epoch, GC e cotas** — branch feature/id-033-servidor-sync
 - [x] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** — branch feature/id-032-servidor-auth
