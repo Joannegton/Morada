@@ -87,6 +87,10 @@ test('papel portaria_app: usa as tabelas, mas não consegue DDL nem criar papéi
     await app.query("INSERT INTO condos (id, key_id) VALUES (gen_random_uuid(), decode(repeat('00', 16), 'hex'))");
     await app.query("INSERT INTO security_events (condo_id, type) SELECT id, 'device-added' FROM condos"); // usa a sequence
     await app.query('DELETE FROM cli_codes');
+    // A API não reescreve eventos de segurança nem mexe em schema_migrations.
+    await assert.rejects(app.query("UPDATE security_events SET via_recovery = true"), /permission denied/);
+    await assert.rejects(app.query('DELETE FROM security_events'), /permission denied/);
+    await assert.rejects(app.query('SELECT 1 FROM schema_migrations'), /permission denied/);
 
     await assert.rejects(app.query('CREATE TABLE intruso (x int)'), /permission denied/);
     await assert.rejects(app.query('DROP TABLE records'), /must be owner|permission denied/);

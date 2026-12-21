@@ -1,13 +1,21 @@
 import { readFileSync } from 'node:fs';
+import { posix, win32 } from 'node:path';
+import { parseCidrs, type TrustProxy } from './ratelimit.ts';
 
 export interface Config {
   /** Conexão da API (papel portaria_app, sem DDL), já com a senha montada. */
   databaseUrl: string;
-  /** Conexão das migrations (dono do schema). Sem MIGRATION_DATABASE_URL, é a mesma da API. */
-  migrationDatabaseUrl: string;
+  /** Conexão das migrations (dono do schema). Sem MIGRATION_DATABASE_URL a API não migra (serviço `api-migrate`). */
+  migrationDatabaseUrl: string | null;
   port: number;
-  /** Origem do PWA permitida no CORS. Só lida e validada por enquanto (ID-032 aplica). */
+  /** Origem do PWA permitida no CORS. */
   corsOrigin: string | null;
+  /** Arquivo do diário de segurança (seção 4.2). Fica num volume próprio, fora do Postgres e dos dumps. */
+  journalPath: string;
+  /** Em quem confiar para o IP do cliente: `none` (socket), `caddy` (X-Forwarded-For) ou `cloudflare` (CF-Connecting-IP). */
+  trustProxy: TrustProxy;
+  /** CIDRs dos proxies confiáveis (obrigatório com TRUST_PROXY): só deles se lê X-Forwarded-For/CF-Connecting-IP. */
+  trustProxyFrom: string[];
 }
 
 export class ConfigError extends Error {
@@ -44,8 +52,43 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: Re
     else corsOrigin = rawCors;
   }
 
+  let journalPath = '/journal/security.log';
+  const rawJournal = env.JOURNAL_DIR?.trim();
+  if (rawJournal) {
+    if (!(posix.isAbsolute(rawJournal) || win32.isAbsolute(rawJournal))) problems.push('JOURNAL_DIR deve ser um caminho absoluto');
+    else journalPath = `${rawJournal.replace(/[\\/]+$/, '')}/security.log`;
+  }
+
+  let trustProxy: TrustProxy = 'none';
+  const rawTrust = env.TRUST_PROXY?.trim();
+  if (rawTrust) {
+    if (rawTrust !== 'caddy' && rawTrust !== 'cloudflare') problems.push('TRUST_PROXY deve ser caddy ou cloudflare (ou ficar vazio)');
+    else trustProxy = rawTrust;
+  }
+
+  const trustProxyFrom = (env.TRUST_PROXY_FROM ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+  if (trustProxy !== 'none' && trustProxyFrom.length === 0) {
+    problems.push('TRUST_PROXY_FROM é obrigatória com TRUST_PROXY (lista de CIDRs dos proxies, separados por vírgula)');
+  }
+  try {
+    parseCidrs(trustProxyFrom);
+  } catch {
+    problems.push('TRUST_PROXY_FROM deve ser uma lista de IPs/CIDRs válidos, separados por vírgula');
+  }
+
   if (problems.length > 0 || databaseUrl === null) throw new ConfigError(problems);
-  return { databaseUrl, migrationDatabaseUrl: migrationUrl ?? databaseUrl, port, corsOrigin };
+  return { databaseUrl, migrationDatabaseUrl: migrationUrl, port, corsOrigin, journalPath, trustProxy, trustProxyFrom };
+}
+
+/** Só a conexão das migrations (serviço `api-migrate`): MIGRATION_DATABASE_URL é obrigatória. */
+export function loadMigrationConfig(
+  env: Record<string, string | undefined>,
+  readFile: ReadFile = (p) => readFileSync(p, 'utf8'),
+): { migrationDatabaseUrl: string } {
+  const problems: string[] = [];
+  const url = resolveDbUrl('MIGRATION_DATABASE_URL', 'MIGRATION_DATABASE_PASSWORD_FILE', env, readFile, problems, true);
+  if (problems.length > 0 || url === null) throw new ConfigError(problems);
+  return { migrationDatabaseUrl: url };
 }
 
 function resolveDbUrl(

@@ -1,5 +1,7 @@
 import http from 'node:http';
 import type { Db } from './db.ts';
+import type net from 'node:net';
+import { RateLimiter, clientKey, type TrustProxy } from './ratelimit.ts';
 
 export interface Logger {
   info(line: string): void;
@@ -15,18 +17,35 @@ export const consoleLogger: Logger = {
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string) {
+  /** Campos extras do corpo de erro (ex.: `reason`, `on`) e cabeçalhos (ex.: `Retry-After`). */
+  readonly extra: Record<string, unknown>;
+  readonly headers: Record<string, string>;
+  constructor(status: number, code: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) {
     super(code);
     this.name = 'HttpError';
     this.status = status;
     this.code = code;
+    this.extra = extra;
+    this.headers = headers;
   }
+}
+
+/** 429 com Retry-After (segundos). */
+export function tooMany(code: 'rate_limited' | 'revoke_limit' | 'add_limit', retryAfterSec: number): HttpError {
+  return new HttpError(429, code, {}, { 'Retry-After': String(Math.max(1, Math.ceil(retryAfterSec))) });
 }
 
 export interface Ctx {
   req: http.IncomingMessage;
   res: http.ServerResponse;
   db: Db;
+  /** Chave do IP do cliente (IPv4 inteiro ou prefixo /64 do IPv6). Nunca é logada. */
+  ip: string;
+  /** Idem, mas com IPv6 agregado em /48: para limites de 1 h (cadastro, claim, recuperação). */
+  ipLong: string;
+  /** Parâmetros de caminho (`:id`). */
+  params: Record<string, string>;
+  limiter: RateLimiter;
 }
 export type Handler = (ctx: Ctx) => Promise<void>;
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -47,6 +66,16 @@ export interface AppOptions {
   healthCacheMs?: number;
   /** Rotas adicionais por caminho exato (as rotas /v1 entram assim nos próximos itens). */
   extraRoutes?: Record<string, Route>;
+  /** Origem do PWA permitida no CORS. Sem ela, nenhum cabeçalho CORS é enviado. */
+  corsOrigin?: string | null;
+  trustProxy?: TrustProxy;
+  /** Proxies confiáveis: só com o socket nesta lista os cabeçalhos de proxy valem. */
+  trustProxyFrom?: net.BlockList | null;
+  /** Falso => /healthz responde 503 (ex.: diário de segurança indisponível). */
+  isHealthy?: () => boolean;
+  limiter?: RateLimiter;
+  /** Limites em memória (seção 6.6). Não há limite global. */
+  limits?: { ipPerMinute?: number; optionsPerMinute?: number };
 }
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -55,12 +84,12 @@ export function send(
   res: http.ServerResponse,
   status: number,
   body: unknown,
-  opts: { close?: boolean; req?: http.IncomingMessage } = {},
+  opts: { close?: boolean; req?: http.IncomingMessage; headers?: Record<string, string> } = {},
 ): void {
-  const json = JSON.stringify(body);
+  const noBody = status === 204;
+  const json = noBody ? '' : JSON.stringify(body);
   const headers: http.OutgoingHttpHeaders = {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(json),
+    ...(noBody ? {} : { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(json) }),
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
@@ -68,6 +97,7 @@ export function send(
     'Referrer-Policy': 'no-referrer',
   };
   if (opts.close) headers.Connection = 'close';
+  Object.assign(headers, opts.headers);
   for (const [k, v] of Object.entries(headers)) res.setHeader(k, v as string | number);
   res.statusCode = status;
   // Corpo que não foi (todo) lido: derruba a conexão depois de responder.
@@ -132,7 +162,15 @@ export function createApp({
   healthTimeoutMs = 2_000,
   healthCacheMs = 1_000,
   extraRoutes = {},
+  corsOrigin = null,
+  trustProxy = 'none',
+  trustProxyFrom = null,
+  isHealthy = () => true,
+  limiter = new RateLimiter(),
+  limits = {},
 }: AppOptions): http.Server {
+  const ipPerMinute = limits.ipPerMinute ?? 120;
+  const optionsPerMinute = limits.optionsPerMinute ?? 600;
   let cache: { at: number; result: Promise<boolean> } | null = null;
   function health(): Promise<boolean> {
     const now = Date.now();
@@ -149,7 +187,7 @@ export function createApp({
         name: '/healthz',
         handlers: {
           GET: async ({ res }) => {
-            if (await health()) send(res, 200, { ok: true });
+            if (isHealthy() && (await health())) send(res, 200, { ok: true });
             else send(res, 503, { error: 'unavailable' });
           },
         },
@@ -157,6 +195,26 @@ export function createApp({
     ],
     ...Object.entries(extraRoutes),
   ]);
+  // Rotas com parâmetro (`/v1/devices/:id`). As exatas têm prioridade (`/v1/devices/me`).
+  const paramRoutes = [...routes.entries()]
+    .filter(([path]) => path.includes(':'))
+    .map(([path, route]) => ({ segments: path.split('/'), route }));
+  function match(path: string): { route: Route; params: Record<string, string> } | null {
+    const exact = routes.get(path);
+    if (exact && !path.includes(':')) return { route: exact, params: {} };
+    const parts = path.split('/');
+    for (const { segments, route } of paramRoutes) {
+      if (segments.length !== parts.length) continue;
+      const params: Record<string, string> = {};
+      const ok = segments.every((seg, i) => {
+        if (!seg.startsWith(':')) return seg === parts[i];
+        params[seg.slice(1)] = parts[i]!;
+        return parts[i] !== '';
+      });
+      if (ok) return { route, params };
+    }
+    return null;
+  }
 
   // Limites contra conexões lentas ou abusivas (o app fica atrás do Caddy, mas não confia nele).
   const server = http.createServer(
@@ -175,7 +233,7 @@ export function createApp({
           return;
         }
         if (err instanceof HttpError) {
-          send(res, err.status, { error: err.code }, { close: err.status === 413 || err.status === 411, req });
+          send(res, err.status, { error: err.code, ...err.extra }, { close: err.status === 413 || err.status === 411, req, headers: err.headers });
           return;
         }
         // Sem stack nem mensagem (pode carregar dados de conexão).
@@ -188,8 +246,42 @@ export function createApp({
         const hasBody =
           (req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0') ||
           req.headers['transfer-encoding'] !== undefined;
-        const route = routes.get(path);
-        if (!route) return send(res, 404, { error: 'not_found' }, { close: hasBody, req });
+
+        // CORS: só a origem configurada, sem credentials. Sem CORS_ORIGIN, nada é enviado.
+        if (corsOrigin) {
+          res.setHeader('Vary', 'Origin');
+          if (req.headers.origin === corsOrigin) {
+            res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+            res.setHeader('Access-Control-Expose-Headers', 'Retry-After, X-Jseq, X-Epoch, X-Head');
+          }
+        }
+        if (req.method === 'OPTIONS') {
+          // Preflight tem limite próprio, mais folgado (o navegador manda um por requisição cruzada).
+          const optWait = limiter.hit(`opt:${clientKey(req, trustProxy, trustProxyFrom)}`, optionsPerMinute, 60_000);
+          if (optWait > 0) throw tooMany('rate_limited', optWait);
+          const allowed = Boolean(corsOrigin) && req.headers.origin === corsOrigin;
+          return send(res, allowed ? 204 : 403, allowed ? null : { error: 'forbidden' }, {
+            close: hasBody,
+            req,
+            headers: allowed
+              ? {
+                  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE',
+                  'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Key-Id',
+                  'Access-Control-Max-Age': '600',
+                }
+              : {},
+          });
+        }
+
+        // Limite por IP (sem limite global): vale também para 404 e método errado.
+        const ip = clientKey(req, trustProxy, trustProxyFrom);
+        const ipLong = clientKey(req, trustProxy, trustProxyFrom, 3);
+        const wait = limiter.hit(`ip:${ip}`, ipPerMinute, 60_000);
+        if (wait > 0) throw tooMany('rate_limited', wait);
+
+        const found = match(path);
+        if (!found) return send(res, 404, { error: 'not_found' }, { close: hasBody, req });
+        const { route, params } = found;
         routeName = route.name;
 
         const method = (req.method === 'HEAD' ? 'GET' : req.method) as Method;
@@ -201,7 +293,7 @@ export function createApp({
           return send(res, 405, { error: 'method_not_allowed' }, { close: hasBody, req });
         }
         if (hasBody && !route.acceptsBody) return send(res, 400, { error: 'bad_request' }, { close: true, req });
-        await handler({ req, res, db });
+        await handler({ req, res, db, ip, ipLong, params, limiter });
       }
     },
   );

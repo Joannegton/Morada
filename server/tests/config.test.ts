@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ConfigError, loadConfig } from '../src/config.ts';
+import { ConfigError, loadConfig, loadMigrationConfig } from '../src/config.ts';
 
 const URL_OK = 'postgres://app:segredo@db:5432/portaria';
 const SENHA = 'AbCdEfGh12345678xyz';
@@ -13,14 +13,31 @@ const files = (m: Record<string, string>) => (p: string) => {
 test('config: padrões e valores válidos', () => {
   assert.deepEqual(loadConfig({ DATABASE_URL: URL_OK }), {
     databaseUrl: URL_OK,
-    migrationDatabaseUrl: URL_OK,
+    migrationDatabaseUrl: null,
     port: 8080,
     corsOrigin: null,
+    journalPath: '/journal/security.log',
+    trustProxy: 'none',
+    trustProxyFrom: [],
   });
   const c = loadConfig({ DATABASE_URL: URL_OK, PORT: '9000', CORS_ORIGIN: 'https://app.exemplo.com.br', MIGRATION_DATABASE_URL: 'postgres://dono:x@db/portaria' });
   assert.equal(c.port, 9000);
   assert.equal(c.corsOrigin, 'https://app.exemplo.com.br');
   assert.equal(c.migrationDatabaseUrl, 'postgres://dono:x@db/portaria');
+});
+
+test('config: JOURNAL_DIR e TRUST_PROXY', () => {
+  const c = loadConfig({ DATABASE_URL: URL_OK, JOURNAL_DIR: '/var/diario/', TRUST_PROXY: 'caddy', TRUST_PROXY_FROM: '172.16.0.0/12, ::1' });
+  assert.deepEqual(c.trustProxyFrom, ['172.16.0.0/12', '::1']);
+  assert.equal(c.journalPath, '/var/diario/security.log');
+  assert.equal(c.trustProxy, 'caddy');
+  assert.equal(loadConfig({ DATABASE_URL: URL_OK, TRUST_PROXY: 'cloudflare', TRUST_PROXY_FROM: '10.0.0.0/8' }).trustProxy, 'cloudflare');
+  // TRUST_PROXY sem TRUST_PROXY_FROM (ou com CIDR inválido) não sobe.
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, TRUST_PROXY: 'caddy' }), /TRUST_PROXY_FROM/);
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, TRUST_PROXY: 'caddy', TRUST_PROXY_FROM: '10.0.0.0/99' }), /TRUST_PROXY_FROM/);
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, TRUST_PROXY_FROM: 'lixo' }), /TRUST_PROXY_FROM/);
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, TRUST_PROXY: 'sim', TRUST_PROXY_FROM: '10.0.0.0/8' }), /TRUST_PROXY deve/);
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, JOURNAL_DIR: 'relativo' }), /JOURNAL_DIR/);
 });
 
 test('config: DATABASE_URL ausente ou inválida', () => {
@@ -80,4 +97,9 @@ test('config: a mensagem de erro nunca ecoa a senha do banco', () => {
   } catch (err) {
     assert.ok(!(err as Error).message.includes('segredo'));
   }
+});
+
+test('config: loadMigrationConfig exige MIGRATION_DATABASE_URL', () => {
+  assert.throws(() => loadMigrationConfig({ DATABASE_URL: URL_OK }), /MIGRATION_DATABASE_URL/);
+  assert.equal(loadMigrationConfig({ MIGRATION_DATABASE_URL: URL_OK }).migrationDatabaseUrl, URL_OK);
 });

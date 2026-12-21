@@ -750,7 +750,7 @@ São registros com ids diferentes e não há fusão automática.
   - vai para `connect-src 'self' <origem>` e para o `dist/_headers` gerado;
   - sem a variável, a CSP e os headers ficam idênticos aos de hoje;
   - não é configurável no app.
-- **CORS da API:** só `ALLOWED_ORIGIN`; sem credentials; métodos `GET, POST, PUT, DELETE`; cabeçalhos `Authorization, Content-Type, X-Key-Id`; `Max-Age 600`.
+- **CORS da API:** só `CORS_ORIGIN`; expõe `X-Epoch`, `X-Head`, `X-Jseq` e `Retry-After` (o 204 leva `epoch`/`head`/`jseq` só nos cabeçalhos); sem credentials; métodos `GET, POST, PUT, DELETE`; cabeçalhos `Authorization, Content-Type, X-Key-Id`; `Max-Age 600`.
 - **Cabeçalhos de toda resposta da API (B4):**
   - `Cache-Control: no-store`;
   - `X-Content-Type-Options: nosniff`;

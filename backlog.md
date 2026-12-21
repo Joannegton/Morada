@@ -6,14 +6,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
 - [ ] **ID-042 e2e instáveis sob carga** (manutenção) — `resumo.spec.ts`, `lista-aptos.spec.ts` e `historico-busca.spec.ts` falham ocasionalmente quando a máquina está ocupada (vários agentes rodando) e passam isolados. Investigar esperas implícitas/relógio e tornar determinísticos. Esforço: P
-- [ ] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** (M). Inclui:
-  - CLI `enroll`; `POST /v1/condos` (grava `recovery_reset_device` = criador);
-  - autenticação por hash; token pendente só em `/result`;
-  - rotas de `devices` com `revoked_reason`;
-  - **revogar pendente grava `pairing-rejected`** (não conta);
-  - limite de 2 revogações/dia e de 5 adições/dia com as **consultas exatas de 4.1**, sob `FOR UPDATE`;
-  - rate limit por IP (/64, `TRUST_PROXY`) sem limite global; CORS, cabeçalhos, logs sem IP;
-  - **diário** (4.2): `intent` + `fsync` antes do COMMIT, `commit` + `fsync` depois, `seq` + `h` encadeado, `token-revoked` em **todos** os motivos, `jseq` em toda resposta autenticada.
 
   *Aceite:*
   - código de uso único;
@@ -39,6 +31,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - item inválido não derruba o lote;
   - pushes concorrentes sem buraco (Docker).
 - [ ] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** (M). Inclui:
+  - **da revisão do ID-032:** contar também `pairing-rejected` de hoje no limite de adição (claim + "Não fui eu" em ciclo devolve o saldo); usar `assertActorActive` em confirm, reject, rotação e recuperação; claim e recuperação no limitador de 1 h agregado em /48;
   - **pareamento:** criação; claim + aparelho na mesma transação, com limite de adição (`added_today + pending_now`); status com `tokenHash`; **confirm com `{code, deviceId, tokenHash}`** e `UPDATE … WHERE claimed_device = $deviceId`, que **confere de novo o limite de adição**; reject; result; job dos pendentes expirados;
   - **recuperação:** regra única do `recovery_reset_device`; claim **fora do limite diário** (só rate limit por IP); revogação por código;
   - **diário:** `recovery-set` e `recovery-retired` em troca, uso, rotação e `reset-recovery`;
@@ -197,6 +190,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** — branch feature/id-032-servidor-auth
 - [x] **ID-029 Primitivas de cripto da sincronização (chaves, rid, envelope, pareamento)** — branch feature/id-029-cripto-sync
 - [x] **ID-031 Backup v3 com chave de backup (sem M, manifest cifrado, M novo na restauração)** — branch feature/id-031-backup-v3
 - [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio-na-pilha
