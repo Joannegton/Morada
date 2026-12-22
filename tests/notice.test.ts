@@ -40,4 +40,46 @@ describe('noticeLinks', () => {
     const n = noticeLinks(1, 'A', '302', [{ phone: '11987654321', label: 'Ana' }]);
     expect(n.text).not.toMatch(/\d{8}|Ana/);
   });
+
+  describe('retirada', () => {
+    const when = new Date(2026, 11, 5, 9, 7);
+
+    it('texto no singular e no plural, com bloco e data/hora', () => {
+      expect(noticeLinks(1, 'A', '302', [], { kind: 'pickup', when }).text).toBe(
+        'Portaria: 1 encomenda do Bl. A · Apto 302 retirada em 05/12 às 09:07.',
+      );
+      expect(noticeLinks(3, '', '12', [], { kind: 'pickup', when }).text).toBe(
+        'Portaria: 3 encomendas do Apto 12 retiradas em 05/12 às 09:07.',
+      );
+    });
+
+    it('sem telefone abre o WhatsApp para escolher o contato; com telefone, um link por entrada', () => {
+      const sem = noticeLinks(1, 'A', '302', [], { kind: 'pickup', when });
+      expect(sem.links[0]!.href.startsWith('https://wa.me/?text=Portaria')).toBe(true);
+      const com = noticeLinks(1, 'A', '302', [{ phone: '11987654321', label: 'Ana' }], { kind: 'pickup', when });
+      expect(com.links[0]!.href.startsWith('https://wa.me/5511987654321?text=')).toBe(true);
+    });
+
+    it('não leva nome, telefone nem código de rastreio', () => {
+      const n = noticeLinks(1, 'A', '302', [{ phone: '11987654321', label: 'Ana' }], { kind: 'pickup', when });
+      expect(n.text).not.toMatch(/Ana|\d{8}|BR123/);
+    });
+
+    it('formato exato do texto, ancorado', () => {
+      const re = /^Portaria: \d+ encomendas? do .* retiradas? em \d{2}\/\d{2} às \d{2}:\d{2}\.$/;
+      for (const c of [1, 2, 10]) expect(noticeLinks(c, 'B', '5', [], { kind: 'pickup', when }).text).toMatch(re);
+    });
+
+    it('2 telefones: dois links wa.me com o mesmo texto', () => {
+      const n = noticeLinks(2, 'A', '302', [{ phone: '11987654321', label: 'Ana' }, { phone: '1134567890' }], { kind: 'pickup', when });
+      expect(n.links).toHaveLength(2);
+      expect(n.links[0]!.href.startsWith('https://wa.me/5511987654321?text=')).toBe(true);
+      expect(n.links[1]!.href.startsWith('https://wa.me/551134567890?text=')).toBe(true);
+      for (const l of n.links) expect(decodeURIComponent(l.href.split('?text=')[1]!)).toBe(n.text);
+    });
+
+    it('o aviso de chegada segue igual por padrão', () => {
+      expect(noticeLinks(1, 'A', '302', [], { kind: 'arrival' }).text).toBe('Há 1 encomenda na portaria para o Bl. A · Apto 302.');
+    });
+  });
 });

@@ -138,7 +138,7 @@ test('ID-043: etiqueta fora da lista avisa; entregar limpa conferência e aviso'
   await expect(page.getByRole('alert').filter({ hasText: 'Esta etiqueta é do Bl. B · Apto 405' })).toBeVisible({ timeout: 60_000 });
 
   await page.getByRole('button', { name: /Confirmar retirada/ }).click();
-  await expect(page.getByText('✓ 1 encomenda entregue')).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Retirada registrada: Bl\. A · Apto 302, 1 encomenda$/ })).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.getByText('✓ Conferido', { exact: true })).toHaveCount(0);
   await expect(page.locator('.scanner__banner')).toHaveCount(0);
@@ -159,4 +159,34 @@ test('ID-043: sem apto aberto, ler a etiqueta abre o apto e deixa a câmera aber
   await expect(page.getByRole('heading', { name: 'Bl. C · Apto 501' })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText('Abri Bl. C · Apto 501')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Fechar câmera' })).toBeVisible();
+});
+
+test('ID-045: depois de confirmar a retirada, painel de aviso para o morador', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.route('https://wa.me/**', (route) => route.abort());
+  await criarPinEOperador(page);
+  await receber(page, 'AAA111', '302', 'A');
+  await receber(page, 'AAA222', '302', 'A');
+  await page.getByRole('button', { name: /Retirar/ }).click();
+  await abrirApto(page, '302', 'A');
+  await page.getByLabel('Nome de quem está retirando').fill('José Antônio');
+  await assinar(page);
+  await page.getByRole('button', { name: /Confirmar retirada/ }).click();
+
+  const painel = page.locator('section.notice');
+  const titulo = painel.getByRole('heading', { name: 'Retirada registrada: Bl. A · Apto 302, 2 encomendas' });
+  await expect(titulo).toBeVisible();
+  await expect(titulo).toBeFocused();
+  await expect(painel.locator('.notice__text')).toHaveText(
+    /^Portaria: 2 encomendas do Bl\. A · Apto 302 retiradas em \d{2}\/\d{2} às \d{2}:\d{2}\.$/,
+  );
+  const link = painel.getByRole('link', { name: 'WhatsApp (escolher contato)' });
+  const href = decodeURIComponent((await link.getAttribute('href')) ?? '');
+  expect(href).toMatch(/^https:\/\/wa\.me\/\?text=Portaria: 2 encomendas/);
+  expect(href).not.toMatch(/José|AAA111|AAA222/);
+  await expect(painel.getByRole('button', { name: 'Copiar aviso' })).toBeVisible();
+
+  await painel.getByRole('button', { name: 'Pronto' }).click();
+  await expect(page.locator('section.notice')).toHaveCount(0);
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
 });

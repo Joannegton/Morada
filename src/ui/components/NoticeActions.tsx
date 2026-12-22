@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import type { ContactEntry } from '../../domain/contacts';
 import { noticeLinks } from '../../domain/notice';
+import type { NoticeOpts } from '../../domain/phone';
 import { useNotify } from '../common';
 
 type Load = { state: 'loading' } | { state: 'error' } | { state: 'ok'; entries: ContactEntry[] };
@@ -12,12 +13,15 @@ export function NoticeActions({
   block,
   unit,
   count,
+  opts,
   onReady,
 }: {
   session: Session;
   block: string;
   unit: string;
   count: number;
+  /** Chegada (padrão) ou retirada (com o momento, fixo no painel para o texto não mudar a cada render). */
+  opts?: NoticeOpts;
   /** Chamado quando o carregamento termina; recebe o 1º link (null em erro). */
   onReady?: (firstLink: HTMLAnchorElement | null) => void;
 }) {
@@ -44,7 +48,7 @@ export function NoticeActions({
   }, [load.state]);
 
   const entries = load.state === 'ok' ? load.entries : [];
-  const notice = noticeLinks(count, block, unit, entries);
+  const notice = noticeLinks(count, block, unit, entries, opts);
   const canShare = typeof navigator.share === 'function';
 
   // Chamadas direto no onClick, sem await antes (exigência de gesto do usuário no celular).
