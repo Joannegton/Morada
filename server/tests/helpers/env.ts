@@ -19,6 +19,8 @@ export const MIGRATIONS_DIR = fileURLToPath(new URL('../../migrations', import.m
 export interface EnvOptions {
   /** Banco já migrado (ex.: Postgres real). Sem ele, cria um PGlite novo e migra. */
   db?: Db;
+  /** Diário já existente (ex.: o que sobrou de outra instância): usado no lugar de um arquivo novo e não é apagado no `close`. */
+  journalPath?: string;
   corsOrigin?: string;
   trustProxy?: TrustProxy;
   /** CIDRs do proxy confiável (padrão: loopback, de onde os testes chamam). */
@@ -54,8 +56,8 @@ export function newToken() {
 export async function makeEnv(opts: EnvOptions = {}) {
   const db = opts.db ?? createPgliteDb();
   if (!opts.db) await runMigrations(db, MIGRATIONS_DIR);
-  const dir = mkdtempSync(join(tmpdir(), 'portaria-journal-'));
-  const journalPath = join(dir, 'security.log');
+  const dir = opts.journalPath ? null : mkdtempSync(join(tmpdir(), 'portaria-journal-'));
+  const journalPath = opts.journalPath ?? join(dir!, 'security.log');
   const faults = { crashBeforeCommitLine: false, failWrite: false, writeDelayMs: 0, poisoned: 0 };
   const journal = await Journal.open(journalPath, {
     beforeCommitLine: () => {
@@ -138,7 +140,7 @@ export async function makeEnv(opts: EnvOptions = {}) {
     server.closeAllConnections();
     await new Promise((ok) => server.close(ok));
     await journal.close();
-    rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true });
     if (!opts.db) await db.close();
   }
 
