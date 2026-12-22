@@ -40,6 +40,8 @@ prepare_dirs() {
   chmod 0700 "$BACKUP_DIR" 2>/dev/null || log "aviso: não consegui deixar $BACKUP_DIR em 0700; corrija no host (chmod 700, dono uid 1000)"
   # Cópias prévias do restore.sh: ficam 7 dias.
   find "$BACKUP_DIR" -maxdepth 1 -type f -name 'pre-restauracao-*' -mtime +7 -exec rm -f -- {} + || return 1
+  # Reforça 0600 nas cópias prévias (o restore.sh já grava com umask 077, mas uma cópia feita à mão ou por versão antiga pode estar aberta).
+  find "$BACKUP_DIR" -maxdepth 1 -type f -name 'pre-restauracao-*' -exec chmod 0600 {} + || return 1
   # Sobras de um dump interrompido (queda no meio do pg_dump ou antes do mv).
   find "$BACKUP_DIR/daily" "$BACKUP_DIR/weekly" -maxdepth 1 -type f -name '*.tmp' -exec rm -f -- {} + || return 1
 }

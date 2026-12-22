@@ -195,7 +195,7 @@ test('papel portaria_app executa os fluxos do ID-034 (permissões de tabela sufi
   const owner = createPgDb(REAL_PG_URL!);
   const app = createPgDb(appUrl!, { max: 5 });
   try {
-    await owner.exec('DROP TABLE IF EXISTS security_events, pairings, records, devices, condos, cli_codes, schema_migrations CASCADE');
+    await owner.exec('DROP TABLE IF EXISTS security_events, pairings, records, devices, condos, cli_codes, journal_state, schema_migrations CASCADE; DROP FUNCTION IF EXISTS journal_state_monotonic()');
     await runMigrations(owner, MIGRATIONS_DIR);
     const env = await makeEnv({ db: app, claimsPerHour: 100_000, recoveryPerHour: 100_000, reenrollPerHour: 100_000 });
     try {

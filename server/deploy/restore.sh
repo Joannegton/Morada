@@ -150,6 +150,8 @@ fi
 
 # 6. pg_restore como portaria_owner (não superusuário), numa transação: se falhar, o banco atual fica como estava.
 echo "== Restaurando o dump =="
+# SC2016 é intencional: o $(cat ...) deve expandir DENTRO do container (a senha não passa pelo host nem pela linha de comando).
+# shellcheck disable=SC2016
 $compose exec -T db sh -c 'PGPASSWORD=$(cat /run/secrets/owner_password) exec pg_restore -h 127.0.0.1 -U portaria_owner -d portaria --clean --if-exists --no-owner --exit-on-error --single-transaction' <"$dump"
 
 # 7. Migrations (o dump pode ser de um esquema mais antigo) e reaplicação do diário.
