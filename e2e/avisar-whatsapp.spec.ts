@@ -5,17 +5,23 @@ const HREF_SEM_TEL = 'https://wa.me/?text=H%C3%A1%201%20encomenda%20na%20portari
 
 async function ler(page: Page, codigo: string) {
   await page.getByRole('button', { name: /Receber/ }).click();
+  // Espera a tela de recebimento renderizar antes de olhar se o <details> já está aberto.
   const detalhes = page.getByText('Etiqueta não lê? Digite o código');
-  if (await detalhes.isVisible()) await detalhes.click();
+  await expect(detalhes).toBeVisible();
+  if (!(await page.getByPlaceholder('Código da etiqueta').isVisible())) await detalhes.click();
   await page.getByPlaceholder('Código da etiqueta').fill(codigo);
   await page.getByRole('button', { name: 'Usar' }).click();
 }
 
 async function receber(page: Page, codigo: string, apto: string, bloco: string) {
   await ler(page, codigo);
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
   await page.getByLabel('Apartamento').fill(apto);
   await page.getByLabel('Bloco').fill(bloco);
   await page.getByRole('button', { name: 'Salvar' }).click();
+  // Só segue quando o pacote foi gravado (o painel só aparece depois do save).
+  await expect(page.locator('section.notice')).toContainText(`Apto ${apto}`);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -71,9 +77,9 @@ test('ID-023: Avisar em "Na portaria" (2 pacotes), copiar, compartilhar e retira
 
   await page.getByRole('button', { name: /Na portaria/ }).click();
   await expect(page.getByRole('button', { name: 'Copiar lista geral' })).toBeVisible();
-  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' }).click();
+  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302', exact: true }).click();
 
-  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302' });
+  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302', exact: true });
   await expect(dialogo).toContainText('2 encomendas');
   const texto = 'Há 2 encomendas na portaria para o Bl. A · Apto 302.';
   const link = dialogo.getByRole('link', { name: 'WhatsApp (escolher contato)' });
@@ -94,7 +100,7 @@ test('ID-023: Avisar em "Na portaria" (2 pacotes), copiar, compartilhar e retira
 
   // Tocar no apto continua levando à retirada.
   await page.locator('.list__button').first().click();
-  await expect(page.getByRole('heading', { name: 'Bl. A · Apto 302' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bl. A · Apto 302', exact: true })).toBeVisible();
 });
 
 const cardTel = (page: Page) => page.locator('.card', { hasText: 'Telefones dos apartamentos (opcional)' });
@@ -140,9 +146,9 @@ test('ID-022/023: telefones cadastrados viram links, foco, Esc e volta ao "escol
   await expect(c.getByText('(11) 3456-7890')).toBeVisible();
 
   await page.getByRole('button', { name: /Na portaria/ }).click();
-  const botao = page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' });
+  const botao = page.getByRole('button', { name: 'Avisar Bl. A · Apto 302', exact: true });
   await botao.click();
-  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302' });
+  const dialogo = page.getByRole('dialog', { name: 'Avisar Bl. A · Apto 302', exact: true });
   const dois = dialogo.getByRole('link');
   await expect(dois).toHaveCount(2);
   await expect(dois.nth(0)).toHaveText('WhatsApp · Ana');
@@ -166,6 +172,6 @@ test('ID-022/023: telefones cadastrados viram links, foco, Esc e volta ao "escol
   await c.getByRole('button', { name: 'Apagar todos os telefones' }).click();
   await expect(c.getByText('Nenhum telefone cadastrado.')).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: /Na portaria/ }).click();
-  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302' }).click();
+  await page.getByRole('button', { name: 'Avisar Bl. A · Apto 302', exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('link')).toHaveText('WhatsApp (escolher contato)');
 });

@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { IScannerControls } from '@zxing/browser';
 import type { DecodeHintType as HintType } from '@zxing/library';
@@ -6,6 +7,10 @@ interface Props {
   onScan: (text: string) => void;
   /** Quando true, a câmera continua ligada mas ignora leituras (ex.: formulário aberto). */
   paused?: boolean;
+  /** Pisca a borda do quadro (~600 ms) na cor do resultado; `n` novo reinicia a animação. */
+  flash?: { kind: 'ok' | 'warn'; n: number } | null;
+  /** Faixa sobreposta na parte de baixo da câmera. */
+  overlay?: ComponentChildren;
 }
 
 /** Ignora a mesma leitura repetida enquanto a etiqueta continua na frente da câmera. */
@@ -20,7 +25,7 @@ function cameraErrorMessage(error: unknown): string {
   return 'Não foi possível abrir a câmera.';
 }
 
-export function Scanner({ onScan, paused = false }: Props) {
+export function Scanner({ onScan, paused = false, flash = null, overlay }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const onScanRef = useRef(onScan);
   const pausedRef = useRef(paused);
@@ -84,7 +89,12 @@ export function Scanner({ onScan, paused = false }: Props) {
       ) : (
         <>
           <video ref={videoRef} class="scanner__video" muted playsInline />
-          <div class="scanner__frame" aria-hidden="true" />
+          <div
+            key={flash?.n ?? 0}
+            class={`scanner__frame${flash ? ` scanner__frame--${flash.kind}` : ''}`}
+            aria-hidden="true"
+          />
+          {overlay}
         </>
       )}
     </div>

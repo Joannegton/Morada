@@ -5,7 +5,8 @@
  *   O index.html em cache é servido apenas se a rede falhar ou o servidor responder 5xx.
  *   3xx (opaqueredirect), 4xx e demais respostas passam como vieram e nunca são gravadas.
  * - Assets com hash (/assets/*): cache primeiro (são imutáveis); só grava resposta ok e da própria origem.
- * Nunca intercepta requisições de outra origem nem métodos diferentes de GET.
+ * Nunca intercepta requisições de outra origem, métodos diferentes de GET, caminhos /v1/ (API de sincronização)
+ * nem pedidos com cabeçalho Authorization.
  * Não armazena dados de encomendas: eles ficam só no IndexedDB, criptografados.
  *
  * ATENÇÃO: o marcador de versão (BUILD_VERSION entre sublinhados duplos) e a linha de ASSETS vazia são substituídos no build (vite.config.ts).
@@ -52,6 +53,9 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // API de sincronização (pode estar na mesma origem do app): nunca intercepta nem grava em cache.
+  if (url.pathname.startsWith('/v1/')) return;
+  if (request.headers && request.headers.has('Authorization')) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(

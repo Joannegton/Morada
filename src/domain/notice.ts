@@ -1,5 +1,5 @@
 import type { ContactEntry } from './contacts';
-import { formatPhoneBR, noticeText, whatsappUrl } from './phone';
+import { formatPhoneBR, noticeText, whatsappUrl, type NoticeOpts } from './phone';
 
 export interface NoticeLink {
   /** Chave estável para a lista (telefone, ou "any" sem telefone). */
@@ -18,8 +18,14 @@ export interface Notice {
  * Sem telefone cadastrado: um link sem número (o porteiro escolhe o contato no WhatsApp).
  * Com telefone: um link por entrada (rótulo ou telefone formatado).
  */
-export function noticeLinks(count: number, block: string, unit: string, entries: readonly ContactEntry[]): Notice {
-  const text = noticeText(count, block, unit);
+export function noticeLinks(
+  count: number,
+  block: string,
+  unit: string,
+  entries: readonly ContactEntry[],
+  opts?: NoticeOpts,
+): Notice {
+  const text = noticeText(count, block, unit, opts);
   if (entries.length === 0) {
     return { text, links: [{ key: 'any', label: 'WhatsApp (escolher contato)', href: whatsappUrl(text) }] };
   }

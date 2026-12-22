@@ -3,8 +3,8 @@
 App web (PWA) para a portaria registrar encomendas lendo o código da etiqueta, avisar os moradores e dar baixa com **assinatura na tela**. Substitui o caderno.
 
 - **Receber:** aponta a câmera para a etiqueta → digita o apto → salva. Uns 3 a 5 segundos por pacote.
-- **Retirar:** busca o apto (ou lê a etiqueta) → nome de quem retira → assinatura com o dedo → confirma.
-- **Na portaria:** encomendas pendentes por apartamento, alerta de paradas há 7+ dias e botão **Copiar lista geral** para o grupo do condomínio (só apto e quantidade, sem nomes) e botão **Avisar** por apartamento (WhatsApp no telefone cadastrado, copiar ou compartilhar).
+- **Retirar:** busca o apto (ou lê a etiqueta; com o apto aberto, a câmera confere cada pacote e avisa se a etiqueta é de outro apto, sem gravar nada) → nome de quem retira → assinatura com o dedo → confirma.
+- **Na portaria:** encomendas pendentes por apartamento, busca por apto/bloco, ordem "Por apto" ou "Mais antigas primeiro", filtro "Só paradas há 7+ dias", alerta de paradas há 7+ dias, botão **Copiar lista de paradas** para o síndico (apto, quantidade e dias, sem nome nem código; sempre a lista completa, ignora a busca) e botão **Copiar lista geral** para o grupo do condomínio (só apto e quantidade, sem nomes) e botão **Avisar** por apartamento (WhatsApp no telefone cadastrado, copiar ou compartilhar).
 - **Histórico:** busca por código, apto ou nome. Mostra a assinatura e a trilha de auditoria. Permite corrigir apto, marcar como devolvida ou cancelar com motivo.
 - **Ajustes:** planilha CSV (abre no Excel/Sheets), backup criptografado, telefones dos apartamentos (opcional), troca de PIN, retenção e bloqueio automático.
 
@@ -22,6 +22,21 @@ npm run build      # gera dist/ (typecheck + build)
 ```
 
 A câmera só funciona em **HTTPS** (ou `localhost`). Por isso o `dev` usa certificado autoassinado.
+
+## Sincronização (opcional)
+
+Por padrão o app não fala com ninguém: a CSP é `connect-src 'self'`. Para usar o servidor próprio de sincronização, defina
+`VITE_SYNC_ORIGIN` na hora do build (variável de ambiente ou `.env.local`):
+
+```bash
+VITE_SYNC_ORIGIN=https://api.exemplo.com.br npm run build
+```
+
+- Só `https://`, origem pura (sem caminho, query, fragmento ou usuário), host sem ponto final, até 200 caracteres. Se for inválida, o build falha.
+- A origem entra em `connect-src 'self' <origem>` na CSP e no `dist/_headers`. Sem a variável, nada muda.
+- `VITE_SYNC_ALLOW_LOCAL=1` libera localhost e IPs privados, só fora do modo `production` (ex.: `vite --mode dev-sync`). O build de produção sempre recusa origem local.
+- A API pode ficar na mesma origem do app: o service worker não intercepta `/v1/` nem pedidos com `Authorization`.
+- **Servidor próprio (decisão do ID-012):** Postgres + API + Caddy no servidor do usuário, que guarda só blobs cifrados de ponta a ponta. Como subir, expor na internet, fazer backup e restaurar até o `/healthz` ficar verde: [`server/README.md`](server/README.md), seção "Operação". Desenho e modelo de ameaça: [`docs/arquitetura-sync.md`](docs/arquitetura-sync.md).
 
 ## Publicar (grátis)
 
@@ -43,7 +58,8 @@ No celular da portaria: abrir o endereço no Chrome → menu → **Adicionar à 
 | XSS / scripts de terceiros | Zero CDN. CSP `script-src 'self'` sem inline. Nada usa `innerHTML` (Preact escapa tudo). |
 | Etiqueta com conteúdo malicioso | Código lido é limitado em tamanho e caracteres (`[A-Za-z0-9-_.]`). O JSON do QR só é lido no campo `id`. |
 | Planilha com fórmula injetada (CSV injection) | Células começando com `= + - @` viram texto |
-| Backup vazado | O backup é a cópia **já cifrada**. Sem o PIN da época, é inútil, mas o PIN numérico pode ser quebrado offline a partir do arquivo (sem bloqueio): guarde o backup com o mesmo cuidado da planilha. A restauração valida PIN e integridade **antes** de apagar algo. |
+| Backup vazado | O backup é **protegido pelo PIN com uma chave própria**, sorteada para cada arquivo (formato v3). Ele não leva a chave mestre do aparelho nem nada derivado dela: não abre os dados do aparelho nem do condomínio, só o conteúdo daquele arquivo. Sem o PIN da época, é inútil, mas o PIN numérico pode ser quebrado offline a partir do arquivo (sem bloqueio). Ordem de grandeza numa GPU: PIN de 6 dígitos ≈ minutos, 8 dígitos ≈ horas, 12 ou mais ≈ anos; por isso o app avisa (sem bloquear) quando o PIN tem menos de 8 dígitos ao baixar o backup. Guarde o backup com o mesmo cuidado da planilha. A restauração valida PIN e integridade **antes** de apagar algo, gera uma chave mestre nova no aparelho e desliga a sincronização (avisando quantas mudanças ainda não enviadas serão perdidas). Backups antigos (v1 e v2) continuam restaurando, mas não têm lista autenticada: o app avisa que não dá para conferir se estão completos e recomenda gerar um backup novo depois de restaurar. O v3 limita tamanhos antes de decodificar (encomenda 64 KiB, assinatura 512 KiB, até 100 mil de cada, arquivo até 200 MiB) e o app recusa gerar um backup maior que o limite de restauração. |
+| Celular perdido com a sincronização ligada | Quem conseguir extrair os dados e descobrir o PIN por força bruta terá a chave do condomínio. Por isso a sincronização exige **PIN de 8+ dígitos**. Perdeu um aparelho: em Ajustes → Sincronização, remova o aparelho e use **Trocar a chave do condomínio** (a tela de troca chega no ID-040; até lá, a rotação só existe no servidor). |
 | Clique duplo gravando duas vezes | Botões travam durante a gravação. Código duplicado pendente é bloqueado. Entrega em lote é uma transação única. |
 
 **Limites honestos:**
@@ -56,13 +72,18 @@ No celular da portaria: abrir o endereço no Chrome → menu → **Adicionar à 
 ## LGPD / privacidade
 
 - **Minimização:** guarda apto, bloco, nome na etiqueta (opcional), código da encomenda, nome de quem retirou, a assinatura e, opcionalmente, até 2 telefones por apartamento (com rótulo curto opcional, ex.: "Ana"), tudo cifrado no aparelho. Nada de CPF ou RG.
-- **Dados só no aparelho:** não há servidor, analytics nem envio para terceiros.
+- **Dados no aparelho, e só no seu servidor se você ligar a sincronização:** sem a sincronização (o padrão) tudo fica no aparelho. Com ela, os dados ficam cifrados nos aparelhos da portaria e numa cópia cifrada no servidor do próprio condomínio, que não consegue lê-los. Não há analytics nem envio para terceiros em nenhum dos casos.
+- **Papéis (com sincronização):** controlador é o condomínio, representado pelo síndico; operador é quem hospeda e opera o servidor (se for a mesma pessoa, atua em nome do condomínio). Não há suboperador: a Let's Encrypt só emite o certificado. Se o servidor ficar atrás de um Cloudflare Tunnel (alternativa para quem está atrás de CGNAT), a Cloudflare passa a transportar os dados (cifrados) e precisa constar no aviso aos moradores.
+- **Cópias do servidor (com sincronização):** cópias de segurança cifradas do servidor são mantidas por até 30 dias (7 diárias e 4 semanais). Apagar ou substituir um registro deixa a versão antiga, cifrada, em tuplas mortas do Postgres até o VACUUM e nos arquivos de WAL até a reciclagem (WAL arquivado fica desligado). Um telefone removido pode continuar, cifrado, em cópias por até 30 dias.
+- **Logs do servidor:** o Postgres roda sem registrar comandos, conexões nem tempos; a API e o Caddy não registram IP.
+- **Aviso aos moradores (texto sugerido):** "Os dados ficam cifrados nos aparelhos da portaria e numa cópia cifrada no servidor do condomínio, que não consegue lê-los. Cópias de segurança cifradas do servidor são mantidas por até 30 dias."
 - **Retenção:** registros baixados são apagados automaticamente após o prazo configurado (padrão 180 dias). Pendentes nunca são apagados sozinhos.
 - **Transparência:** recomenda-se que o síndico informe os moradores (ex.: aviso no mural) que a retirada é registrada com nome e assinatura, por quanto tempo, e quem tem acesso.
 - **Telefones (opcional):** servem só para avisar o morador pelo WhatsApp. O cadastro é feito em Ajustes e **só deve ser feito com a autorização do morador** (base legal: consentimento). O síndico deve avisar os moradores sobre esse cadastro e atender pedidos de remoção: basta apagar o telefone em Ajustes (ou "Apagar todos os telefones").
 - **Retenção dos telefones:** ficam até serem apagados manualmente; **não** seguem o prazo de retenção das encomendas. Entram no backup cifrado. Depois de atender um pedido de remoção, faça um novo backup e descarte os antigos: restaurar um backup antigo traz o telefone de volta.
 - **Troca de PIN:** os telefones são recifrados com a chave nova; telefones ilegíveis são descartados e o app avisa quantos.
 - **Avisar no WhatsApp:** só abre o WhatsApp do aparelho por um link (`wa.me`); o app não envia nada a servidor. O texto do aviso não tem nome nem código de rastreio.
+- O **relatório mensal** (Ajustes) tem só contagens agregadas, sem nome, código, apto ou telefone; contagens por bloco menores que 3 aparecem como "menos de 3".
 - A planilha exportada **não é cifrada**: trate como documento sensível. Ela **nunca** contém telefones (há teste automatizado para isso).
 
 ## Estrutura
@@ -75,6 +96,8 @@ src/
   db/backup.ts           exportar/validar/restaurar backup
   domain/                regras puras (etiqueta, encomenda, CSV), testadas sem navegador
   ui/                    telas Preact + leitor de código (ZXing, carregado sob demanda) + assinatura
+server/                  servidor de sincronização opcional (API, migrations, deploy com Caddy, backup e restore.sh)
+docs/                    arquitetura da sincronização (arquitetura-sync.md)
 public/sw.js             service worker (offline), sem cache de dados
 public/_headers          cabeçalhos HTTP de segurança
 tests/                   Vitest (domínio, criptografia, persistência, backup)
@@ -82,6 +105,5 @@ tests/                   Vitest (domínio, criptografia, persistência, backup)
 
 ## Próximos passos possíveis
 
-- Sincronizar entre aparelhos da portaria (troca de turno com celulares diferentes). Exige backend com autenticação, por exemplo Supabase com RLS.
 - Cadastro de moradores por apto para sugerir o apartamento a partir do nome da etiqueta.
 - Foto do pacote na chegada (prova de avaria).

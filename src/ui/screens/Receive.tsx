@@ -3,11 +3,11 @@ import { DuplicatePackageError, type Session } from '../../db/session';
 import { normalizeManualCode, parseLabel, type ParsedLabel } from '../../domain/label';
 import { normalizeBlock, normalizeUnit, unitLabel } from '../../domain/packages';
 import { canUndoReceipt, isRecentReceipt, UNDO_WINDOW_MS } from '../../domain/same-unit';
-import { isUnitInList } from '../../domain/unit-list';
+import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, type Carrier } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { NoticeActions } from '../components/NoticeActions';
-import { AsyncButton, useNotify, useSessionVersion } from '../common';
+import { AsyncButton, focusLater, useNotify, useSessionVersion } from '../common';
 
 export function Receive({ session }: { session: Session }) {
   useSessionVersion(session);
@@ -59,7 +59,7 @@ export function Receive({ session }: { session: Session }) {
     // aberto além de 2 min o botão continua; ele só preenche com um toque, então não lança sozinho.
     const last = lastReceipt.current;
     setSameUnit(last && isRecentReceipt(last.at, Date.now()) ? { block: last.block, unit: last.unit } : null);
-    setTimeout(() => unitInput.current?.focus(), 50);
+    focusLater(() => unitInput.current, 50);
   };
 
   const useSameUnit = () => {
@@ -67,7 +67,7 @@ export function Receive({ session }: { session: Session }) {
     setBlock(sameUnit.block);
     setUnit(sameUnit.unit);
     setAskOutside(false);
-    setTimeout(() => form.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus(), 50);
+    focusLater(() => form.current?.querySelector<HTMLButtonElement>('button[type="submit"]') ?? null, 50);
   };
 
   const undo = async () => {
@@ -99,13 +99,13 @@ export function Receive({ session }: { session: Session }) {
   };
 
   const list = session.settings.unitList;
-  const outside = !!list && list.length > 0 && !isUnitInList(list, block, unit);
+  const outside = isOutsideList(list, block, unit);
 
   /** Com lista preenchida, apto fora dela pede confirmação antes de gravar. */
   const trySave = async () => {
     if (outside && !askOutside) {
       setAskOutside(true);
-      setTimeout(() => fixButton.current?.focus(), 0);
+      focusLater(() => fixButton.current, 0);
       return;
     }
     await save();
@@ -113,7 +113,7 @@ export function Receive({ session }: { session: Session }) {
 
   const fixUnit = () => {
     setAskOutside(false);
-    setTimeout(() => unitInput.current?.focus(), 50);
+    focusLater(() => unitInput.current, 50);
   };
 
   const save = async () => {

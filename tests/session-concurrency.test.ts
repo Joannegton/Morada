@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decryptBytes, openVault, WrongPinError } from '../src/crypto/vault';
 import { openDatabase, readVaultHeader, type Db } from '../src/db/database';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
+import { createBackupKey } from '../src/crypto/backup-key';
 import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
 import { sigContext } from '../src/db/contexts';
 import { UserError } from '../src/errors';
@@ -39,7 +40,7 @@ async function bytesOf(blob: Blob): Promise<number[]> {
 async function expectAllReadable(db: Db, pin: string) {
   const key = await openVault(pin, (await readVaultHeader(db))!);
   const s = await Session.open(db, key);
-  for (const sig of await db.getAll('signatures')) await decryptBytes(key, sig, sigContext(sig.id));
+  for (const sig of await db.getAll('signatures')) await decryptBytes(key.data, sig, sigContext(sig.id));
   return s;
 }
 
@@ -66,18 +67,18 @@ describe('troca de PIN com gravações concorrentes', () => {
   it('changePin e deliver juntos', async () => {
     const { db, session } = await setup();
     const p = await session.receive(input('A1'));
-    await Promise.all([session.changePin(NEW_PIN), session.deliver([p.id], 'João', PNG)]);
+    await Promise.all([session.changePin(PIN, NEW_PIN), session.deliver([p.id], 'João', PNG)]);
     await checkAfterSwap(db, session, p.id);
   });
 
   it('deliver e changePin juntos (ordem inversa)', async () => {
     const { db, session } = await setup();
     const p = await session.receive(input('A1'));
-    await Promise.all([session.deliver([p.id], 'João', PNG), session.changePin(NEW_PIN)]);
+    await Promise.all([session.deliver([p.id], 'João', PNG), session.changePin(PIN, NEW_PIN)]);
     await checkAfterSwap(db, session, p.id);
   });
 
-  it('deliver disparado no meio da leitura das assinaturas', async () => {
+  it('M local novo: deliver disparado no meio da leitura das assinaturas', async () => {
     const { db, session } = await setup();
     const first = await session.receive(input('A1'));
     await session.deliver([first.id], 'João', PNG);
@@ -89,11 +90,11 @@ describe('troca de PIN com gravações concorrentes', () => {
       pending = session.deliver([second.id], 'Maria', PNG);
       return original.apply(this, args as Parameters<typeof original>);
     });
-    await session.changePin(NEW_PIN);
+    await session.renewLocalMaster(PIN); // a troca de PIN não recifra; a recifragem é a do M local novo
     expect(spy).toHaveBeenCalled();
     await pending;
 
-    const reopened = await expectAllReadable(db, NEW_PIN);
+    const reopened = await expectAllReadable(db, PIN);
     expect(reopened.get(first.id)?.status).toBe('entregue');
     expect(reopened.get(second.id)?.status).toBe('entregue');
     expect(reopened.get(second.id)?.events.at(-1)?.action).toBe('entregue');
@@ -103,14 +104,14 @@ describe('troca de PIN com gravações concorrentes', () => {
 
   it('receive depois de changePin grava com a chave nova', async () => {
     const { db, session } = await setup();
-    const [, rec] = await Promise.all([session.changePin(NEW_PIN), session.receive(input('B1'))]);
+    const [, rec] = await Promise.all([session.changePin(PIN, NEW_PIN), session.receive(input('B1'))]);
     const reopened = await expectAllReadable(db, NEW_PIN);
     expect(reopened.get(rec.id)?.code).toBe('B1');
     await expect(openVault(PIN, (await readVaultHeader(db))!)).rejects.toBeInstanceOf(WrongPinError);
   });
 });
 
-describe('falha no meio da troca de PIN', () => {
+describe('falha no meio da recifragem (M local novo)', () => {
   async function scenario(deliveries: number, failAt: number) {
     const { db, session } = await setup();
     const ids: string[] = [];
@@ -121,12 +122,11 @@ describe('falha no meio da troca de PIN', () => {
     }
     if (deliveries === 0) ids.push((await session.receive(input('C0'))).id);
     const before = session.list();
-    failNth('put', failAt);
-    await expect(session.changePin(NEW_PIN)).rejects.toThrow('falha simulada');
+    failNth('put', failAt + 2); // +2: a conferência do PIN grava o bloqueio duas vezes antes da recifragem
+    await expect(session.renewLocalMaster(PIN)).rejects.toThrow('falha simulada');
     vi.restoreAllMocks();
 
     await openVault(PIN, (await readVaultHeader(db))!);
-    await expect(openVault(NEW_PIN, (await readVaultHeader(db))!)).rejects.toBeInstanceOf(WrongPinError);
     const reopened = await expectAllReadable(db, PIN);
     expect(reopened.list()).toEqual(before);
     expect(session.list()).toEqual(before);
@@ -242,20 +242,23 @@ describe('exportBackup durante changePin', () => {
 
   it('disparado junto com a troca', async () => {
     const { db, session } = await seeded();
-    const [, blob] = await Promise.all([session.changePin(NEW_PIN), exportBackup(db)]);
+    const key = (await openVault(PIN, (await readVaultHeader(db))!)).data; // a troca de PIN não muda M: a chave segue valendo
+    const [, blob] = await Promise.all([session.changePin(PIN, NEW_PIN), exportBackup(db, key, await createBackupKey(PIN))]);
     await restoresConsistently(db, blob);
   });
 
-  it('disparado no meio da leitura das assinaturas', async () => {
+  it('disparado no meio da recifragem (M local novo)', async () => {
     const { db, session } = await seeded();
     const original = IDBObjectStore.prototype.getAll;
+    const key = (await openVault(PIN, (await readVaultHeader(db))!)).data;
+    const bkKey = await createBackupKey(PIN);
     let pending: Promise<Blob> | undefined;
     vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
       vi.restoreAllMocks();
-      pending = exportBackup(db);
+      pending = exportBackup(db, key, bkKey);
       return original.apply(this, args as Parameters<typeof original>);
     });
-    await session.changePin(NEW_PIN);
+    await session.renewLocalMaster(PIN);
     await restoresConsistently(db, await pending!);
   });
 });
@@ -279,7 +282,7 @@ describe('encerramento da sessão', () => {
     expect(await db.count('packages')).toBe(0);
   });
 
-  it('changePin que já entrou na seção crítica termina mesmo com dispose()', async () => {
+  it('recifragem que já entrou na seção crítica termina mesmo com dispose()', async () => {
     const { db, session } = await setup();
     const p = await session.receive(input('Y1'));
     const original = IDBObjectStore.prototype.getAll;
@@ -289,16 +292,16 @@ describe('encerramento da sessão', () => {
       late = session.receive(input('Y2')).catch((e: unknown) => e);
       return original.apply(this, args as Parameters<typeof original>);
     });
-    await session.changePin(NEW_PIN);
+    await session.renewLocalMaster(PIN);
     expect(((await late) as Error).message).toBe('Sessão encerrada.');
-    const reopened = await expectAllReadable(db, NEW_PIN);
+    const reopened = await expectAllReadable(db, PIN);
     expect(reopened.list().map((x) => x.id)).toEqual([p.id]);
   });
 
   it('dispose() durante a derivação da chave nova: changePin rejeita e o banco segue com o PIN antigo', async () => {
     const { db, session } = await setup();
     const p = await session.receive(input('Y3'));
-    const swap = session.changePin(NEW_PIN).catch((e: unknown) => e); // PBKDF2 antes de entrar na trava
+    const swap = session.changePin(PIN, NEW_PIN).catch((e: unknown) => e); // PBKDF2 antes de entrar na trava
     session.dispose();
     expect(((await swap) as Error).message).toBe('Sessão encerrada.');
     const reopened = await expectAllReadable(db, PIN);

@@ -1,36 +1,79 @@
-import { useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { needsBackupReminder } from '../../domain/backupReminder';
-import { daysWaiting, formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
+import { formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
+import {
+  cleanPendingQuery,
+  formatStalledList,
+  oldestDays,
+  SEARCH_MAX,
+  STALLED_DAYS,
+  viewPending,
+  type PendingOrder,
+} from '../../domain/pending-view';
+import { formatShiftSummary, summarizeShift } from '../../domain/summary';
+import { DuplicatesCard } from '../components/DuplicatesCard';
 import { NoticeSheet } from '../components/NoticeSheet';
+import { ReturnStalled } from '../components/ReturnStalled';
 import { useNotify, useSessionVersion } from '../common';
 import type { PickupTarget } from './Pickup';
 
 export function Pending({
   session,
+  shiftStart,
   onPickup,
   onGoSettings,
 }: {
   session: Session;
+  shiftStart: number;
   onPickup: (t: PickupTarget) => void;
   onGoSettings: () => void;
 }) {
-  useSessionVersion(session);
+  const version = useSessionVersion(session);
   const notify = useNotify();
   const now = new Date();
-  const groups = groupPendingByUnit(session.list());
+  const allGroups = groupPendingByUnit(session.list());
+  const [query, setQuery] = useState('');
+  const [order, setOrder] = useState<PendingOrder>('apto');
+  const [onlyStalled, setOnlyStalled] = useState(false);
+  const groups = viewPending(allGroups, { query, order, onlyStalled }, now);
+  const filtering = query !== '' || onlyStalled;
   const [notifyKey, setNotifyKey] = useState<string | null>(null);
   const notifyGroup = groups.find((g) => g.key === notifyKey);
+  const totalRef = useRef<HTMLParagraphElement>(null);
   const total = groups.reduce((n, g) => n + g.packages.length, 0);
 
   const copyNotice = async () => {
     try {
-      await navigator.clipboard.writeText(formatPendingNotice(groups, now));
+      await navigator.clipboard.writeText(formatPendingNotice(allGroups, now));
       notify('Aviso copiado. Cole no grupo do condomínio.');
     } catch {
       notify('Não foi possível copiar.', 'error');
     }
   };
+
+  const copyStalled = async () => {
+    try {
+      await navigator.clipboard.writeText(formatStalledList(allGroups, now));
+      notify('Lista de paradas copiada.');
+    } catch {
+      notify('Não foi possível copiar.', 'error');
+    }
+  };
+  const operator = session.operator;
+  // O resumo só recalcula quando a sessão, o porteiro ou o início do turno mudam.
+  const shift = useMemo(() => summarizeShift(session.list(), operator, shiftStart, Date.now()), [session, version, operator, shiftStart]);
+  const copyShift = async () => {
+    try {
+      const at = Date.now();
+      const fresh = summarizeShift(session.list(), operator, shiftStart, at);
+      await navigator.clipboard.writeText(formatShiftSummary(fresh, operator, shiftStart, at));
+      notify('Resumo do turno copiado.');
+    } catch {
+      notify('Não foi possível copiar.', 'error');
+    }
+  };
+  const stalledCount = allGroups.filter((g) => oldestDays(g, now) >= STALLED_DAYS).length;
 
   return (
     <section class="screen">
@@ -42,19 +85,70 @@ export function Pending({
           </button>
         </div>
       )}
-      <div class="card row row--between">
+      <DuplicatesCard session={session} />
+      <section class="card stack" aria-labelledby="shift-title">
+        <h2 id="shift-title">Seu turno</h2>
         <p>
-          <strong>{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}
+          Recebidas: <strong>{shift.received}</strong> · Entregues: <strong>{shift.delivered}</strong>
+        </p>
+        <p>
+          Na portaria agora: <strong>{shift.waitingNow}</strong> · Encomendas paradas {STALLED_DAYS}+: <strong>{shift.stalledNow}</strong>
+        </p>
+        <button type="button" class="btn" onClick={copyShift}>
+          Copiar resumo do turno
+        </button>
+      </section>
+      <div class="card row row--between">
+        <p role="status" ref={totalRef} tabIndex={-1}>
+          <strong data-testid="pending-total">{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}
           {groups.length === 1 ? 'apartamento' : 'apartamentos'}
         </p>
-        <button type="button" class="btn" onClick={copyNotice} disabled={total === 0}>
+        <button type="button" class="btn" onClick={copyNotice} disabled={allGroups.length === 0}>
           Copiar lista geral
         </button>
       </div>
 
+      {allGroups.length > 0 && (
+        <div class="card stack">
+          <label class="field">
+            Buscar apto
+            <input
+              type="search"
+              value={query}
+              maxLength={SEARCH_MAX}
+              autocomplete="off"
+              placeholder="Apto ou bloco"
+              onInput={(e) => {
+                const clean = cleanPendingQuery(e.currentTarget.value);
+                e.currentTarget.value = clean;
+                setQuery(clean);
+              }}
+            />
+          </label>
+          <div class="row">
+            <label class="field field--grow">
+              Ordem
+              <select value={order} onChange={(e) => setOrder(e.currentTarget.value === 'antigas' ? 'antigas' : 'apto')}>
+                <option value="apto">Por apto</option>
+                <option value="antigas">Mais antigas primeiro</option>
+              </select>
+            </label>
+            <button type="button" class="btn" onClick={copyStalled} disabled={stalledCount === 0}>
+              Copiar lista de paradas
+            </button>
+          </div>
+          {stalledCount === 0 && <small class="muted">Nenhuma parada há {STALLED_DAYS}+ dias</small>}
+          <label class="check">
+            <input type="checkbox" checked={onlyStalled} onChange={(e) => setOnlyStalled(e.currentTarget.checked)} />
+            <span>Só paradas há {STALLED_DAYS}+ dias</span>
+          </label>
+        </div>
+      )}
+
+      {onlyStalled && groups.length > 0 && <ReturnStalled session={session} groups={groups} now={now} onDone={() => totalRef.current?.focus()} />}
       <ul class="list">
         {groups.map((g) => {
-          const oldest = Math.max(...g.packages.map((p) => daysWaiting(p, now)));
+          const oldest = oldestDays(g, now);
           return (
             <li key={g.key} class="list__row">
               <button type="button" class="list__button" onClick={() => onPickup({ block: g.block, unit: g.unit })}>
@@ -65,7 +159,7 @@ export function Pending({
                     {g.packages.length} {g.packages.length === 1 ? 'encomenda' : 'encomendas'}
                   </small>
                 </span>
-                {oldest >= 7 && <span class="tag tag--warn">há {oldest} dias</span>}
+                {oldest >= STALLED_DAYS && <span class="tag tag--warn">há {oldest} dias</span>}
               </button>
               <button
                 type="button"
@@ -90,7 +184,8 @@ export function Pending({
           onClose={() => setNotifyKey(null)}
         />
       )}
-      {total === 0 && <p class="muted center">Nenhuma encomenda aguardando retirada.</p>}
+      {allGroups.length === 0 && <p class="muted center" role="status">Nenhuma encomenda aguardando retirada.</p>}
+      {allGroups.length > 0 && total === 0 && filtering && <p class="muted center" role="status">Nada encontrado com esse filtro.</p>}
     </section>
   );
 }

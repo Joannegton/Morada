@@ -81,12 +81,15 @@ details.card[open] summary { margin-bottom: 8px; }
 .row--between { justify-content: space-between; align-items: center; }
 .center { text-align: center; }
 .muted { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+h2[tabindex='-1']:focus:not(:focus-visible) { outline: none; }
 .error { color: var(--danger); font-weight: 600; }
 .warning { background: var(--warn-bg); color: var(--warn-text); padding: 10px 12px; border-radius: var(--radius); }
 
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); }
 .field--grow { flex: 1; min-width: 0; }
 .field--small { width: 90px; }
+.field--check { flex-direction: row; align-items: flex-start; gap: 8px; }
 input, select {
   font: inherit; font-size: 1.05rem; color: var(--text);
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
@@ -116,6 +119,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
   border-radius: 999px; background: var(--bg); border: 1px solid var(--border); white-space: nowrap;
 }
 .tag--warn { background: var(--warn-bg); color: var(--warn-text); border-color: transparent; margin-left: 6px; }
+.tag--ok { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; margin-left: 6px; font-size: 0.95rem; font-weight: 600; }
 .tag--entregue { background: var(--ok-bg); color: var(--ok-text); border-color: transparent; }
 .tag--aguardando { background: var(--warn-bg); color: var(--warn-text); border-color: transparent; }
 
@@ -139,6 +143,16 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
   position: absolute; inset: 18% 12%; border: 3px solid rgba(255, 255, 255, 0.85);
   border-radius: 12px; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.25);
 }
+@keyframes scanner-flash-ok { 0%, 70% { border-color: #2fbf63; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.25), 0 0 14px 4px #2fbf63; } }
+@keyframes scanner-flash-warn { 0%, 70% { border-color: #f0a400; box-shadow: 0 0 0 999px rgba(0, 0, 0, 0.25), 0 0 14px 4px #f0a400; } }
+.scanner__frame--ok { animation: scanner-flash-ok 600ms ease-out; }
+.scanner__frame--warn { animation: scanner-flash-warn 600ms ease-out; }
+.scanner__banner {
+  position: absolute; left: 0; right: 0; bottom: 0; margin: 0; padding: 10px 12px;
+  font-weight: 600; text-align: center;
+}
+.scanner__banner--ok { background: var(--ok-bg); color: var(--ok-text); }
+.scanner__banner--warn { background: var(--warn-bg); color: var(--warn-text); }
 .scanner__error { color: #fff; padding: 24px; margin: 0; }
 
 .sheet__code { font-family: ui-monospace, monospace; word-break: break-all; }
@@ -222,3 +236,23 @@ dialog.sheet-modal p { margin: 0; }
 .notice__undo { min-height: 48px; min-width: 88px; }
 /* Lembrete de backup (ID-004) */
 .backup-reminder { border-color: var(--warn-text); }
+
+/* Pareamento de aparelhos (ID-037) */
+.qr { width: min(100%, 20rem); height: auto; align-self: center; image-rendering: pixelated; background: #fff; border-radius: 8px; }
+.qr-text { display: block; word-break: break-all; font-size: 0.75rem; user-select: all; }
+.join-code { font-size: 2.4rem; font-weight: 700; letter-spacing: 0.12em; text-align: center; margin: 4px 0; }
+
+/* Código de recuperação (ID-039) */
+.recovery-code { font-size: 1.35rem; font-weight: 700; letter-spacing: 0.08em; text-align: center; word-break: break-word; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.event--flag { border-left: 4px solid var(--danger); padding-left: 10px; }
+.list-plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+
+/* Folha de impressão do código: na impressão, só ela aparece. */
+.print-sheet { display: flex; flex-direction: column; gap: 16px; padding: 8px; }
+.print-sheet .recovery-code { font-size: 1.8rem; border: 2px solid currentColor; padding: 16px; }
+@media print {
+  body * { visibility: hidden; }
+  .print-sheet, .print-sheet * { visibility: visible; }
+  .print-sheet { position: absolute; inset: 0; padding: 24px; background: #fff; color: #000; }
+  .no-print { display: none !important; }
+}

@@ -85,3 +85,8 @@ export function normalizeUnitKeys(raw: unknown): string[] | null {
 export function isUnitInList(list: readonly string[], block: string, unit: string): boolean {
   return list.includes(unitKey(block, unit));
 }
+
+/** Com lista preenchida, o apto não consta nela? Sem lista (nula ou vazia) nunca está "fora". */
+export function isOutsideList(list: readonly string[] | null | undefined, block: string, unit: string): boolean {
+  return !!list && list.length > 0 && !isUnitInList(list, block, unit);
+}

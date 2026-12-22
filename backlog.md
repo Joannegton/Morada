@@ -3,9 +3,36 @@
 Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar ou marcar itens com `[precisa de decisão]` para o pipeline pular.
 
 ## A fazer
-- [ ] **ID-012 [em discussão] Sincronizar entre aparelhos da portaria** — vários celulares por turno hoje não compartilham dados. Exige servidor com autenticação (ex.: Supabase com RLS), o que quebra o princípio "dados só no aparelho" e muda o modelo de ameaça e de LGPD. Decisões necessárias: aceitar backend? Quem hospeda e paga? Os dados vão cifrados ponta a ponta? Se aprovado, este item precisa ser quebrado em vários PRs (desenho de arquitetura, autenticação, sincronização, resolução de conflitos). Esforço: G (quebrar antes de executar)
+- [ ] **ID-053 e2e: semear volume por backup restaurado (helper compartilhado)** — hoje `e2e/historico-periodo.spec.ts` semeia o volume por conta própria; extrair um helper que restaura um backup com muitos registros, para os e2e que precisam de volume.
+- [ ] **ID-054 Testes: `receive-cache.test.ts` estável sob carga** — 3 testes estouram 30 s quando a suíte roda junto com outra (visto em 3 branches); passam sozinhos. Medir em vez de depender do tempo, ou reduzir o volume (3000 encomendas) sem perder o que o teste prova.
 
 ## Feito
+- [x] **ID-049 Relatório mensal para o síndico** — branch feature/id-049-relatorio-mensal (cartão em Ajustes, texto para copiar, só contagens)
+- [x] **ID-052 Histórico rápido com 20 mil registros** — branch feature/id-052-historico-rapido (índice pré-computado, busca binária no período, debounce de 150 ms, teto de 500 itens no DOM)
+- [x] **ID-051 Histórico: filtro por período e Mostrar mais** — branch feature/id-051-historico-periodo
+- [x] **ID-050 Histórico: trilha legível e foco acessível** — branch feature/id-050-historico-acessivel
+- [x] **ID-048 Corrigir apartamento confere a lista de aptos** — branch feature/id-048-corrigir-apto
+- [x] **ID-040 App: rotação da chave do condomínio** — branch feature/id-040-rotacao-chave (duas fases: R′ aparece antes do envio e a cada desbloqueio; M′ só vale depois do 200; cancelar consulta o servidor)
+- [x] **ID-047 Devolver em lote as encomendas paradas** — branch feature/id-047-devolver-lote (no filtro "Só paradas", seleção por encomenda ou apto, motivo de até 80 caracteres, confirmação com contagem e gravação única com `Session.closeMany`)
+- [x] **ID-046 Resumo do turno para a passagem** — branch feature/id-046-resumo-turno (card "Seu turno" em Na portaria e cópia do resumo sem apto, nome nem código; início do turno só em memória; conta pelo nome do porteiro, então eventos do mesmo nome vindos do sync também entram)
+- [x] **ID-045 Aviso de retirada para o morador** — branch feature/id-045-aviso-retirada (painel após "Confirmar retirada"; `NoticeActions`/`noticeLinks` recebem o tipo do aviso)
+- [x] **ID-043 Retirada: conferir cada pacote lendo a etiqueta** — branch feature/id-043-conferir-retirada (regra em domain/pickup-scan; conferência só em memória)
+- [x] **ID-044 Na portaria: buscar apto e ver as paradas primeiro** — branch feature/id-044-buscar-paradas (busca, ordem, filtro 7+ dias e cópia da lista de paradas sem nome nem código)
+- [x] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** — branch feature/id-039-recuperacao-aparelhos (entrada por código em duas etapas atômicas, tela Segurança, recadastro)
+- [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
+- [x] **ID-041 Operação e documentação** — branch feature/id-041-operacao (Caddy, backup, `restore.sh` + `restore-journal`, guia de operação, README e CLAUDE.md)
+- [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)
+- [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)
+- [x] **ID-036 App: motor de sincronização + ativação** — branch feature/id-036-motor-sync (e2e com dois navegadores fica no ID-037)
+- [x] **ID-035 App: origem da API, CSP e transporte** — branch feature/id-035-app-transporte
+- [x] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** — branch feature/id-034-servidor-pareamento
+- [x] **ID-033 Servidor: push, pull, epoch, GC e cotas** — branch feature/id-033-servidor-sync
+- [x] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** — branch feature/id-032-servidor-auth
+- [x] **ID-029 Primitivas de cripto da sincronização (chaves, rid, envelope, pareamento)** — branch feature/id-029-cripto-sync
+- [x] **ID-031 Backup v3 com chave de backup (sem M, manifest cifrado, M novo na restauração)** — branch feature/id-031-backup-v3
+- [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio-na-pilha
+- [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto
+- [x] **ID-030 Cofre v2 + IndexedDB v3 + migração** — branch feature/id-030-cofre-v2-na-pilha
 - [x] **ID-025 Recebimento rápido com muitos registros (cache por IV + tag)** — branch feature/id-025-recebimento-rapido
 - [x] **ID-009 Lista de apartamentos válidos do condomínio** — branch feature/id-009-lista-aptos-na-pilha
 - [x] **ID-008 Desfazer o último recebimento (10 s no painel de registro)** — branch feature/id-008-desfazer
@@ -29,6 +56,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 - [x] **ID-013 Bloqueio automático também na tela "Quem está no turno?"** — branch feature/id-013-autolock-tela-turno
 - [x] **ID-001 Restauração de backup valida encomendas, assinaturas e ajustes antes de apagar** — branch feature/id-001-restauracao-valida-tudo
 - [x] **ID-010 Resumo do período para o síndico** — branch feature/id-010-resumo-na-pilha
+- [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 
 ## Descartado
 - [-] **ID-011 Foto do pacote na chegada** — descartado por decisão do usuário (2026-12-18): sem foto (dado pessoal na etiqueta, LGPD; backup maior).

@@ -12,7 +12,8 @@ import {
 import { DB_VERSION, openDatabase, readLockout, readVaultHeader, watchClose, wipeAll, writeLockout, type Db } from '../src/db/database';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
 import { attemptPin } from '../src/db/pin';
-import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
+import { parseBackup, restoreBackup } from '../src/db/backup';
+import { exportV3 } from './helpers/backup-fixtures';
 import { sigContext } from '../src/db/contexts';
 import { UserError, VaultChangedError } from '../src/errors';
 
@@ -77,7 +78,7 @@ async function openWith(db: Db, pin: string, coord: TabCoordinator = passthrough
 async function expectAllReadable(db: Db, pin: string) {
   const key = await openVault(pin, (await readVaultHeader(db))!);
   const s = await Session.open(db, key, passthroughCoordinator);
-  for (const sig of await db.getAll('signatures')) await decryptBytes(key, sig, sigContext(sig.id));
+  for (const sig of await db.getAll('signatures')) await decryptBytes(key.data, sig, sigContext(sig.id));
   return s;
 }
 
@@ -103,7 +104,7 @@ describe('troca de PIN em outra aba', () => {
     const { db, a, b } = await twoTabs();
     const invalidated = vi.fn();
     b.onInvalidated(invalidated);
-    await a.changePin(NEW_PIN);
+    await a.changePin(PIN, NEW_PIN);
 
     await expect(b.receive(input('K1'))).rejects.toBeInstanceOf(VaultChangedError);
     expect(invalidated).toHaveBeenCalledTimes(1);
@@ -119,17 +120,16 @@ describe('troca de PIN em outra aba', () => {
   it('2. encomenda recebida em A antes de B trocar o PIN continua legível com o PIN novo', async () => {
     const { db, a, b } = await twoTabs();
     const p = await a.receive(input('R1'));
-    await b.changePin(NEW_PIN);
+    await b.changePin(PIN, NEW_PIN);
 
     const reopened = await expectAllReadable(db, NEW_PIN);
     expect(reopened.get(p.id)?.code).toBe('R1');
     await expect(openVault(PIN, (await readVaultHeader(db))!)).rejects.toBeInstanceOf(WrongPinError);
-    expect(b.get(p.id)?.code).toBe('R1');
   });
 
   it('7. sem coordenador, só a conferência do cabeçalho já impede a gravação', async () => {
     const { db, a, b } = await twoTabs(() => passthroughCoordinator);
-    await a.changePin(NEW_PIN);
+    await a.changePin(PIN, NEW_PIN);
     await expect(b.receive(input('P1'))).rejects.toBeInstanceOf(VaultChangedError);
     expect(await db.count('packages')).toBe(0);
     await expectAllReadable(db, NEW_PIN);
@@ -141,8 +141,8 @@ describe('troca de PIN em outra aba', () => {
     b.onInvalidated(heard);
     const announce = vi.spyOn(coordA, 'announce');
     await a.receive(input('F1'));
-    failNth('put', 3);
-    await expect(a.changePin(NEW_PIN)).rejects.toThrow('falha simulada');
+    failNth('put', 1);
+    await expect(a.changePin(PIN, NEW_PIN)).rejects.toThrow('falha simulada');
     vi.restoreAllMocks();
 
     expect(announce).not.toHaveBeenCalled();
@@ -160,7 +160,7 @@ describe('conferência do cabeçalho dentro da transação', () => {
     // Na 2ª cifragem B já passou pela conferência inicial e vai gravar; A conclui a troca de PIN nesse intervalo.
     let calls = 0;
     vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...args: Parameters<typeof original>) => {
-      if (++calls === 2) await a.changePin(NEW_PIN);
+      if (++calls === 2) await a.changePin(PIN, NEW_PIN);
       return original(...args);
     });
     await expect(b.receive({ ...input('I1'), block: 'B' })).rejects.toBeInstanceOf(VaultChangedError);
@@ -262,14 +262,14 @@ describe('estado mais novo vem do banco', () => {
 describe('trava de escrita', () => {
   async function serializesChangePin(makeCoord: () => TabCoordinator) {
     const { db, a, b } = await twoTabs(makeCoord);
-    const original = IDBObjectStore.prototype.getAll;
+    const original = IDBObjectStore.prototype.put;
     let late: Promise<unknown> | undefined;
-    vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
-      // A já está dentro da seção crítica, no meio da troca; B tenta gravar agora.
-      late = b.receive(input('S1')).catch((e: unknown) => e);
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+      // A já está dentro da seção crítica, gravando o cabeçalho novo; B tenta gravar agora.
+      if (args[1] === 'vault' && !late) late = b.receive(input('S1')).catch((e: unknown) => e);
       return original.apply(this, args as Parameters<typeof original>);
     });
-    await a.changePin(NEW_PIN);
+    await a.changePin(PIN, NEW_PIN);
     expect(await late).toBeInstanceOf(VaultChangedError);
     expect(await db.count('packages')).toBe(0);
     await expectAllReadable(db, NEW_PIN);
@@ -392,12 +392,14 @@ describe('tentativas de PIN entre abas', () => {
 });
 
 describe('restauração, apagar tudo e configuração em outra aba', () => {
-  it('8. restauração da mesma época (mesma chave): a outra aba continua gravando', async () => {
+  it('8. restauração gera M novo: a outra aba detecta e, depois de entrar de novo, grava', async () => {
     const { db, a, b, coordA } = await twoTabs();
     await a.receive(input('B1'));
-    const backup = parseBackup(await (await exportBackup(db)).text());
+    const backup = parseBackup(await (await exportV3(db, PIN)).text());
     await restoreBackup(db, backup, PIN, coordA);
-    const rec = await b.receive(input('B2'));
+    await expect(b.receive(input('B2'))).rejects.toBeInstanceOf(VaultChangedError);
+    const again = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), passthroughCoordinator);
+    const rec = await again.receive(input('B2'));
     expect((await expectAllReadable(db, PIN)).get(rec.id)?.code).toBe('B2');
   });
 
@@ -407,7 +409,7 @@ describe('restauração, apagar tudo e configuração em outra aba', () => {
     const listener = make();
     const heard = vi.fn();
     listener.listen(heard);
-    const backup = parseBackup(await (await exportBackup(db)).text());
+    const backup = parseBackup(await (await exportV3(db, PIN)).text());
     await restoreBackup(db, backup, PIN, coordA);
     expect(heard).toHaveBeenCalledWith('restored');
   });
@@ -532,12 +534,12 @@ describe('telefones por apartamento em várias abas', () => {
 
   it('PIN trocado em A: saveContact em B rejeita sem gravar', async () => {
     const { db, a, b } = await twoTabs();
-    await a.changePin(NEW_PIN);
+    await a.changePin(PIN, NEW_PIN);
     await expect(b.saveContact('', '302', [{ phone: PHONE_A }])).rejects.toBeInstanceOf(VaultChangedError);
     expect(await db.count('contacts')).toBe(0);
   });
 
-  it('contato salvo por outra aba entre a leitura e o commit da troca de PIN não fica na chave antiga', async () => {
+  it('contato salvo por outra aba entre a leitura e o commit da recifragem (M local novo) não fica na chave antiga', async () => {
     const { db, a, b } = await twoTabs(() => passthroughCoordinator);
     await a.saveContact('', '1', [{ phone: PHONE_A }]);
     const original = crypto.subtle.encrypt.bind(crypto.subtle);
@@ -551,11 +553,11 @@ describe('telefones por apartamento em várias abas', () => {
       }
       return original(...args);
     });
-    await a.changePin(NEW_PIN);
+    await a.renewLocalMaster(PIN);
     vi.restoreAllMocks();
     expect(fired).toBe(true);
 
-    const reopened = await expectAllReadable(db, NEW_PIN);
+    const reopened = await expectAllReadable(db, PIN);
     expect((await reopened.listContacts()).map((c) => c.unit)).toEqual(['1', '9']);
   }, 30_000);
 });

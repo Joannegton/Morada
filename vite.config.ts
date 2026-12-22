@@ -1,37 +1,43 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { loadEnv } from 'vite';
 import { defineConfig, type Plugin } from 'vitest/config';
 import preact from '@preact/preset-vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
+import { allowLocalOrigin, applyOriginToHeaders, buildCsp, parseSyncOrigin } from './scripts/sync-origin.ts';
 
 /**
  * Content-Security-Policy só no build: em dev o Vite injeta scripts inline (HMR).
- * Em produção nenhum script/estilo externo ou inline é permitido.
+ * Em produção nenhum script/estilo externo ou inline é permitido. A única origem extra em connect-src
+ * é a da API de sincronização (VITE_SYNC_ORIGIN, validada em scripts/sync-origin.ts).
  */
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self'",
-  "img-src 'self' data: blob:",
-  "media-src 'self' blob:",
-  "connect-src 'self'",
-  "worker-src 'self'",
-  "manifest-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'none'",
-].join('; ');
-
-function cspPlugin(): Plugin {
+function cspPlugin(origin: string | null): Plugin {
+  const csp = buildCsp(origin);
   return {
     name: 'inject-csp',
     apply: 'build',
     transformIndexHtml(html) {
-      return html.replace(
-        '<!-- CSP -->',
-        `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
-      );
+      return html.replace('<!-- CSP -->', `<meta http-equiv="Content-Security-Policy" content="${csp}">`);
+    },
+  };
+}
+
+/** Com origem de API, reescreve o connect-src do dist/_headers. Sem origem, o arquivo copiado fica intacto. */
+function headersPlugin(origin: string | null): Plugin {
+  let outDir = 'dist';
+  return {
+    name: 'sync-origin-headers',
+    apply: 'build',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    // writeBundle (e não closeBundle): se o build falhou antes, não roda e não mascara o erro original.
+    writeBundle() {
+      if (!origin) return;
+      const file = resolve(outDir, '_headers');
+      if (!existsSync(file)) throw new Error(`${file} não existe: public/_headers não foi copiado para o build`);
+      writeFileSync(file, applyOriginToHeaders(readFileSync(file, 'utf8'), origin));
     },
   };
 }
@@ -82,12 +88,18 @@ function swVersionPlugin(): Plugin {
   };
 }
 
-export default defineConfig(({ command, isPreview }) => ({
+export default defineConfig(({ command, isPreview, mode }) => {
+  // Origem inválida derruba o build (e o dev) aqui, antes de qualquer arquivo ser gerado.
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const syncOrigin = parseSyncOrigin(env.VITE_SYNC_ORIGIN, { allowLocal: allowLocalOrigin(mode, env.VITE_SYNC_ALLOW_LOCAL) });
+  return {
   base: './',
+  define: { 'import.meta.env.VITE_SYNC_ORIGIN': JSON.stringify(syncOrigin ?? '') },
   // HTTPS no dev é obrigatório para a câmera funcionar ao testar pelo celular na rede local.
-  plugins: [preact(), cspPlugin(), swVersionPlugin(), ...(command === 'serve' && !isPreview ? [basicSsl()] : [])],
+  plugins: [preact(), cspPlugin(syncOrigin), headersPlugin(syncOrigin), swVersionPlugin(), ...(command === 'serve' && !isPreview ? [basicSsl()] : [])],
   server: { host: true },
   build: { target: 'es2022', sourcemap: false },
   // PBKDF2 de 600 mil iterações por teste: 5 s (padrão) estoura com a máquina ocupada.
   test: { environment: 'node', include: ['tests/**/*.test.ts'], testTimeout: 30_000 },
-}));
+  };
+});

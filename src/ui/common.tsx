@@ -111,12 +111,15 @@ export function AsyncButton({
   children,
   class: cls = 'btn',
   disabled,
+  describedBy,
   type = 'button',
 }: {
   onClick: () => Promise<void>;
   children: ComponentChildren;
   class?: string;
   disabled?: boolean;
+  /** id do texto que explica por que o botão está desabilitado. */
+  describedBy?: string;
   type?: 'button' | 'submit';
 }) {
   const [busy, setBusy] = useState(false);
@@ -127,6 +130,7 @@ export function AsyncButton({
       class={cls}
       disabled={disabled || busy}
       aria-busy={busy}
+      aria-describedby={describedBy}
       onClick={async (e) => {
         e.preventDefault();
         setBusy(true);
@@ -180,4 +184,17 @@ export function useContacts(session: Session) {
     void reload();
   }, [reload]);
   return { list, reload, loading, unreadable, failed };
+}
+
+/**
+ * Move o foco depois que o elemento renderiza, mas só se o porteiro não tocou em outro
+ * campo nesse meio-tempo (senão o texto digitado no Bloco cairia no Apartamento).
+ */
+export function focusLater(target: () => HTMLElement | null, ms: number): void {
+  const before = document.activeElement;
+  setTimeout(() => {
+    const now = document.activeElement;
+    if (now !== before && now !== null && now !== document.body) return;
+    target()?.focus();
+  }, ms);
 }

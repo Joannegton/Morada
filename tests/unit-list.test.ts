@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseSettings } from '../src/domain/settings';
-import { isUnitInList, MAX_UNIT_LIST_TEXT, MAX_UNITS, parseUnitList } from '../src/domain/unit-list';
+import { isOutsideList, isUnitInList, MAX_UNIT_LIST_TEXT, MAX_UNITS, parseUnitList } from '../src/domain/unit-list';
 import { UserError } from '../src/errors';
 
 describe('parseUnitList', () => {
@@ -97,5 +97,26 @@ describe('isUnitInList', () => {
     expect(isUnitInList(list, 'A', '3020')).toBe(false);
     expect(isUnitInList(list, '', '010')).toBe(true);
     expect(isUnitInList(list, 'a', '10')).toBe(false);
+  });
+});
+
+describe('isOutsideList', () => {
+  const list = parseUnitList('A-101\n202').keys;
+  it('sem lista (nula ou vazia) nunca está fora', () => {
+    expect(isOutsideList(null, 'A', '999')).toBe(false);
+    expect(isOutsideList(undefined, 'A', '999')).toBe(false);
+    expect(isOutsideList([], 'A', '999')).toBe(false);
+  });
+  it('com bloco e sem bloco', () => {
+    expect(isOutsideList(list, 'A', '101')).toBe(false);
+    expect(isOutsideList(list, '', '202')).toBe(false);
+    expect(isOutsideList(list, 'B', '101')).toBe(true);
+    expect(isOutsideList(list, '', '101')).toBe(true);
+    expect(isOutsideList(list, 'A', '202')).toBe(true);
+  });
+  it('zeros à esquerda e minúsculas', () => {
+    expect(isOutsideList(list, 'a', '0101')).toBe(false);
+    expect(isOutsideList(list, '', '00202')).toBe(false);
+    expect(isOutsideList(list, 'a', '0999')).toBe(true);
   });
 });

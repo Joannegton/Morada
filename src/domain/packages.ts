@@ -1,11 +1,12 @@
 import { UserError } from '../errors';
 import type { Carrier, PackageEvent, PackageRecord } from './types';
 
-export const LIMITS = { unit: 10, block: 10, name: 80, reason: 200, operator: 60 } as const;
+export const LIMITS = { unit: 10, block: 10, name: 80, reason: 200, batchReason: 80, operator: 60 } as const;
 
 /** Texto livre: remove caracteres de controle, junta espaços e corta no limite. */
 export function cleanText(value: string, max: number): string {
   return value
+    .replace(/[\p{Cf}\u0080-\u009f]/gu, '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -166,4 +167,9 @@ export function formatPendingNotice(groups: UnitGroup[], now: Date): string {
     return `• ${unitLabel(g)}: ${n} ${n === 1 ? 'encomenda' : 'encomendas'}`;
   });
   return [`Encomendas aguardando retirada na portaria (${date}):`, ...lines].join('\n');
+}
+
+/** Mesmo bloco e apto depois de normalizar (ex.: "0102" e "a" igualam "102" e "A"). */
+export function sameUnit(a: { block: string; unit: string }, b: { block: string; unit: string }): boolean {
+  return unitKey(a.block, a.unit) === unitKey(b.block, b.unit);
 }
