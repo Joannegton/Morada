@@ -1,0 +1,292 @@
+# Entrega no servidor caseiro (ID-027 + ID-041). Guia completo: ../README.md ("Operação").
+# Uso: sh gerar-segredos.sh && cp env.example .env && docker compose up -d --build
+#
+# Só o Caddy publica porta (80 e 443). A API, o banco e o listener administrativo (ADMIN_PORT) não são publicados.
+# Todas as imagens estão fixadas por digest (para atualizar, veja "Atualização das imagens" no README do servidor).
+services:
+  db:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    networks: [backend]
+    environment:
+      # Superusuário de bootstrap: ninguém usa depois. API e migrations usam os papéis de roles.sql.
+      POSTGRES_USER: postgres_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_DB: portaria
+    secrets: [postgres_password, owner_password, app_password, backup_password]
+    # Sem IP, sem SQL e sem tempo de consulta nos logs (2.7): a conexão só vem da rede interna do compose, e mesmo assim
+    # nada de endereço, comando ou parâmetro vai para o log. WAL arquivado desligado (cópias residuais, 2.7).
+    command:
+      - postgres
+      - -c
+      - log_statement=none
+      - -c
+      - log_connections=off
+      - -c
+      - log_disconnections=off
+      - -c
+      - log_hostname=off
+      - -c
+      - log_min_duration_statement=-1
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_error_verbosity=terse
+      - -c
+      - "log_line_prefix=%m [%p] "
+      - -c
+      - archive_mode=off
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./roles.sql:/roles.sql:ro
+      - ./initdb/10-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    # Sem "ports": o banco só é alcançável pela rede interna do compose.
+    # Só o que o entrypoint do Postgres precisa para ajustar o dono do diretório de dados e trocar para o usuário postgres.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 512m
+    pids_limit: 200
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres_admin -d portaria"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Execução única: aplica as migrations com o dono do schema e sai. Só ele tem a credencial do dono.
+  api-migrate:
+    build:
+      context: ..
+    restart: "no"
+    command: ["node", "src/migrate-cli.ts"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+    secrets: [owner_password]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://portaria_owner@db:5432/portaria
+      MIGRATION_DATABASE_PASSWORD_FILE: /run/secrets/owner_password
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 256m
+    pids_limit: 100
+
+  api:
+    build:
+      context: ..
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      api-migrate:
+        condition: service_completed_successfully
+    # backend: db + api, sem saída. proxy: api + caddy, também sem saída (internal). A API não tem rede com internet
+    # e não publica porta: só o Caddy a alcança.
+    networks: [backend, proxy]
+    # Só a senha do papel restrito: a API não tem a credencial do dono nem roda migrations.
+    secrets: [app_password]
+    environment:
+      DATABASE_URL: postgres://portaria_app@db:5432/portaria
+      DATABASE_PASSWORD_FILE: /run/secrets/app_password
+      PORT: "8080"
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      # O Caddy é a única entrada: o IP do cliente vem do último item do X-Forwarded-For, e só se o socket for da rede proxy.
+      TRUST_PROXY: ${TRUST_PROXY-caddy}
+      TRUST_PROXY_FROM: ${TRUST_PROXY_FROM:-172.29.41.0/24}
+      JOURNAL_DIR: /journal
+      # Listener administrativo (CLI `reset-recovery`): só 127.0.0.1 dentro do container, NÃO publicado em "ports".
+      # O segredo é gerado a cada subida e fica em ADMIN_SECRET_PATH (tmpfs, 0600), fora do volume do diário.
+      # A API é instância única (escritor único do diário): não escale. A garantia é o advisory lock (writer-lock.ts),
+      # não a porta fechada.
+      ADMIN_PORT: "8788"
+      ADMIN_SECRET_PATH: /tmp/portaria-admin.secret
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      # Diário de segurança: fora do volume do Postgres e fora dos dumps (4.2).
+      - journal:/journal
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 256m
+    pids_limit: 100
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    build:
+      context: ./caddy
+    image: portaria-caddy:local
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    # proxy: alcança a API. edge: saída para a internet (Let's Encrypt) e as portas publicadas.
+    networks: [proxy, edge]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      # Domínio público (ex.: portaria.exemplo.com.br). `localhost` usa certificado local (só para testar).
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Usuário comum (uid 1001, próprio: não é o dono de secrets/, backups/ nem do diário; ver caddy/Dockerfile): sem capabilities; as portas baixas vêm do sysctl.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 256m
+    pids_limit: 200
+
+  # Dump diário (pg_dump -Fc) com rotação de 7 diários + 4 semanais, e cópia do diário ao lado de cada dump.
+  # Só lê: papel portaria_backup (só SELECT no schema public). Sem internet (só a rede backend).
+  backup:
+    build:
+      context: ./backup
+    image: portaria-backup:local
+    restart: unless-stopped
+    # Mesmo uid do `node` da API: é o dono do diário (diretório 0700, arquivo 0600) e precisa lê-lo. O diretório
+    # BACKUP_DIR no host precisa ser desse uid, com modo 0700 (gerar-segredos.sh cria).
+    user: "1000:1000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+    secrets: [backup_password]
+    environment:
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+      # Só leitura: o backup nunca escreve no diário (só a API escreve).
+      - journal:/journal:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    pids_limit: 100
+    healthcheck:
+      test: ["CMD", "backup.sh", "health"]
+      interval: 1h
+      timeout: 10s
+      retries: 1
+      start_period: 5m
+      # Docker Engine 25+: checa a cada 10 s durante o start_period (o `up --wait` não espera a primeira hora).
+      start_interval: 10s
+
+  # Opcional (profile "offsite"): copia o diário de hora em hora para outra máquina (rsync por SSH, chave restrita).
+  # Sem acesso ao banco, sem segredo do banco: só o diário (somente leitura) e a chave SSH.
+  # Ligar: JOURNAL_RSYNC_TARGET no .env e `docker compose --profile offsite up -d --build`.
+  journal-offsite:
+    profiles: ["offsite"]
+    build:
+      context: ./backup
+    image: portaria-backup:local
+    command: ["backup.sh", "offsite-loop"]
+    restart: unless-stopped
+    user: "1000:1000"
+    networks: [edge]
+    secrets: [backup_ssh_key, backup_known_hosts]
+    environment:
+      JOURNAL_RSYNC_TARGET: ${JOURNAL_RSYNC_TARGET:-}
+    volumes:
+      - journal:/journal:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    pids_limit: 100
+
+networks:
+  # Só db + api + backup, sem saída.
+  backend:
+    internal: true
+  # Só caddy + api, sem saída. Sub-rede fixa para o TRUST_PROXY_FROM da API (troque os dois juntos se colidir com a sua rede).
+  proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.41.0/24
+  # Única com saída para a internet e portas publicadas (só o Caddy e, se ligado, o journal-offsite).
+  edge: {}
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  owner_password:
+    file: ./secrets/owner_password
+  app_password:
+    file: ./secrets/app_password
+  backup_password:
+    file: ./secrets/backup_password
+  # Opcionais: arquivos vazios por padrão (gerar-segredos.sh cria). Só o profile "offsite" os usa.
+  backup_ssh_key:
+    file: ./secrets/backup_ssh_key
+  backup_known_hosts:
+    file: ./secrets/backup_known_hosts
+
+volumes:
+  pgdata:
+  # Diário de segurança: volume próprio, fora do pgdata e dos dumps. Montado com escrita só na api.
+  journal:
+  caddy_data:
+  caddy_config:

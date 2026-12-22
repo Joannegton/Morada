@@ -7,6 +7,8 @@ test('cria PIN, recebe encomenda digitando o código e ela aparece na portaria',
   await page.getByText('Etiqueta não lê? Digite o código').click();
   await page.getByPlaceholder('Código da etiqueta').fill('BR123456789XX');
   await page.getByRole('button', { name: 'Usar' }).click();
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill seguinte.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
 
   await page.getByLabel('Apartamento').fill('101');
   await page.getByRole('button', { name: 'Salvar' }).click();

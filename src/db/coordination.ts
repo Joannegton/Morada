@@ -7,10 +7,12 @@ import { UserError } from '../errors';
  * Sem suporte do navegador, cai no comportamento de uma aba só. O aviso nunca carrega dado do app.
  */
 
-export type VaultChange = 'pin-changed' | 'restored' | 'wiped' | 'created';
+/** `data-changed`: o motor de sincronização gravou dados; as outras abas só recarregam (não bloqueiam). */
+export type VaultChange = 'pin-changed' | 'restored' | 'wiped' | 'created' | 'data-changed';
 
-const CHANGES: readonly VaultChange[] = ['pin-changed', 'restored', 'wiped', 'created'];
+const CHANGES: readonly VaultChange[] = ['pin-changed', 'restored', 'wiped', 'created', 'data-changed'];
 const LOCK_NAME = 'portaria-write';
+const SYNC_LOCK_NAME = 'portaria-sync';
 const CHANNEL_NAME = 'portaria';
 export const LOCK_TIMEOUT_MS = 15_000;
 
@@ -53,6 +55,16 @@ function timeoutSignal(ms: number): { signal: AbortSignal; dispose: () => void }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new DOMException('', 'TimeoutError')), ms);
   return { signal: ctrl.signal, dispose: () => clearTimeout(timer) };
+}
+
+/**
+ * Trava do motor de sincronização entre abas: só uma aba sincroniza por vez. Sem Web Locks, roda direto (uma aba).
+ * Se outra aba já está sincronizando, devolve `null` sem esperar (o ciclo dela cobre o nosso).
+ */
+export async function withSyncLock<T>(fn: () => Promise<T>): Promise<T | null> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return fn();
+  return locks.request(SYNC_LOCK_NAME, { mode: 'exclusive', ifAvailable: true }, (lock) => (lock ? fn() : null));
 }
 
 export function createCoordinator(options: { lockTimeoutMs?: number } = {}): ClosableCoordinator {

@@ -3,9 +3,68 @@
 Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar ou marcar itens com `[precisa de decisão]` para o pipeline pular.
 
 ## A fazer
-- [ ] **ID-012 [em discussão] Sincronizar entre aparelhos da portaria** — vários celulares por turno hoje não compartilham dados. Exige servidor com autenticação (ex.: Supabase com RLS), o que quebra o princípio "dados só no aparelho" e muda o modelo de ameaça e de LGPD. Decisões necessárias: aceitar backend? Quem hospeda e paga? Os dados vão cifrados ponta a ponta? Se aprovado, este item precisa ser quebrado em vários PRs (desenho de arquitetura, autenticação, sincronização, resolução de conflitos). Esforço: G (quebrar antes de executar)
+- [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
+<!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
+
+  *Aceite:*
+  - código de uso único;
+  - 403 `revoked` com `reason`/`on`;
+  - `403 pending` fora de `/result`;
+  - duas revogações concorrentes não passam do limite (Docker);
+  - revogar pendente e "Não fui eu" não contam;
+  - 6º aparelho do dia → `429 add_limit`;
+  - CORS e cabeçalhos;
+  - log sem IP e sem token;
+  - **cada motivo de revogação gera `token-revoked` no diário**;
+  - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
+  - **a cadeia `h` confere**;
+  - `jseq` cresce a cada evento.
+- [ ] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** (M). Inclui:
+  - gerar, trocar (pede o código atual) e imprimir;
+  - entrar com o código (consome e obriga a gerar outro);
+  - lista de aparelhos com motivo e data;
+  - remover, com o caminho do código quando o limite acaba;
+  - tela Segurança;
+  - **tela de recadastro** ("Servidor restaurado. Peça o código de recadastro ao administrador.").
+
+  *Aceite:*
+  - troca sem o código atual é recusada;
+  - após uso, exige código novo;
+  - limite esgotado oferece o código de recuperação;
+  - revogado mostra motivo, data e "Confirme com o síndico antes de parear de novo";
+  - **`reason=restore` mostra a tela de recadastro, e não "pareie de novo"**;
+  - evento sem par cifrado aparece destacado.
+- [ ] **ID-040 App: rotação da chave do condomínio** (G). Inclui:
+  - fase 1 local (`pending-rotation` com M′ e R′);
+  - **R′ exibido já na fase 1, com "Anotei", e reexibido a cada desbloqueio enquanto houver `pending-rotation`**;
+  - `POST /v1/rotation` com o código atual e `X-Key-Id`;
+  - M′ só ativo depois do 200;
+  - retomada idempotente; cancelar só depois de `GET` = 404 (inclui o caso "rotação anterior à última");
+  - reenvio.
+
+  *Aceite:*
+  - **R′ aparece antes do POST e volta a aparecer depois de reiniciar o app com a rotação pendente**;
+  - queda antes do 200 → retomada sem perder M′;
+  - queda depois do 200 → o desbloqueio conclui;
+  - cancelar não descarta M′ se a rotação foi aplicada;
+  - aparelho revogado com o M antigo não decifra blobs novos;
+  - os outros aparelhos repareiam sem perder mudanças.
 
 ## Feito
+- [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
+- [x] **ID-041 Operação e documentação** — branch feature/id-041-operacao (Caddy, backup, `restore.sh` + `restore-journal`, guia de operação, README e CLAUDE.md)
+- [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)
+- [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)
+- [x] **ID-036 App: motor de sincronização + ativação** — branch feature/id-036-motor-sync (e2e com dois navegadores fica no ID-037)
+- [x] **ID-035 App: origem da API, CSP e transporte** — branch feature/id-035-app-transporte
+- [x] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** — branch feature/id-034-servidor-pareamento
+- [x] **ID-033 Servidor: push, pull, epoch, GC e cotas** — branch feature/id-033-servidor-sync
+- [x] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** — branch feature/id-032-servidor-auth
+- [x] **ID-029 Primitivas de cripto da sincronização (chaves, rid, envelope, pareamento)** — branch feature/id-029-cripto-sync
+- [x] **ID-031 Backup v3 com chave de backup (sem M, manifest cifrado, M novo na restauração)** — branch feature/id-031-backup-v3
+- [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio-na-pilha
+- [x] **ID-027 Esqueleto do servidor (Postgres, migrations, healthz, compose, CI)** — branch feature/id-027-servidor-esqueleto
+- [x] **ID-030 Cofre v2 + IndexedDB v3 + migração** — branch feature/id-030-cofre-v2-na-pilha
 - [x] **ID-025 Recebimento rápido com muitos registros (cache por IV + tag)** — branch feature/id-025-recebimento-rapido
 - [x] **ID-009 Lista de apartamentos válidos do condomínio** — branch feature/id-009-lista-aptos-na-pilha
 - [x] **ID-008 Desfazer o último recebimento (10 s no painel de registro)** — branch feature/id-008-desfazer

@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { needsBackupReminder } from '../../domain/backupReminder';
 import { daysWaiting, formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
+import { DuplicatesCard } from '../components/DuplicatesCard';
 import { NoticeSheet } from '../components/NoticeSheet';
 import { useNotify, useSessionVersion } from '../common';
 import type { PickupTarget } from './Pickup';
@@ -42,6 +43,7 @@ export function Pending({
           </button>
         </div>
       )}
+      <DuplicatesCard session={session} />
       <div class="card row row--between">
         <p>
           <strong>{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}

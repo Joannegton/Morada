@@ -15,7 +15,12 @@ export const STATUS_LABEL: Record<PackageStatus, string> = {
   cancelado: 'Cancelado',
 };
 
-export type EventAction = 'recebido' | 'apto_alterado' | 'entregue' | 'devolvido' | 'cancelado';
+export type EventAction = 'recebido' | 'apto_alterado' | 'entregue' | 'devolvido' | 'cancelado' | 'reparo';
+
+/** Detalhe do evento gravado pelo Reparar quando a assinatura da entrega estava ilegível e foi apagada. */
+export const SIGNATURE_LOST_DETAIL = 'assinatura perdida (reparo)';
+/** Texto exato do evento 'reparo' que permite uma entrega sem assinatura (mesmo valor, usado pelo sync). */
+export const REPAIR_SIGNATURE_DETAIL = SIGNATURE_LOST_DETAIL;
 
 /** Trilha de auditoria: toda mudança fica registrada com data e porteiro(a). */
 export interface PackageEvent {
@@ -40,6 +45,10 @@ export interface PackageRecord {
   pickedUpBy?: string;
   signatureId?: string;
   closedReason?: string;
+  /** Assinaturas de baixas concorrentes que perderam o merge (sincronização). Ordenado, sem repetição. */
+  extraSignatureIds?: string[];
+  /** SHA-256 (hex, 64) do PNG de cada assinatura (id -> hash), calculado fora do domínio. Obrigatório no envelope de sync. */
+  signatureHashes?: Record<string, string>;
   events: PackageEvent[];
 }
 
@@ -52,6 +61,12 @@ export interface Settings {
   lastBackupAt?: string;
   /** Aptos válidos do condomínio, como "BLOCO|APTO" (só números, nenhum dado de morador). Ausente = sem lista. */
   unitList?: string[];
+  /**
+   * Identidade da versão dos ajustes do condomínio (retenção, trava, lista de aptos) para a sincronização:
+   * quando foi editada e por qual aparelho (ausente = este aparelho). Sem sincronização, não é usada.
+   */
+  condoUpdatedAt?: string;
+  condoDeviceId?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -60,3 +75,24 @@ export const DEFAULT_SETTINGS: Settings = {
   lastOperator: '',
   autoLockMinutes: 5,
 };
+
+/** Piso da retenção compartilhada entre aparelhos (dias). */
+export const MIN_SYNC_RETENTION_DAYS = 30;
+
+/** Ajustes do condomínio que sincronizam (os do aparelho ficam em Settings). */
+export interface CondoSettings {
+  retentionDays: number;
+  autoLockMinutes: number;
+  /** "BLOCO|APTO". Ausente = sem lista. */
+  unitList?: string[];
+  updatedAt: string;
+}
+
+/** Evento de auditoria da sincronização: imutável, expurgado com mais de 365 dias. */
+export interface AuditEvent {
+  type: string;
+  at: string;
+  by: string;
+  deviceLabel: string;
+  targetLabel?: string;
+}

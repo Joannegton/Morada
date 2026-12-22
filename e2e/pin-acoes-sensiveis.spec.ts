@@ -21,6 +21,8 @@ async function receberEncomenda(page: Page, codigo = 'BR123456789XX', apto = '10
   await page.getByText('Etiqueta não lê? Digite o código').click();
   await page.getByPlaceholder('Código da etiqueta').fill(codigo);
   await page.getByRole('button', { name: 'Usar' }).click();
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill seguinte.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
   await page.getByLabel('Apartamento').fill(apto);
   await page.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByText('Recebidas hoje:')).toContainText('1');
@@ -40,7 +42,7 @@ test('trocar PIN: atual errado é rejeitado, certo troca e o antigo deixa de val
   await expect(c.getByPlaceholder('Repita o novo PIN')).toHaveValue(NOVO_PIN);
 
   await tentar(c, 'Trocar PIN', PIN);
-  await expect(page.getByRole('status')).toContainText('PIN alterado. Backups antigos continuam com o PIN antigo.');
+  await expect(page.getByRole('status')).toContainText('PIN alterado. Backups antigos continuam abrindo com o PIN antigo, mas não leem dados novos.');
   await expect(c.getByPlaceholder('Novo PIN', { exact: true })).toHaveValue('');
   await expect(c.getByPlaceholder('Repita o novo PIN')).toHaveValue('');
 

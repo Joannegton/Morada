@@ -17,7 +17,11 @@ export interface ContactRecord {
   unit: string;
   entries: ContactEntry[];
   updatedAt: string;
+  /** Aparelho que fez esta versão, quando ela veio da sincronização; ausente = este aparelho. */
+  deviceId?: string;
 }
+
+import { UUID_RE } from './uuid';
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -49,9 +53,9 @@ const badRecord = (field: string): UserError => new UserError(`Contato inválido
 /** Leitura estrita do que sai do cofre ou do backup: já tem de estar na forma normalizada. */
 export function parseContactRecord(raw: unknown): ContactRecord {
   if (!isRecord(raw)) throw badRecord('registro');
-  const allowed = ['id', 'block', 'unit', 'entries', 'updatedAt'];
+  const allowed = ['id', 'block', 'unit', 'entries', 'updatedAt', 'deviceId'];
   if (Object.keys(raw).some((k) => !allowed.includes(k))) throw badRecord('campos');
-  const { id, block, unit, entries, updatedAt } = raw;
+  const { id, block, unit, entries, updatedAt, deviceId } = raw;
   if (typeof id !== 'string' || id.length === 0 || id.length > 64) throw badRecord('id');
   if (typeof block !== 'string' || normalizeBlock(block) !== block) throw badRecord('bloco');
   if (typeof unit !== 'string' || unit.length === 0 || normalizeUnit(unit) !== unit) throw badRecord('apartamento');
@@ -69,7 +73,8 @@ export function parseContactRecord(raw: unknown): ContactRecord {
     if (typeof e.label !== 'string' || e.label.length === 0 || cleanLabel(e.label) !== e.label) throw badRecord('rótulo');
     parsed.push({ phone: e.phone, label: e.label });
   }
-  return { id, block, unit, entries: parsed, updatedAt };
+  if (deviceId !== undefined && (typeof deviceId !== 'string' || !UUID_RE.test(deviceId))) throw badRecord('aparelho');
+  return { id, block, unit, entries: parsed, updatedAt, ...(deviceId !== undefined && { deviceId }) };
 }
 
 /** Um registro por apartamento: em caso de duplicados (abas concorrentes), fica o de updatedAt mais recente. */

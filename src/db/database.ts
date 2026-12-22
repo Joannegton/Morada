@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { Bytes, VaultHeader } from '../crypto/vault';
+import type { Bytes, EncryptedBlob, VaultHeader } from '../crypto/vault';
+import type { RemovedNotice } from '../domain/sync-config';
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 
@@ -15,23 +16,71 @@ export interface LockoutState {
   lockedUntil: number;
 }
 
+/** Marca de que a migração do cofre não roda sozinha: há registros corrompidos. Sem dado pessoal. */
+export interface MigrationBlocked {
+  reason: 'corrupt';
+  count: number;
+}
+
+/**
+ * Estado de sincronização de um item (chave = rid em hex). Só metadado técnico em claro; tudo o que identifica
+ * o item (tipo, id, datas em que este aparelho o viu) fica em `info`, cifrado.
+ */
+export interface SyncEntry {
+  /** Rev do servidor que este aparelho conhece (0 = nunca enviado/visto). */
+  rev: number;
+  dirty: boolean;
+  /** Soma 1 a cada gravação local: o envio só limpa `dirty` se o valor não mudou no meio (4.5). */
+  gen?: number;
+  /** O servidor recusou este item: só volta a ser enviado depois de uma nova gravação local. */
+  rejected?: true;
+  /** Impressão do último conteúdo enviado: o mesmo conteúdo não sobe de novo (evita laço entre aparelhos). */
+  sent?: string;
+  /** Rev do servidor em que `sent` foi aceito: só com a mesma rev atual o reenvio é dispensado. */
+  sentRev?: number;
+  /** Rev em que este item já foi contado como suspeito (um resync não conta de novo a mesma versão). */
+  susRev?: number;
+  /** Id expurgado: lembrado até o GC dos tombstones do servidor (90 dias). */
+  tomb?: true;
+  info?: EncryptedBlob;
+}
+
+/** Marca gravada quando a sincronização acaba sem PIN à mão: o próximo desbloqueio gera o M local novo (N14). */
+export interface MasterRenewalMark {
+  pending: true;
+}
+
 export interface PortariaSchema extends DBSchema {
   meta: {
-    key: 'vault' | 'lockout' | 'settings';
-    value: VaultHeader | LockoutState | StoredRecord;
+    key:
+      | 'vault'
+      | 'lockout'
+      | 'settings'
+      | 'migrationBlocked'
+      | 'sync-config'
+      | 'sync-removed'
+      | 'master-renewal'
+      | 'pending-activation'
+      | `audit:${string}`
+      | `quarantine:${string}`
+      | `prev:${string}`;
+    value: VaultHeader | LockoutState | StoredRecord | MigrationBlocked | RemovedNotice | MasterRenewalMark;
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
   contacts: { key: string; value: StoredRecord };
+  /** Estado de sincronização por rid (hex). Vazio enquanto o aparelho não sincroniza. */
+  sync: { key: string; value: SyncEntry };
 }
 
 export type Db = IDBPDatabase<PortariaSchema>;
+export type MetaKey = PortariaSchema['meta']['key'];
 
 export const DB_NAME = 'portaria-encomendas';
 
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
-/** Abre (e migra, por versão, sem tocar nos dados) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
+/** Abre (e migra o esquema, por versão, sem tocar nos registros) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
 export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => void } = {}): Promise<Db> {
   return openDB<PortariaSchema>(name, DB_VERSION, {
     upgrade(db, oldVersion) {
@@ -42,6 +91,10 @@ export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => v
       }
       if (oldVersion < 2) {
         db.createObjectStore('contacts', { keyPath: 'id' });
+      }
+      if (oldVersion < 3) {
+        db.createObjectStore('sync');
+        // Cofre v1 existente: a migração para o v2 roda no próximo desbloqueio (cabeçalho com version 1). O upgrade não toca nos registros.
       }
     },
     blocked() {
@@ -68,8 +121,9 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
  * A trava não é reentrante; pegá-la aqui de novo travaria a própria aba.
  */
 export async function wipe(db: Db): Promise<void> {
-  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts'], (tx, add) => {
+  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'sync'], (tx, add) => {
     add(tx.objectStore('meta').clear());
+    add(tx.objectStore('sync').clear());
     add(tx.objectStore('packages').clear());
     add(tx.objectStore('signatures').clear());
     add(tx.objectStore('contacts').clear());

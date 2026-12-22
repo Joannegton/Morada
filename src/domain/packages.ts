@@ -6,6 +6,7 @@ export const LIMITS = { unit: 10, block: 10, name: 80, reason: 200, operator: 60
 /** Texto livre: remove caracteres de controle, junta espaços e corta no limite. */
 export function cleanText(value: string, max: number): string {
   return value
+    .replace(/[\p{Cf}\u0080-\u009f]/gu, '')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
