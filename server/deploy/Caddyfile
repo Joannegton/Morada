@@ -1,0 +1,53 @@
+# Única porta de entrada (80 e 443). TLS automático (Let's Encrypt) para o domínio de SITE_ADDRESS.
+{
+	# Sem API administrativa do Caddy (por padrão ela escuta em localhost:2019 dentro do container).
+	admin off
+	# Sem e-mail: o certificado é emitido igual (só não chegam avisos de expiração; o Caddy renova sozinho).
+	# Log do Caddy sem IP, sem URL e sem cabeçalhos (2.7): só o que o operador precisa para diagnosticar.
+	log {
+		output stderr
+		level WARN
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>uri delete
+				request>headers delete
+				request>tls delete
+			}
+		}
+	}
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
+	}
+}
+
+{$SITE_ADDRESS:localhost} {
+	# O push da API aceita 2 MiB; 4 MiB é o teto de qualquer rota (a API ainda aplica o dela).
+	request_body {
+		max_size 4MiB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# Só a API pública. O listener administrativo (ADMIN_PORT) nem está nesta rede.
+	@api path /healthz /v1/*
+	handle @api {
+		reverse_proxy api:8080 {
+			# O IP do cliente é o que o Caddy viu: nunca um cabeçalho do Cloudflare vindo de fora.
+			header_up -CF-Connecting-IP
+		}
+	}
+	handle {
+		respond "not found" 404
+	}
+}

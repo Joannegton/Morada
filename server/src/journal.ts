@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, type FileHandle } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Db, Queryable } from './db.ts';
 import { sha256 } from './util.ts';
 
@@ -31,6 +31,14 @@ function seal(prevH: Buffer, obj: Record<string, unknown>): { line: string; h: B
   return { line: `${base.slice(0, -1)},"h":"${h.toString('hex')}"}\n`, h };
 }
 
+/** Uma linha do diário, sem o `h`. Os demais campos dependem do tipo (ver `JournalEvent`). */
+export interface JournalEntry {
+  seq: number;
+  phase: 'intent' | 'commit';
+  tx: string;
+  [field: string]: unknown;
+}
+
 export interface JournalCheck {
   ok: boolean;
   lines: number;
@@ -38,6 +46,10 @@ export interface JournalCheck {
   lastH: Buffer;
   /** tx com `intent` e sem `commit` (a API caiu entre o COMMIT e a linha `commit`, ou o COMMIT falhou). */
   uncommitted: string[];
+  /** Linhas válidas (o prefixo íntegro), já interpretadas: usado pela restauração. */
+  entries: JournalEntry[];
+  /** Bytes (UTF-8) do prefixo íntegro, com o `\n` de cada linha. */
+  validBytes: number;
   /** 1-based; presente quando ok=false. */
   brokenLine?: number;
   error?: string;
@@ -45,7 +57,7 @@ export interface JournalCheck {
 
 /** Recalcula a cadeia linha a linha. Texto vazio é um diário válido e novo. */
 export function verifyJournalText(text: string): JournalCheck {
-  const res: JournalCheck = { ok: true, lines: 0, lastSeq: 0, lastH: ZERO_H, uncommitted: [] };
+  const res: JournalCheck = { ok: true, lines: 0, lastSeq: 0, lastH: ZERO_H, uncommitted: [], entries: [], validBytes: 0 };
   if (text === '') return res;
   const fail = (line: number, error: string): JournalCheck => ({ ...res, ok: false, brokenLine: line, error });
   if (!text.endsWith('\n')) return fail(text.split('\n').length, 'última linha incompleta');
@@ -72,6 +84,8 @@ export function verifyJournalText(text: string): JournalCheck {
       if (!open.delete(obj.tx)) return fail(n, 'commit sem intent');
     } else return fail(n, 'fase desconhecida');
     prevH = h;
+    res.entries.push(obj as JournalEntry);
+    res.validBytes += Buffer.byteLength(raw, 'utf8') + 1;
     res.lastSeq = obj.seq;
     res.lines = n;
     res.lastH = h;
@@ -89,6 +103,11 @@ export async function verifyJournalFile(path: string): Promise<JournalCheck> {
     throw err;
   }
   return verifyJournalText(text);
+}
+
+/** Marca gravada ao lado do diário pelo `restore.sh` antes do `pg_restore`: a API não sobe enquanto ela existir. */
+export function restorePendingPath(journalPath: string): string {
+  return join(dirname(journalPath), 'restore-pending');
 }
 
 export class JournalError extends Error {
@@ -267,7 +286,11 @@ export async function journaled<T>(
   const events: JournalEvent[] = [];
   const result = await db.transaction(async (tx) => {
     const r = await fn(tx, (e) => events.push(e));
-    if (events.length > 0) await journal.intent(txId, events);
+    if (events.length > 0) {
+      await journal.intent(txId, events);
+      // Mesma transação do `intent`: o banco nunca fica com um `seq` maior que o do diário (vale na restauração).
+      await tx.query('UPDATE journal_state SET seq = GREATEST(seq, $1::bigint)', [journal.lastSeq]);
+    }
     return r;
   });
   if (events.length > 0) await journal.commit(txId);

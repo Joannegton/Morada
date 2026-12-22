@@ -49,36 +49,10 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - cancelar não descarta M′ se a rotação foi aplicada;
   - aparelho revogado com o M antigo não decifra blobs novos;
   - os outros aparelhos repareiam sem perder mudanças.
-- [ ] **ID-041 Operação e documentação** (M). Inclui:
-  - **da revisão do ID-034:** ao tirar a porta 8080 do host, o escritor único do diário fica garantido só pelo advisory lock (`writer-lock.ts`); manter `ADMIN_PORT` sem publicar e documentar `ADMIN_SECRET_PATH` (tmpfs) e o /24 de IPv4 nos limites de 1 h;
-  - Caddy; backup `0700`/`0600` com rotação;
-  - volume do diário separado (`0600`); **cópia horária opcional do diário para fora do host**;
-  - **`restore.sh`:** confere a cadeia e mostra `seq` e data; reaplica `token-revoked` com `intent`; reaplica `recovery-*` e `key-id` só com `commit` (grava `key_id` e `last_rotation_id`); faz `UPDATE cli_codes SET used=true`; troca o epoch; cai no modo sem diário por condomínio quando há `intent` sem `commit` ou quando o diário veio de backup;
-  - Postgres sem logs com IP; digest das imagens;
-  - guia de exposição e de restauração;
-  - README (2.4, 2.7); nova redação do CLAUDE.md.
-
-  *Aceite:*
-  - o guia leva até `/healthz` verde;
-  - **revogações e rotações:**
-    - dump anterior a uma revogação + diário → token continua recusado;
-    - dump anterior a uma rotação + diário → `key_id` e `last_rotation_id` atuais, records antigos apagados, aparelhos reenviam;
-  - **código de recuperação e da CLI:**
-    - **troca de código depois do dump + diário → vale o código novo, o antigo é recusado**;
-    - **código da CLI emitido antes do dump é recusado depois da restauração**;
-  - **rotação pendente + restauração:**
-    - **com o `commit` da rotação no diário, `GET /v1/rotation/:id` = 200 e o aparelho conclui**;
-    - **sem `commit`, o condomínio vai para o modo sem diário e o aparelho recadastra com o M ativo, descartando M′ depois de `GET` = 404**;
-  - **diário com problema:**
-    - **`intent` de `recovery-*` sem `commit` → modo sem diário naquele condomínio**;
-    - **cadeia adulterada → o `restore.sh` para e mostra o último `seq` válido**;
-    - **diário restaurado de backup (mais antigo) → os clientes que viram um `jseq` maior suspendem**;
-    - restauração sem diário → todos revogados com `reason=restore`, código apagado, `reenroll` funciona com zero aparelhos ativos;
-  - permissões conferidas;
-  - documentação atualizada.
 
 ## Feito
 - [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
+- [x] **ID-041 Operação e documentação** — branch feature/id-041-operacao (Caddy, backup, `restore.sh` + `restore-journal`, guia de operação, README e CLAUDE.md)
 - [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)
 - [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)
 - [x] **ID-036 App: motor de sincronização + ativação** — branch feature/id-036-motor-sync (e2e com dois navegadores fica no ID-037)

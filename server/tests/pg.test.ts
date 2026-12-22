@@ -13,7 +13,7 @@ const REAL_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
 const skip = !url && 'TEST_DATABASE_URL não definida';
 
 // Derruba só as tabelas (não o schema): preserva os privilégios padrão dos papéis.
-const RESET = 'DROP TABLE IF EXISTS security_events, pairings, records, devices, condos, cli_codes, schema_migrations CASCADE';
+const RESET = 'DROP TABLE IF EXISTS security_events, pairings, records, devices, condos, cli_codes, journal_state, schema_migrations CASCADE; DROP FUNCTION IF EXISTS journal_state_monotonic()';
 
 test('adaptador pg: migrations, idempotência, rollback e lock entre instâncias', { skip }, async () => {
   const a = createPgDb(url!);
@@ -23,7 +23,7 @@ test('adaptador pg: migrations, idempotência, rollback e lock entre instâncias
 
     // Duas instâncias subindo ao mesmo tempo: o esquema é aplicado uma única vez.
     const [r1, r2] = await Promise.all([runMigrations(a, REAL_DIR), runMigrations(b, REAL_DIR)]);
-    assert.deepEqual([...r1, ...r2], [1, 2, 3]);
+    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6]);
     assert.deepEqual(await runMigrations(a, REAL_DIR), []);
 
     await assert.rejects(

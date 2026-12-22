@@ -1,11 +1,12 @@
 import { fileURLToPath } from 'node:url';
+import { existsSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import { createAdminServer, writeAdminSecret } from './admin-server.ts';
 import { createApp, consoleLogger } from './app.ts';
 import { acquireWriterLock } from './writer-lock.ts';
 import { ConfigError, loadConfig, type Config } from './config.ts';
 import { createPgDb } from './db-pg.ts';
-import { Journal } from './journal.ts';
+import { Journal, restorePendingPath } from './journal.ts';
 import { parseCidrs } from './ratelimit.ts';
 import { runMigrations } from './migrate.ts';
 import { buildRoutes } from './routes.ts';
@@ -35,6 +36,13 @@ try {
   config = loadConfig(process.env);
 } catch (err) {
   log.error(err instanceof ConfigError ? err.message : 'Falha ao ler a configuração');
+  process.exit(1);
+}
+
+// Falha fechada: o restore.sh grava esta marca antes do pg_restore e só um restore-journal bem-sucedido a remove.
+// Com ela, o banco pode estar restaurado sem a reaplicação do diário (tokens revogados ressuscitados): não sobe.
+if (existsSync(restorePendingPath(config.journalPath))) {
+  log.error('restauração incompleta (marca restore-pending ao lado do diário): NÃO suba a API. Rode de novo: docker compose run --rm --no-deps api node src/cli.ts restore-journal (ou --sem-diario), ou sh restore.sh com o dump');
   process.exit(1);
 }
 
