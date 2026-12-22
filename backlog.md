@@ -5,7 +5,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 ## A fazer
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
-- [ ] **ID-042 e2e instáveis sob carga** (manutenção) — `resumo.spec.ts`, `lista-aptos.spec.ts` e `historico-busca.spec.ts` falham ocasionalmente quando a máquina está ocupada (vários agentes rodando) e passam isolados. Investigar esperas implícitas/relógio e tornar determinísticos. Esforço: P **Prioridade:** já atinge `mesmo-apto`, `lista-aptos`, `historico-busca` e `resumo` em quase toda rodada completa do e2e (observado no ID-037).
 
   *Aceite:*
   - código de uso único;
@@ -84,6 +83,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)
 - [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)
 - [x] **ID-036 App: motor de sincronização + ativação** — branch feature/id-036-motor-sync (e2e com dois navegadores fica no ID-037)
 - [x] **ID-035 App: origem da API, CSP e transporte** — branch feature/id-035-app-transporte

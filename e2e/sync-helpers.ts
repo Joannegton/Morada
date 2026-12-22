@@ -45,7 +45,9 @@ export async function receber(page: Page, codigo: string, apto: string): Promise
   await page.getByText('Etiqueta não lê? Digite o código').click();
   await page.getByPlaceholder('Código da etiqueta').fill(codigo);
   await page.getByRole('button', { name: 'Usar' }).click();
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill seguinte.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
   await page.getByLabel('Apartamento').fill(apto);
   await page.getByRole('button', { name: 'Salvar' }).click();
-  await expect(page.getByText('Recebidas hoje:')).toBeVisible();
+  await expect(page.locator('section.notice')).toContainText(`Apto ${apto}`);
 }

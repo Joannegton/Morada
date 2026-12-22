@@ -15,6 +15,9 @@ export const E2E_SYNC_ORIGIN = 'https://sync.e2e.test';
 export default defineConfig({
   testDir: 'e2e',
   fullyParallel: true,
+  // PBKDF2 (600k iterações) e vários navegadores disputando CPU: margem para os passos pesados.
+  timeout: 60_000,
+  expect: { timeout: 15_000 },
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',

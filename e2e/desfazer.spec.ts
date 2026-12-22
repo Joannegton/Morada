@@ -4,9 +4,12 @@ import { criarPinEOperador } from './helpers';
 async function receber(page: Page, codigo: string, apto: string) {
   await page.getByRole('button', { name: /Receber/ }).click();
   const detalhes = page.getByText('Etiqueta não lê? Digite o código');
-  if (await detalhes.isVisible()) await detalhes.click();
+  await expect(detalhes).toBeVisible();
+  if (!(await page.getByPlaceholder('Código da etiqueta').isVisible())) await detalhes.click();
   await page.getByPlaceholder('Código da etiqueta').fill(codigo);
   await page.getByRole('button', { name: 'Usar' }).click();
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill seguinte.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
   await page.getByLabel('Apartamento').fill(apto);
   await page.getByLabel('Bloco').fill('A');
   await page.getByRole('button', { name: 'Salvar' }).click();

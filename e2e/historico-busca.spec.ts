@@ -6,10 +6,13 @@ async function receber(page: Page, codigo: string, apto: string, bloco: string) 
   await page.getByText('Etiqueta não lê? Digite o código').click();
   await page.getByPlaceholder('Código da etiqueta').fill(codigo);
   await page.getByRole('button', { name: 'Usar' }).click();
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill seguinte.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
   await page.getByLabel('Apartamento').fill(apto);
   await page.getByLabel('Bloco').fill(bloco);
   await page.getByRole('button', { name: 'Salvar' }).click();
-  await expect(page.getByText(/Bl\. .* · Apto/).first()).toBeVisible();
+  // Espera o painel deste pacote: o toast do anterior (3 s) também casaria com /Bl. · Apto/.
+  await expect(page.locator('section.notice')).toContainText(`Bl. ${bloco} · Apto ${apto}`);
 }
 
 test('histórico: busca por quem retirou e filtro por bloco', async ({ page }) => {
