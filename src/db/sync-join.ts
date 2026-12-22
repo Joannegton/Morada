@@ -5,7 +5,7 @@ import { SyncAbortedError, SyncApiError, SyncAuthError, SyncRateLimitedError, Sy
 import { toBase64Url } from '../domain/base64url';
 import { checkPairingQr } from '../domain/pairing-qr';
 import { condoShortId, parseClaimResponse, parsePairingPayload, parsePairingResult, type PairingPayload, type PairingResult } from '../domain/pairing-wire';
-import type { SyncConfig } from '../domain/sync-config';
+import type { PendingAudit, SyncConfig } from '../domain/sync-config';
 import { syncPinProblem } from '../domain/sync-pin';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { readVaultHeader, type Db } from './database';
@@ -197,115 +197,164 @@ export async function startJoin(db: Db, deps: JoinDeps, args: { qrText: string; 
       payload.m.fill(0); // só a conferência; M volta a ser aberto em `create`
       cancelled(signal);
       held.result = result;
-      const deadline = clock().getTime() + PIN_WINDOW_MS;
-      /** Depois do commit da recifragem o aparelho é membro de verdade: desistir não mexe mais em nada. */
-      let committed = false;
-      const discard = async (): Promise<void> => {
-        if (committed) return;
-        held.wrap = null;
-        held.result = null;
-        await leaveServer();
-      };
-      return {
-        condoLabel: condoShortId(result.condoId),
-        expiresAt: deadline,
-        discard,
-        async create(pin, createSignal) {
-          if (args.withData) throw new UserError('Use a entrada com dados.');
-          if (!held.result) throw new UserError(EXPIRED_TEXT);
-          if (clock().getTime() > deadline) {
-            await discard();
-            throw new UserError(EXPIRED_TEXT);
-          }
-          const pinProblem = validateNewPin(pin) ?? syncPinProblem(pin);
-          if (pinProblem) throw new UserError(pinProblem);
-          cancelled(createSignal);
-          const again = await openPayload(held.result);
-          if (!again) {
-            await leaveServer();
-            throw new UserError(MISMATCH_TEXT);
-          }
-          try {
-            const vault = await createVaultFromMaster(pin, again.m);
-            const cfg: SyncConfig = {
-              v: 1,
-              condoId: result.condoId,
-              deviceId: myDeviceId,
-              token,
-              epoch: result.epoch,
-              cursor: 0,
-              jseq: jseq ?? 0,
-              apiOrigin: deps.origin,
-              suspicious: 0,
-            };
-            const sealed = await sealSyncConfig(vault.keys.data, cfg);
-            cancelled(createSignal);
-            const coord = deps.coord ?? browserCoordinator();
-            await coord.withWriteLock(async () => {
-              cancelled(createSignal); // conferido de novo já dentro da trava, imediatamente antes de gravar
-              if (await readVaultHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
-              cancelled(createSignal);
-              const tx = db.transaction('meta', 'readwrite');
-              await Promise.all([tx.store.put(vault.header, 'vault'), tx.store.put(sealed, 'sync-config'), tx.done]);
-            });
-            coord.announce('created');
-            // Rótulo é só conforto: não segura a entrada (o transporte tem prazo próprio).
-            void sendLabel({ syncKeys: () => ({ data: vault.keys.data, keyId: vault.keys.keyId }) }, deps, cfg);
-            return vault.keys;
-          } finally {
-            again.m.fill(0);
-          }
-        },
-        async joinWithData(session, j) {
-          if (!args.withData) throw new UserError('Este aparelho está vazio: crie o PIN.');
-          if (!held.result) throw new UserError(EXPIRED_TEXT);
-          if (clock().getTime() > deadline) {
-            await discard();
-            throw new UserError(EXPIRED_TEXT);
-          }
-          cancelled(j.signal);
-          const again = await openPayload(held.result);
-          if (!again) {
-            await leaveServer();
-            throw new UserError(MISMATCH_TEXT);
-          }
-          const cfg: SyncConfig = {
-            v: 1,
-            condoId: result.condoId,
-            deviceId: myDeviceId,
-            token,
-            epoch: result.epoch,
-            cursor: 0,
-            jseq: jseq ?? 0,
-            apiOrigin: deps.origin,
-            suspicious: 0,
-            joinReview: { retentionDays: session.settings.retentionDays },
-          };
-          try {
-            // PIN, backup e recifragem: falha antes do commit não altera nada e deixa tentar de novo.
-            await session.joinCondoWithData(j.pin, again.m, cfg, {
-              saveBackup: async (backup) => {
-                cancelled(j.signal);
-                await j.saveBackup(backup);
-              },
-              // Síncrono, dentro da transação, imediatamente antes do commit: cancelar ou vencer o prazo aqui ainda vale.
-              beforeCommit: () => {
-                cancelled(j.signal);
-                if (clock().getTime() > deadline) throw new UserError(EXPIRED_TEXT);
-              },
-            });
-          } catch (e) {
-            if (e instanceof UserError && e.message === EXPIRED_TEXT) await discard();
-            throw e;
-          } finally {
-            again.m.fill(0);
-          }
-          committed = true;
+      return joinReceived({
+        db,
+        deps,
+        withData: args.withData === true,
+        token,
+        deviceId: myDeviceId,
+        condoId: result.condoId,
+        epoch: result.epoch,
+        jseq,
+        open: () => (held.result ? openPayload(held.result) : Promise.resolve(null)),
+        live: () => held.result !== null,
+        leaveServer,
+        release: () => {
           held.wrap = null;
           held.result = null;
-          void sendLabel(session, deps, cfg);
         },
+      });
+    },
+  };
+}
+
+/** O que `joinReceived` precisa de quem abriu o resultado (pareamento por QR ou código de recuperação). */
+export interface ReceivedEnv {
+  db: Db;
+  deps: JoinDeps;
+  /** Aparelho com dados (ID-038): o passo final é `joinWithData`, e `create` é recusado. */
+  withData: boolean;
+  /** Token deste aparelho no servidor (já ativo ou confirmado). */
+  token: string;
+  deviceId: string;
+  condoId: string;
+  epoch: string;
+  jseq: number | null;
+  /** Abre o blob de novo e confere tudo; quem chama zera `m`. null: não confere (ou já foi solto). */
+  open(): Promise<PairingPayload | null>;
+  /** Auditoria a gravar quando houver sessão (entrada com o código de recuperação). */
+  pendingAudit?: PendingAudit;
+  /** O resultado ainda está na memória? */
+  live(): boolean;
+  leaveServer(): Promise<void>;
+  /** Solta chave e blob da memória. */
+  release(): void;
+}
+
+/**
+ * Terceiro tempo da entrada (identificador do condomínio, prazo do PIN, `create` e `joinWithData`), igual para o QR e para
+ * o código de recuperação. O M só aparece em bytes dentro de `open()`, e quem recebe o zera.
+ */
+export function joinReceived(env: ReceivedEnv): JoinReceived {
+  const { db, deps, token, deviceId: myDeviceId, jseq } = env;
+  const clock = deps.now ?? (() => new Date());
+  const deadline = clock().getTime() + PIN_WINDOW_MS;
+  /** Depois do commit da recifragem o aparelho é membro de verdade: desistir não mexe mais em nada. */
+  let committed = false;
+  const discard = async (): Promise<void> => {
+    if (committed) return;
+    env.release();
+    await env.leaveServer();
+  };
+  return {
+    condoLabel: condoShortId(env.condoId),
+    expiresAt: deadline,
+    discard,
+    async create(pin, createSignal) {
+      if (env.withData) throw new UserError('Use a entrada com dados.');
+      if (!env.live()) throw new UserError(EXPIRED_TEXT);
+      if (clock().getTime() > deadline) {
+        await discard();
+        throw new UserError(EXPIRED_TEXT);
+      }
+      const pinProblem = validateNewPin(pin) ?? syncPinProblem(pin);
+      if (pinProblem) throw new UserError(pinProblem);
+      cancelled(createSignal);
+      const again = await env.open();
+      if (!again) {
+        await env.leaveServer();
+        throw new UserError(MISMATCH_TEXT);
+      }
+      try {
+        const vault = await createVaultFromMaster(pin, again.m);
+        const cfg: SyncConfig = {
+          v: 1,
+          condoId: env.condoId,
+          deviceId: myDeviceId,
+          token,
+          epoch: env.epoch,
+          cursor: 0,
+          jseq: jseq ?? 0,
+          apiOrigin: deps.origin,
+          suspicious: 0,
+          ...(env.pendingAudit && { pendingAudit: env.pendingAudit }),
+        };
+        const sealed = await sealSyncConfig(vault.keys.data, cfg);
+        cancelled(createSignal);
+        const coord = deps.coord ?? browserCoordinator();
+        await coord.withWriteLock(async () => {
+          cancelled(createSignal); // conferido de novo já dentro da trava, imediatamente antes de gravar
+          if (await readVaultHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
+          cancelled(createSignal);
+          const tx = db.transaction('meta', 'readwrite');
+          await Promise.all([tx.store.put(vault.header, 'vault'), tx.store.put(sealed, 'sync-config'), tx.done]);
+        });
+        coord.announce('created');
+        // Rótulo é só conforto: não segura a entrada (o transporte tem prazo próprio).
+        void sendLabel({ syncKeys: () => ({ data: vault.keys.data, keyId: vault.keys.keyId }) }, deps, cfg);
+        return vault.keys;
+      } finally {
+        again.m.fill(0);
+      }
+    },
+    async joinWithData(session, j) {
+      if (!env.withData) throw new UserError('Este aparelho está vazio: crie o PIN.');
+      if (!env.live()) throw new UserError(EXPIRED_TEXT);
+      if (clock().getTime() > deadline) {
+        await discard();
+        throw new UserError(EXPIRED_TEXT);
+      }
+      cancelled(j.signal);
+      const again = await env.open();
+      if (!again) {
+        await env.leaveServer();
+        throw new UserError(MISMATCH_TEXT);
+      }
+      const cfg: SyncConfig = {
+        v: 1,
+        condoId: env.condoId,
+        deviceId: myDeviceId,
+        token,
+        epoch: env.epoch,
+        cursor: 0,
+        jseq: jseq ?? 0,
+        apiOrigin: deps.origin,
+        suspicious: 0,
+        joinReview: { retentionDays: session.settings.retentionDays },
+        ...(env.pendingAudit && { pendingAudit: env.pendingAudit }),
       };
+      try {
+        // PIN, backup e recifragem: falha antes do commit não altera nada e deixa tentar de novo.
+        await session.joinCondoWithData(j.pin, again.m, cfg, {
+          saveBackup: async (backup) => {
+            cancelled(j.signal);
+            await j.saveBackup(backup);
+          },
+          // Síncrono, dentro da transação, imediatamente antes do commit: cancelar ou vencer o prazo aqui ainda vale.
+          beforeCommit: () => {
+            cancelled(j.signal);
+            if (clock().getTime() > deadline) throw new UserError(EXPIRED_TEXT);
+          },
+        });
+      } catch (e) {
+        if (e instanceof UserError && e.message === EXPIRED_TEXT) await discard();
+        throw e;
+      } finally {
+        again.m.fill(0);
+      }
+      committed = true;
+      env.release();
+      void sendLabel(session, deps, cfg);
     },
   };
 }

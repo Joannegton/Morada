@@ -243,12 +243,19 @@ Aparelho que **já tem dados** entra pelo mesmo pareamento, em Ajustes > Entrar 
 - **Formato.** `R` são 16 bytes aleatórios, em base32 Crockford: 26 caracteres + 2 de verificação, em grupos de 4. Derivações: `Kr = HKDF(R,"pe:recovery-wrap:v1")` e `auth = HKDF(R,"pe:recovery-auth:v1")`. Blob: `AES-GCM(Kr, {M, condoId, apiOrigin}, AAD "recovery:v1:<condoId>")`, até 512 B.
 - **Regra única de `PUT /v1/condo/recovery`:**
   - **com `currentAuth`**: aceito se `currentAuth` confere com o código atual (troca);
-  - **sem `currentAuth`**: aceito **só se** `recovery_auth_hash IS NULL` **e** o ator é `recovery_reset_device`. Ao gravar, o servidor zera `recovery_reset_device`.
+  - **sem `currentAuth`**: aceito **só se** `recovery_auth_hash IS NULL` **e** o ator é `recovery_reset_device`. Ao gravar, o servidor zera `recovery_reset_device`. Se o ator não é o `recovery_reset_device`, responde `403 recovery_not_reset_device` (distinto de `recovery_auth_required`, que quer dizer "já há código, mande o atual");
+  - **idempotente**: se `authHash` e `blob` são iguais aos gravados, responde `204` sem diário e sem evento (a resposta anterior se perdeu e o app repete);
+  - **mesmo `authHash` com outro blob**: `400` (o servidor nunca grava hash sem blob).
 - **Diário (R1):** todo PUT aceito grava `recovery-set {hash, blob}` e, se for uma troca, também `recovery-retired {hash antigo}`. O `cli.ts reset-recovery` grava `recovery-retired` do código vigente, se houver.
 - **Quem pode ser `recovery_reset_device`:** o criador do condomínio (3.4), o aparelho que acabou de usar o código, ou um aparelho indicado pela CLI `node src/cli.ts reset-recovery <condoId> <deviceId>`. Se esse aparelho for revogado, **só a CLI reabre**.
-- **Uso do código.** `POST /v1/recovery/claim {auth, tokenHash}`. Roda numa transação com `FOR UPDATE`; o hash é relido sob o lock, então dois usos simultâneos do mesmo código têm um só vencedor. O `blob` fica `NULL` junto com o hash. O rate limit de 5/h por IP (/48) é **compartilhado** com `POST /v1/recovery/revoke`. Fica **fora do limite diário de adição** (R6): o código já é a autorização máxima e o abuso é contido pelo rate limit de 5/h por IP. O servidor cria o aparelho já ativo, grava `device-added` com `via_recovery=true` e devolve `{deviceId, condoId, epoch, keyId, blob}`. O código é **consumido**: `recovery_auth_hash = NULL` e `recovery_reset_device = novo`. No diário entra `recovery-retired`, e no banco o evento `recovery-used`. O app exige gerar um código novo antes de liberar o uso; esse código novo gera `recovery-set`.
+- **Uso do código, em duas etapas.**
+  - `POST /v1/recovery/open {auth}` (sem token) devolve `{condoId, epoch, keyId, blob}` **sem consumir nada** e sem criar aparelho. Quem tem o código recebe M (embrulhado), então cada abertura **bem-sucedida** grava o evento de segurança `recovery-opened` (`via_recovery`, sem ator, **sem diário**); tentativa com código errado não grava (não há prova de nada e encheria a lista). Limites: `RECOVERY_OPEN_PER_HOUR = 10` por IP (/48) e `RECOVERY_OPEN_PER_DAY = 10` aberturas bem-sucedidas por condomínio (429 `rate_limited` depois disso; o claim não é limitado por ele). A tela Segurança mostra "Código de recuperação consultado" e o **destaca** quando não vem seguido, no mesmo dia (ou no seguinte, por fuso), de um `recovery-used` do condomínio; ele não espera auditoria cifrada. O app abre M, confere `condoId`, `apiOrigin` e `keyId`, gera R′, sela o blob novo com R′ e **mostra R′**.
+  - `POST /v1/recovery/claim {auth, tokenHash, newAuthHash, newBlob}` (depois do "Anotei"). Numa única transação com `FOR UPDATE` (o hash é relido sob o lock, então dois usos têm um só vencedor): consome R, grava R′ **com** o blob (`recovery_reset_device = NULL`), cria o aparelho já ativo e grava os eventos `device-added` (`via_recovery`), `recovery-used` e `recovery-created`. No diário entram `recovery-retired` de R e `recovery-set` de R′, como na rotação. Responde `{deviceId, condoId, epoch, keyId}` (o app já tem o blob do `open`). `newAuthHash` deve ter 32 bytes e ser diferente do hash de R; `newBlob` até 512 B.
+  - **Idempotente:** se R já foi consumido por este mesmo pedido (o hash vigente é `newAuthHash`, o blob é `newBlob` e existe, não removido, um aparelho com este `tokenHash`), a resposta é o mesmo sucesso, sem diário e sem evento. Cobre a resposta perdida.
+  - Fica **fora do limite diário de adição** (R6): o abuso é contido pelo rate limit. **Contadores por IP separados** por rota (`open` 10/h, `claim` 5/h, `revoke` 5/h): esgotar um não bloqueia os outros.
+  - **Não existe o estado "hash sem blob".** O condomínio troca de código num único passo; se o claim falhar, R continua valendo, e se ele passar, R′ já abre.
 - **Revogar com o código.** `POST /v1/recovery/revoke {auth, deviceId}` revoga qualquer aparelho, sem limite diário. O evento é gravado com `via_recovery = true`.
-- **Exibição.** O código aparece uma vez, com **Copiar** e **Imprimir**. Texto: "Guarde lacrado com o síndico. Quem tem este código acessa todos os dados."
+- **Exibição.** O código aparece uma vez, com **Imprimir** (não há "Copiar": o código não passa pela área de transferência). Texto: "Guarde lacrado com o síndico. Quem tem este código acessa todos os dados."
 
 ### 3.7 Troca de PIN
 
@@ -401,7 +408,7 @@ CREATE TABLE security_events (
   condo_id      uuid NOT NULL REFERENCES condos ON DELETE CASCADE,
   type          text NOT NULL CHECK (type IN (
                   'device-added','device-revoked','device-left','pairing-rejected','pairing-expired',
-                  'recovery-created','recovery-changed','recovery-used','recovery-reset',
+                  'recovery-created','recovery-changed','recovery-used','recovery-reset','recovery-opened',
                   'key-rotated','condo-reenrolled','restore-applied')),
   via_recovery  boolean NOT NULL DEFAULT false,
   actor_device  uuid,
@@ -591,11 +598,12 @@ JSON = { "v":1, "kind":"pkg"|"sig"|"contact"|"condo-settings"|"audit", "id":stri
 São duas camadas, mostradas a todos os aparelhos em Sincronização → **Segurança**:
 
 1. **Servidor (`security_events`).**
-   - Grava: aparelho adicionado, revogado, saiu, recusado, expirado; código de recuperação criado, trocado, usado, reaberto pela CLI; rotação; recadastro; restauração aplicada. Inclui `via_recovery`.
+   - Grava: aparelho adicionado, revogado, saiu, recusado, expirado; código de recuperação criado, trocado, usado, reaberto pela CLI, **consultado** (`recovery-opened`: o `open` entregou o blob sem consumir o código; sem diário, no máximo 10 por dia por condomínio); rotação; recadastro; restauração aplicada. Inclui `via_recovery`.
    - Um cliente desonesto não consegue impedir que esses eventos sejam gravados.
 2. **Cifrada (`kind: "audit"`, imutável, expurgada com 365 dias).**
    - O aparelho que agiu grava `{type, at, by: operador, deviceLabel, targetLabel?}`.
    - Um evento do servidor sem o par cifrado aparece destacado: "Ação sem registro do aparelho".
+   - `recovery-opened` não tem par cifrado (quem consulta ainda não tem cofre): aparece destacado quando não vem seguido de `recovery-used` no mesmo dia.
    - Esses eventos não são autenticados por aparelho (2.6).
 
 ### 4.10 O que sincroniza
@@ -842,10 +850,11 @@ São registros com ids diferentes e não há fusão automática.
 | `POST /v1/pairings/:id/confirm` | token (criador) | `{code, deviceId, tokenHash}` | `204`; `404` (`deviceId`/`tokenHash` diferentes do reivindicado, expirado ou já confirmado); `429 add_limit` |
 | `POST /v1/pairings/:id/reject` | token (criador) | — | `204` (revoga o pendente; não conta no limite) |
 | `GET /v1/pairings/:id/result` | token pendente | — | `200 {blob, condoId, epoch, keyId}` (de novo por 1 h para o mesmo aparelho); `202` enquanto aguarda; `404`; `405` em `HEAD` |
-| `PUT /v1/condo/recovery` | token | `{authHash, blob(≤512), currentAuth?}` | `204`; `403 recovery_auth_required` |
-| `POST /v1/recovery/claim` | `auth` | `{auth, tokenHash}` | `200 {deviceId, condoId, epoch, keyId, blob}`; `404`; `429 add_limit` |
+| `PUT /v1/condo/recovery` | token | `{authHash, blob(≤512), currentAuth?}` | `204` (idempotente); `403 recovery_auth_required`; `403 recovery_not_reset_device` |
+| `POST /v1/recovery/open` | `auth` | `{auth}` | `200 {condoId, epoch, keyId, blob}` (não consome); `404`; `429` |
+| `POST /v1/recovery/claim` | `auth` | `{auth, tokenHash, newAuthHash, newBlob(≤512)}` | `200 {deviceId, condoId, epoch, keyId}` (idempotente); `404`; `429 add_limit` |
 | `POST /v1/recovery/revoke` | `auth` | `{auth, deviceId}` | `204`; `404` |
-| `GET /v1/security-events?since=N` | token | — | `200 {events:[{id, type, viaRecovery, actorDevice, targetDevice, on}]}` |
+| `GET /v1/security-events?before=N` | token | — | `200 {events (até 200, do mais novo ao mais antigo):[{id, type, viaRecovery, actorDevice, targetDevice, on}]}` |
 | `POST /v1/rotation` | token + `X-Key-Id` (obrigatório se o `rotationId` for novo) | `{rotationId, newKeyId, recoveryAuth, newRecoveryAuthHash, newRecoveryBlob(≤512)}` | `200 {epoch}` (idempotente por `rotationId`); `403 recovery_auth_required`; `409 key_mismatch`; `409 rotation_conflict` |
 | `GET /v1/rotation/:rotationId` | token | — | `200 {epoch}` só se for a rotação vigente (`last_rotation_id`); `404` se não foi aplicada **ou** se foi superada por outra |
 | `POST /v1/sync/push` | token + `X-Key-Id` | `{changes:[{rid, baseRev, blob, deleted?}]}` (1 a 100) | `200 {results:[{rid,status:"ok",rev} \| {rid,status:"conflict",current:{rev,blob,deleted}\|null} \| {rid,status:"rejected",reason}], epoch, head}` |
@@ -871,7 +880,7 @@ Um token **pendente** só é aceito em `GET /v1/pairings/:id/result`. Em qualque
 |---|---|
 | 400 | `bad_request` (corpo inteiro inválido ou `X-Key-Id` ausente) |
 | 401 | `unauthorized` |
-| 403 | `revoked` (com `reason` e `on`), `pending`, `recovery_auth_required` |
+| 403 | `revoked` (com `reason` e `on`), `pending`, `recovery_auth_required`, `recovery_not_reset_device` |
 | 404 | `not_found` |
 | 409 | `key_mismatch`, `cannot_revoke_self`, `rotation_conflict`, `devices_active` |
 | 410 | `resync_required` |
@@ -1347,3 +1356,23 @@ A entrada com dados é feita **em duas fases**. A razão é de segurança: compa
 - **Testes:** `server/tests/restore.test.ts` (15 casos, PGlite, dump por `dumpDataDir`) e `server/tests/deploy.test.ts` (compose, Caddyfile, digests, permissões e rotação do `backup.sh`). Validado também com Postgres e Caddy reais em Docker (subida, dump, `restore.sh` nos dois modos, reenroll).
 - **Revisão do ID-041:** (1) `restore-pending`: marca gravada pelo `restore.sh` ao lado do diário antes do `pg_restore`; `index.ts` não sobe com ela e só um `restore-journal` que termina a remove. (2) `journal_state(seq)` (migration 0006), atualizada na mesma transação do `intent`: `restore-journal` em modo `journal` recusa (código 5) se o `seq` do dump for maior que o do diário. (3) A cadeia é conferida antes e depois do `stop api`; `--check` sai com 4 sem arquivo. (4) `pg_restore` como `portaria_owner`; SHA-256 por dump. (5) Papel `portaria_backup` só com `SELECT` no `public`. (6) Caddy sem root e sem capabilities, `admin off`, remove `CF-Connecting-IP`. (7) `applyFromJournal` apaga os `pairings` do condomínio.
 - **Fora do que foi feito:** `renovate.json` (ficou o checklist mensal do README do servidor); Cloudflare Tunnel não vem pronto no compose.
+### 10.9 Como o ID-039 foi implementado (código de recuperação, aparelhos, segurança)
+
+- **Onde fica o quê:** regras puras em `domain/recovery-wire.ts` (resposta do claim), `domain/security.ts` (aparelhos, eventos, pareamento com a auditoria, invariantes, textos) e `domain/recovery-code.ts` (a folha impressa); cripto em `crypto/recovery.ts` (blob `AES-GCM(Kr, ...)`, AAD `recovery:v1:<condoId>`, mesmo formato binário do pareamento); banco e rede em `db/sync-recovery.ts` (gerar, trocar, entrar com o código, revogar com o código) e `db/sync-devices.ts` (lista, remoção, eventos, auditoria); telas em `ui/screens/Security.tsx` e `ui/components/` (`RecoveryCard`, `DevicesCard`, `SecurityEventsCard`, `PrintSheet`, `RestoreForm`); a entrada com o código é um modo de `Join.tsx`.
+- **O código nunca é gravado.** Vive só na memória da tela (gerar, trocar) ou do campo digitado (entrar, revogar), e sai da memória depois do "Anotei". Teste e e2e varrem o IndexedDB e o armazenamento do navegador e não o encontram. Não há botão "Copiar": só imprimir ou anotar.
+- **Gerar e trocar.** `prepareRecovery` confere o PIN, monta o blob e devolve o código sem falar com o servidor; o `PUT` só sai com o "Anotei". Trocar exige o código atual. Se a resposta do PUT se perder, o rascunho fica `uncertain`: repetir é seguro (o servidor responde 204 se já aplicou, sem evento duplicado). Um 403 depois de `uncertain` já não é tratado como "gravado": quer dizer que o código mudou no meio, e o texto manda pedir ao administrador para reabrir. A tela não deixa descartar um rascunho `uncertain` sem aviso. O 403 `recovery_not_reset_device` mostra "Só o aparelho que reabriu o código pode gerar. Peça ao administrador para reabrir o código." (sem pedir código atual). Quem diz se há código é o servidor (`hasRecovery` em `GET /v1/devices`: hash e blob presentes), não a leitura dos eventos.
+- **Entrar com o código (`planRecoveryJoin`).** Vale para aparelho vazio e com dados (fase 1 do 10.7, só leitura). Ordem:
+  1. `POST /v1/recovery/open` devolve o blob sem consumir nada; o app abre M, confere `condoId`, origem e `keyId`, gera R′, sela o blob novo e **mostra o código novo**;
+  2. só com o "Anotei" (`proceed`) sai o claim atômico (3.6): consome R, grava R′ com o blob e cria este aparelho. Repetir é seguro (idempotente), então a resposta perdida se resolve sozinha;
+  3. **só depois** o prazo de 8 min do PIN começa (`joinReceived`) e a tela do PIN aparece.
+  "Cancelar" ao lado do "Anotei" pede confirmação. Antes do claim: "O código de recuperação continua valendo." e não há chamada ao servidor. Depois do claim (raro, o PIN vem em seguida): "O código antigo já não vale. Use o código novo que você anotou." e `abandon()` tira o aparelho órfão do servidor. Há aviso `beforeunload` durante a entrada. No aparelho com dados a tela avisa que depois de 30 s em segundo plano o app bloqueia e o código novo se perde.
+- **Auditoria da entrada.** Não há sessão na hora de entrar, então a configuração leva `pendingAudit` (`recovery-created`); a primeira sessão (`start` ou `afterJoin`) toma a marca (apaga antes de gravar, com as chamadas de uma sessão em fila, e a devolve se a gravação falhar) e grava o par cifrado: duas chamadas juntas gravam uma auditoria só. Assim a entrada legítima não vira "sem registro".
+- **Aparelhos.** `GET /v1/devices`; o rótulo é aberto com a chave de dados (AAD `device-label:v1:<condoId>:<deviceId>`; se não abrir, "Aparelho a1b2"; até 40 caracteres, sem controle nem formatação Unicode `\p{Cc}\p{Cf}`). A tela mostra sempre o sufixo do id (`#a1b2`) junto do rótulo, porque o rótulo vem de quem tem M. **Remover** (PIN) chama `DELETE /v1/devices/:id`; `revoke_limit` vira `RevokeLimitError` e a tela oferece o código (`POST /v1/recovery/revoke`, sem limite diário, não consome o código).
+- **Auditoria cifrada (o par do 4.9).** `recordAudit` grava `{type, at, by, deviceLabel (o rótulo real conhecido), targetLabel?, actorDeviceId, targetDeviceId}` ao gerar/trocar, remover (também pelo código), confirmar pareamento e entrar com o código. Melhor esforço.
+- **Eventos.** O servidor entrega do mais novo ao mais antigo, 200 por resposta (`before=`, constante `SECURITY_EVENTS_PAGE` nos dois lados); o app pagina até 25 páginas e sabe se a lista veio completa. `pairSecurityEvents` casa evento e auditoria por tipo, **aparelhos** (ator e alvo, quando ambos existem) e dia (±1). O que pede atenção fica no topo com contador, **fora do corte dos 50**: evento esperado sem par, evento que quebra uma regra, e auditoria sem evento ("Registro do aparelho sem evento no servidor", dentro de 365 dias, só com a lista completa e só se o `actorDeviceId` for um aparelho da lista de `GET /v1/devices` deste condomínio). Remover um aparelho já removido não grava auditoria (o servidor não gera evento).
+- **Consulta do código.** `recovery-opened` (migration 0007; a 0006 é a `journal_state` do ID-041) é mostrado como "Código de recuperação consultado" e destacado se não houver `recovery-used` no mesmo dia (3.6). Cancelar depois de um claim sem resposta (`abandon()`) repete o claim (idempotente) e, se passou, tira o aparelho criado; o texto é "Se o código já foi usado, vale o novo que você anotou."
+- **Invariantes verificadas** (um servidor adulterado, sem assinatura por aparelho, poderia disfarçar um aparelho falso): `device-added` por código exige um `recovery-used` com o mesmo alvo; ator = alvo só no primeiro evento do condomínio (lista completa) ou em `condo-reenrolled`; `device-revoked` por código **com ator** exige um `key-rotated` no mesmo dia. **Limite:** sem assinatura por aparelho (2.6), quem controla o servidor ainda pode forjar eventos coerentes com essas regras e esconder o legítimo; as regras só pegam o disfarce simples.
+- **Revogado e restore.** Como antes: `reason=restore` mostra `RestoreForm`, sem "Sincronizar agora", sem Segurança, sem Adicionar aparelho e nunca "pareie de novo". Depois do recadastro a Segurança pede para gerar o código (o aparelho recadastrado é o `recovery_reset_device`).
+- **Servidor.** `recovery.ts`: `open`, claim atômico e idempotente (com `newAuthHash` e `newBlob`), PUT idempotente e `recovery_not_reset_device`. `routes.ts`: `hasRecovery` em `GET /v1/devices` e `GET /v1/security-events?before=N` (descendente). O servidor falso (`tests/helpers/fake-sync-server.ts`) replica tudo, com `recoveryPending()`.
+- **Testes.** `tests/sync-recovery.test.ts` (entre outros: resposta perdida do PUT e do claim, 403 depois de `uncertain`, `recovery_not_reset_device`, recusa do blob novo, desistir antes e depois do "Anotei", prazo do PIN só depois do blob, auditoria depois da entrada, invariantes e órfãs), `server/tests/recovery.test.ts` e e2e `e2e/recuperacao.spec.ts`.
+- **Limitações conhecidas.** (1) A auditoria cifrada não é autenticada por aparelho (2.6): quem tem M pode forjar o par de um evento. (2) A troca da chave do condomínio e o reenvio de R′ continuam no ID-040.

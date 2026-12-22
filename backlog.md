@@ -19,21 +19,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** (M). Inclui:
-  - gerar, trocar (pede o código atual) e imprimir;
-  - entrar com o código (consome e obriga a gerar outro);
-  - lista de aparelhos com motivo e data;
-  - remover, com o caminho do código quando o limite acaba;
-  - tela Segurança;
-  - **tela de recadastro** ("Servidor restaurado. Peça o código de recadastro ao administrador.").
-
-  *Aceite:*
-  - troca sem o código atual é recusada;
-  - após uso, exige código novo;
-  - limite esgotado oferece o código de recuperação;
-  - revogado mostra motivo, data e "Confirme com o síndico antes de parear de novo";
-  - **`reason=restore` mostra a tela de recadastro, e não "pareie de novo"**;
-  - evento sem par cifrado aparece destacado.
 - [ ] **ID-040 App: rotação da chave do condomínio** (G). Inclui:
   - fase 1 local (`pending-rotation` com M′ e R′);
   - **R′ exibido já na fase 1, com "Anotei", e reexibido a cada desbloqueio enquanto houver `pending-rotation`**;
@@ -56,6 +41,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 - [x] **ID-045 Aviso de retirada para o morador** — branch feature/id-045-aviso-retirada (painel após "Confirmar retirada"; `NoticeActions`/`noticeLinks` recebem o tipo do aviso)
 - [x] **ID-043 Retirada: conferir cada pacote lendo a etiqueta** — branch feature/id-043-conferir-retirada (regra em domain/pickup-scan; conferência só em memória)
 - [x] **ID-044 Na portaria: buscar apto e ver as paradas primeiro** — branch feature/id-044-buscar-paradas (busca, ordem, filtro 7+ dias e cópia da lista de paradas sem nome nem código)
+- [x] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** — branch feature/id-039-recuperacao-aparelhos (entrada por código em duas etapas atômicas, tela Segurança, recadastro)
 - [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
 - [x] **ID-041 Operação e documentação** — branch feature/id-041-operacao (Caddy, backup, `restore.sh` + `restore-journal`, guia de operação, README e CLAUDE.md)
 - [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)

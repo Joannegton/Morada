@@ -3,6 +3,7 @@ import type { VaultKeys } from '../../crypto/vault';
 import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import { EXPIRED_TEXT, startJoin, type JoinReceived } from '../../db/sync-join';
+import { planRecoveryJoin, type RecoveryPlan } from '../../db/sync-recovery';
 import { buildSyncOrigin, getSyncTransport, resumeSyncRequests } from '../../db/sync-transport';
 import { formatConfirmationCode } from '../../domain/pairing-confirm';
 import { SYNC_PIN_MESSAGE } from '../../domain/sync-pin';
@@ -10,6 +11,7 @@ import { AsyncButton, downloadBlob, errorMessage, fileStamp } from '../common';
 import type { ComponentChildren } from 'preact';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { PinField } from '../components/PinField';
+import { NewCodePanel, RecoveryInput } from '../components/RecoveryCard';
 import { Scanner } from '../components/Scanner';
 
 export const QR_SOURCE_WARNING = 'Só leia o QR de um aparelho da portaria deste prédio, na sua frente. Nunca de foto, mensagem ou pedido por telefone.';
@@ -48,6 +50,12 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
   /** Recifrando: não dá para cancelar nem o prazo desistir no meio (o commit confere os dois). */
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  /** Entrada com o código de recuperação (3.6): digitar o código, anotar o novo e só então o PIN. */
+  const [codeMode, setCodeMode] = useState(false);
+  const [recCode, setRecCode] = useState('');
+  const [plan, setPlan] = useState<RecoveryPlan | null>(null);
+  /** A entrada atual é por código de recuperação (o app avisa antes de fechar a página). */
+  const [viaCode, setViaCode] = useState(false);
 
   useEffect(() => () => abort.current?.abort(), []);
 
@@ -74,6 +82,23 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
     } catch (e) {
       if (ctl.signal.aborted) return; // cancelou: ignora o que chegou
       setCode(null);
+      setError(errorMessage(e));
+    }
+  };
+
+  const startRecovery = async () => {
+    setError('');
+    const origin = buildSyncOrigin();
+    const transport = getSyncTransport();
+    if (!origin || !transport) return setError('Este app não tem sincronização.');
+    resumeSyncRequests();
+    abort.current = new AbortController();
+    try {
+      const p = await planRecoveryJoin(db, { transport, origin }, { codeText: recCode, withData: existing !== undefined });
+      setRecCode('');
+      setViaCode(true);
+      setPlan(p);
+    } catch (e) {
       setError(errorMessage(e));
     }
   };
@@ -120,9 +145,24 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
     return () => clearTimeout(t);
   }, [received]);
 
+  // Entrada por código em andamento: fechar a página no meio deixaria o código usado e o novo perdido.
+  useEffect(() => {
+    if (!viaCode || (!plan && !received)) return;
+    const warn = (e: BeforeUnloadEvent): void => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [viaCode, plan, received]);
+
   const cancel = () => {
     abort.current?.abort();
     const r = received;
+    plan?.abandon();
+    setPlan(null);
+    setViaCode(false);
+    setCodeMode(false);
     setReceived(null);
     setCode(null);
     setPin('');
@@ -204,6 +244,65 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
     );
   }
 
+  if (plan) {
+    return (
+      <Shell existing={existing !== undefined}>
+        <h1>Código novo</h1>
+        <p>Anote o código novo antes de continuar. Só depois o código de recuperação usado é consumido e este aparelho entra.</p>
+        {existing && <p class="warning">Não saia do app nesta tela: depois de 30 segundos em segundo plano o app bloqueia e você perde este código.</p>}
+        <NewCodePanel
+          code={plan.newCode}
+          confirmLabel="Anotei, continuar"
+          cancelWarning={() =>
+            plan.claimed
+              ? 'O código antigo já não vale. Use o código novo que você anotou.'
+              : plan.attempted
+                ? 'Se o código já foi usado, vale o novo que você anotou.'
+                : 'O código de recuperação continua valendo. O código novo mostrado aqui é descartado.'
+          }
+          onCancel={cancel}
+          onConfirm={async () => {
+            const r = await plan.proceed();
+            setPlan(null);
+            setReceived(r);
+          }}
+        />
+        <p class="muted">Não feche esta página até terminar a entrada.</p>
+      </Shell>
+    );
+  }
+
+  if (codeMode) {
+    return (
+      <Shell existing={existing !== undefined}>
+        <h1>Código de recuperação</h1>
+        <p>Digite o código guardado com o síndico. Ele vale uma vez: em seguida o app mostra um código novo para anotar.</p>
+        <form class="stack" onSubmit={(e) => e.preventDefault()}>
+          <RecoveryInput value={recCode} onInput={setRecCode} label="Código de recuperação" />
+          {error && (
+            <p class="error" role="alert">
+              {error}
+            </p>
+          )}
+          <AsyncButton type="submit" class="btn btn--primary" onClick={startRecovery} disabled={recCode.replace(/-/g, '').length !== 28}>
+            Usar o código
+          </AsyncButton>
+        </form>
+        <button
+          type="button"
+          class="btn btn--ghost"
+          onClick={() => {
+            setCodeMode(false);
+            setRecCode('');
+            setError('');
+          }}
+        >
+          Voltar
+        </button>
+      </Shell>
+    );
+  }
+
   if (code !== null) {
     return (
       <Shell existing={existing !== undefined}>
@@ -271,6 +370,16 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
           Continuar
         </AsyncButton>
       </form>
+      <button
+        type="button"
+        class="btn"
+        onClick={() => {
+          setError('');
+          setCodeMode(true);
+        }}
+      >
+        Entrar com o código de recuperação
+      </button>
       <button type="button" class="btn btn--ghost" onClick={onCancel}>
         Voltar
       </button>

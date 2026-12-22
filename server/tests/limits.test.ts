@@ -82,9 +82,9 @@ test('RateLimiter: um mapa de 1 h por finalidade; encher um não afeta a recuper
     assert.ok(rl.hitLong(purpose, 'c', 5, 3_600_000) > 0, `${purpose} cheio recusa chave nova`);
   }
   // A recuperação tem mapa próprio: chave nova continua entrando e o saldo é por chave.
-  assert.equal(rl.hitLong('recovery', 'c', 1, 3_600_000), 0);
-  assert.ok(rl.hitLong('recovery', 'c', 1, 3_600_000) > 0);
-  assert.equal(rl.hitLong('recovery', 'd', 1, 3_600_000), 0);
+  assert.equal(rl.hitLong('recovery-claim', 'c', 1, 3_600_000), 0);
+  assert.ok(rl.hitLong('recovery-claim', 'c', 1, 3_600_000) > 0);
+  assert.equal(rl.hitLong('recovery-claim', 'd', 1, 3_600_000), 0);
 });
 
 test('RateLimiter: janela fixa por chave, sem limite global, memória limitada', () => {

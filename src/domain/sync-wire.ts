@@ -19,6 +19,7 @@ export const KNOWN_API_ERRORS: readonly string[] = [
   'revoked',
   'pending',
   'recovery_auth_required',
+  'recovery_not_reset_device',
   'forbidden',
   'not_found',
   'method_not_allowed',

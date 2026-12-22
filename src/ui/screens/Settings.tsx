@@ -16,6 +16,7 @@ import { PinField } from '../components/PinField';
 import { RenewalCard } from '../components/RenewalCard';
 import { RepairCard } from '../components/RepairCard';
 import { Join } from './Join';
+import { Security } from './Security';
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -43,6 +44,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
   const [wipeText, setWipeText] = useState('');
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const [joining, setJoining] = useState(false);
+  const [security, setSecurity] = useState(false);
   const s = session.settings;
 
   useEffect(() => {
@@ -98,6 +100,8 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
     );
   }
 
+  if (security && sync) return <Security session={session} sync={sync} onBack={() => setSecurity(false)} />;
+
   return (
     <section class="screen">
       <div class="card stack">
@@ -121,7 +125,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
 
       <UnitListCard session={session} />
 
-      {sync && <SyncCard session={session} db={db} sync={sync} onJoin={() => setJoining(true)} />}
+      {sync && <SyncCard session={session} db={db} sync={sync} onJoin={() => setJoining(true)} onSecurity={() => setSecurity(true)} />}
 
       <div class="card stack" data-testid="resumo">
         <h3>Resumo</h3>

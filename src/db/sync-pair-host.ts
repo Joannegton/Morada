@@ -8,6 +8,7 @@ import { buildPairingQr } from '../domain/pairing-qr';
 import { condoShortId, encodePairingPayload, parsePairingStatus, PAIRING_BLOB_MAX_BYTES, type PairingStatus } from '../domain/pairing-wire';
 import { isObject } from '../domain/sync-wire';
 import type { Session } from './session';
+import { recordAudit } from './sync-devices';
 import { transportFailure } from './sync-errors';
 import { readSyncConfig } from './sync-store';
 import type { SetupDeps } from './sync-setup';
@@ -72,6 +73,7 @@ export async function startPairing(session: Session, deps: SetupDeps, args: { pi
   if (cfg.suspension) throw new UserError('A sincronização está suspensa neste aparelho.');
   if (cfg.apiOrigin !== deps.origin) throw new UserError('Este aparelho aponta para outro servidor.');
 
+  const hostDeviceId = cfg.deviceId;
   const pairingId = crypto.randomUUID();
   const secret = randomBytes(32);
   const m = await session.masterForPairing(args.pin); // confere o PIN (WrongPinError)
@@ -170,6 +172,7 @@ export async function startPairing(session: Session, deps: SetupDeps, args: { pi
     }
     verified = null;
     close();
+    await recordAudit(session, { deviceId: hostDeviceId }, 'device-added', { id: v.deviceId }); // o par cifrado do evento do servidor (4.9)
   }
 
   const host: PairingHost = {

@@ -89,7 +89,11 @@ export class SyncKeyMismatchError extends SyncError {
 
 /** 429: espere `retryAfterSec` segundos antes de tentar de novo. */
 export class SyncRateLimitedError extends SyncError {
-  constructor(public readonly retryAfterSec: number) {
+  constructor(
+    public readonly retryAfterSec: number,
+    /** `error` do corpo, quando válido (`revoke_limit` e `add_limit` não são o limite por minuto). */
+    public readonly code: string | null = null,
+  ) {
     super('Muitas tentativas. Aguarde um pouco.');
     this.name = 'SyncRateLimitedError';
   }

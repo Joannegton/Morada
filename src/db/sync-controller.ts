@@ -9,6 +9,8 @@ import { activateSync, leaveSync, leaveSyncLocalOnly, reenrollSync, type Renewal
 import { buildSyncOrigin, getSyncTransport } from './sync-transport';
 import type { ActivationReport } from './sync-local';
 import { approveJoin, readJoinReview, type JoinReviewInfo } from './sync-join-review';
+import { flushPendingAudit, listDevices, loadSecurity, removeDevice, type DeviceInfo, type SecurityView } from './sync-devices';
+import { prepareRecovery, revokeWithRecoveryCode, type RecoveryDraft } from './sync-recovery';
 
 /**
  * Cola do app: motor + ações de ligar/sair/recadastrar para uma sessão. Só existe em build com `VITE_SYNC_ORIGIN`;
@@ -30,6 +32,13 @@ export interface SyncController {
   joinReview(): Promise<JoinReviewInfo | null>;
   /** "Enviar meus dados": marca o que é daqui para enviar e sincroniza. */
   approveJoin(expected?: JoinReviewInfo['outgoing']): Promise<ActivationReport>;
+  /** Segurança (ID-039): código de recuperação novo (gerar ou trocar, com o atual), aparelhos e eventos. */
+  prepareRecovery(pin: string, currentCode?: string): Promise<RecoveryDraft>;
+  devices(): Promise<{ devices: DeviceInfo[]; hasRecovery: boolean }>;
+  removeDevice(pin: string, deviceId: string, label?: string): Promise<void>;
+  /** Remove um aparelho com o código de recuperação (limite diário esgotado). */
+  revokeWithCode(codeText: string, deviceId: string, label?: string): Promise<void>;
+  security(): Promise<SecurityView>;
   leave(pin: string): Promise<{ renewal: RenewalResult }>;
   /** Sair sem avisar o servidor (fora do ar). */
   leaveLocalOnly(pin: string): Promise<{ renewal: RenewalResult }>;
@@ -46,6 +55,7 @@ export function createSyncController(session: Session): SyncController | null {
     engine,
     start() {
       // Só o agendador para; o motor segue vivo para um novo `start()` (e acaba junto com a sessão).
+      void flushPendingAudit(session).catch(() => undefined);
       return startSyncScheduler(session, engine);
     },
     async activate(code, pin) {
@@ -60,6 +70,11 @@ export function createSyncController(session: Session): SyncController | null {
       void engine.syncNow({ manual: true });
     },
     pair: (pin) => startPairing(session, deps, { pin }),
+    prepareRecovery: (pin, currentCode) => prepareRecovery(session, deps, { pin, ...(currentCode !== undefined && { currentCode }) }),
+    devices: () => listDevices(session, deps),
+    removeDevice: (pin, deviceId, label) => removeDevice(session, deps, { pin, deviceId, ...(label !== undefined && { label }) }),
+    revokeWithCode: (codeText, deviceId, label) => revokeWithRecoveryCode(session, deps, { codeText, deviceId, ...(label !== undefined && { targetLabel: label }) }),
+    security: () => loadSecurity(session, deps),
     joinReview: () => readJoinReview(session),
     async approveJoin(expected) {
       const r = await approveJoin(session, new Date(), expected);
@@ -68,6 +83,7 @@ export function createSyncController(session: Session): SyncController | null {
       return r;
     },
     afterJoin() {
+      void flushPendingAudit(session).catch(() => undefined);
       announce();
       void engine.syncNow({ manual: true });
     },

@@ -31,10 +31,10 @@ export default defineConfig({
     },
   },
   projects: [
-    { name: 'celular', testIgnore: /(sync|pareamento)\.spec\.ts$/, use: { ...devices['Pixel 7'] } },
+    { name: 'celular', testIgnore: /(sync|pareamento|recuperacao)\.spec\.ts$/, use: { ...devices['Pixel 7'] } },
     {
       name: 'sync',
-      testMatch: /(sync|pareamento)\.spec\.ts$/,
+      testMatch: /(sync|pareamento|recuperacao)\.spec\.ts$/,
       // O service worker não deixa o Playwright interceptar a API de sincronização.
       use: { ...devices['Pixel 7'], baseURL: `http://localhost:${SYNC_PORT}`, serviceWorkers: 'block' },
     },
