@@ -126,7 +126,7 @@ export const eventText = (type: string): string => EVENT_TEXT[type] ?? 'Evento d
 /**
  * O aparelho que age grava um evento cifrado do mesmo tipo (4.9). Estes são os eventos do servidor para os quais algum
  * aparelho com o cofre aberto escreve o par. Ficam de fora os que o servidor ou o administrador geram sozinhos
- * (saída, recusa, vencimento, CLI, rotação, restauração, o cadastro do criador) e o aparelho que entra com o código, que ainda não tem cofre.
+ * (saída, recusa, vencimento, CLI, restauração, o cadastro do criador) e o aparelho que entra com o código, que ainda não tem cofre.
  */
 export function expectsAuditPair(e: SecurityEvent): boolean {
   switch (e.type) {
@@ -138,6 +138,8 @@ export function expectsAuditPair(e: SecurityEvent): boolean {
       return !e.viaRecovery || e.actorDevice === null;
     case 'recovery-created':
     case 'recovery-changed':
+    // A rotação (ID-040) é feita por um aparelho com o cofre aberto, que grava o par (o evento do servidor sai sozinho).
+    case 'key-rotated':
       return true;
     default:
       return false;
@@ -162,7 +164,7 @@ export interface SecurityReport {
 }
 
 const DAY_MS = 86_400_000;
-const AUDITED = new Set(['device-added', 'device-revoked', 'recovery-created', 'recovery-changed']);
+const AUDITED = new Set(['device-added', 'device-revoked', 'recovery-created', 'recovery-changed', 'key-rotated']);
 
 export const SUSPICIOUS_TEXT = 'Evento fora do padrão. Avise o síndico.';
 export const OPENED_UNUSED_TEXT = 'Código consultado e não usado. Avise o síndico.';

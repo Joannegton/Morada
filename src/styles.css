@@ -87,6 +87,7 @@ details.card[open] summary { margin-bottom: 8px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); }
 .field--grow { flex: 1; min-width: 0; }
 .field--small { width: 90px; }
+.field--check { flex-direction: row; align-items: flex-start; gap: 8px; }
 input, select {
   font: inherit; font-size: 1.05rem; color: var(--text);
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;

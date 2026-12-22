@@ -25,6 +25,7 @@ export async function ligaServidor(context: BrowserContext, server: FakeSyncServ
     }
     const url = new URL(req.url());
     const out = await server.handle({ method: req.method(), path: url.pathname, query: url.searchParams, headers: req.headers(), body: req.postData() });
+    if (out.network) return route.abort('connectionfailed'); // resposta perdida ou pedido que nem chegou (ganchos do servidor falso)
     await route.fulfill({ status: out.status, headers: { ...out.headers, ...CORS }, body: out.body });
   });
   return rede;

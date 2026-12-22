@@ -2,10 +2,12 @@ import { useEffect, useState } from 'preact/hooks';
 import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import type { SyncController } from '../../db/sync-controller';
+import { ROTATION_DONE_TEXT } from '../../db/sync-rotation';
 import { LeaveOfflineError, type RenewalResult } from '../../db/sync-setup';
 import { readRemovedNotice } from '../../db/sync-store';
 import type { RemovedNotice } from '../../domain/sync-config';
 import { findPendingDuplicates } from '../../domain/duplicates';
+import { ROTATION_APPLIED_TEXT, ROTATION_LEAVE_TEXT } from '../../domain/rotation';
 import { removedText, statusText } from '../../domain/sync-status';
 import { AsyncButton, useNotify, useSessionVersion } from '../common';
 import type { JoinReviewInfo } from '../../db/sync-join-review';
@@ -29,6 +31,7 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
   const [code, setCode] = useState('');
   const [offerLocalOnly, setOfferLocalOnly] = useState(false);
   const [removed, setRemoved] = useState<RemovedNotice | null>(null);
+  const [discardRotation, setDiscardRotation] = useState(false);
   const enabled = session.syncEnabled;
   const condoLabel = useCondoLabel(sync, enabled);
   const status = sync.engine.status();
@@ -112,6 +115,7 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
   }
 
   const suspension = status.suspension;
+  const rotating = status.rotationPending === true;
   return (
     <div class="card stack" data-testid="sync-card">
       <h3>Sincronização</h3>
@@ -131,16 +135,23 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
           Sincronizar agora
         </AsyncButton>
       )}
-      {!suspension && (
+      {rotating && status.rotationApplied && (
+        <p class="warning" role="alert" data-testid="rotation-applied-banner">
+          {ROTATION_APPLIED_TEXT}
+        </p>
+      )}
+      {rotating && <p class="warning" data-testid="rotation-notice">Há uma troca de chave pendente. Conclua ou cancele em Segurança.</p>}
+      {(!suspension || rotating) && (
         <button type="button" class="btn" onClick={onSecurity} data-testid="open-security">
           Segurança: código de recuperação e aparelhos
         </button>
       )}
-      {!suspension && <AddDevice session={session} sync={sync} />}
+      {!suspension && !rotating && <AddDevice session={session} sync={sync} />}
       <details>
         <summary>Sair da sincronização</summary>
         <div class="stack">
           <p class="muted">Este aparelho deixa de sincronizar. Os registros daqui ficam. Precisa de conexão e do PIN.</p>
+          {rotating && <p class="warning">Há uma troca de chave pendente. Cancele a troca antes, ou saia só neste aparelho.</p>}
           <ConfirmWithPin
             session={session}
             label="Sair da sincronização"
@@ -157,19 +168,27 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
               }
             }}
           />
-          {offerLocalOnly && (
+          {(offerLocalOnly || rotating) && (
             <>
               <p class="warning">
                 Sem conexão com o servidor? Saia só deste aparelho. Ele continua cadastrado no servidor: o administrador precisa revogá-lo pela CLI.
               </p>
+              {rotating && (
+                <label class="field field--check">
+                  <input type="checkbox" checked={discardRotation} onChange={(e) => setDiscardRotation(e.currentTarget.checked)} />
+                  Entendi. {ROTATION_LEAVE_TEXT}
+                </label>
+              )}
               <ConfirmWithPin
                 session={session}
                 label="Sair só neste aparelho"
                 ariaLabel="PIN para sair só neste aparelho"
                 buttonClass="btn btn--danger"
+                validate={() => (rotating && !discardRotation ? 'Marque que entendeu antes de sair.' : null)}
                 onConfirmed={async (pin) => {
-                  const r = await sync.leaveLocalOnly(pin);
-                  notifyLeft(r.renewal);
+                  const r = await sync.leaveLocalOnly(pin, rotating && discardRotation);
+                  if (r.concluded) notify(ROTATION_DONE_TEXT);
+                  else notifyLeft(r.renewal);
                 }}
               />
             </>

@@ -19,21 +19,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-040 App: rotação da chave do condomínio** (G). Inclui:
-  - fase 1 local (`pending-rotation` com M′ e R′);
-  - **R′ exibido já na fase 1, com "Anotei", e reexibido a cada desbloqueio enquanto houver `pending-rotation`**;
-  - `POST /v1/rotation` com o código atual e `X-Key-Id`;
-  - M′ só ativo depois do 200;
-  - retomada idempotente; cancelar só depois de `GET` = 404 (inclui o caso "rotação anterior à última");
-  - reenvio.
-
-  *Aceite:*
-  - **R′ aparece antes do POST e volta a aparecer depois de reiniciar o app com a rotação pendente**;
-  - queda antes do 200 → retomada sem perder M′;
-  - queda depois do 200 → o desbloqueio conclui;
-  - cancelar não descarta M′ se a rotação foi aplicada;
-  - aparelho revogado com o M antigo não decifra blobs novos;
-  - os outros aparelhos repareiam sem perder mudanças.
 - [ ] **ID-041 Operação e documentação** (M). Inclui:
   - **da revisão do ID-034:** ao tirar a porta 8080 do host, o escritor único do diário fica garantido só pelo advisory lock (`writer-lock.ts`); manter `ADMIN_PORT` sem publicar e documentar `ADMIN_SECRET_PATH` (tmpfs) e o /24 de IPv4 nos limites de 1 h;
   - Caddy; backup `0700`/`0600` com rotação;
@@ -63,6 +48,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-040 App: rotação da chave do condomínio** — branch feature/id-040-rotacao-chave (duas fases: R′ aparece antes do envio e a cada desbloqueio; M′ só vale depois do 200; cancelar consulta o servidor)
 - [x] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** — branch feature/id-039-recuperacao-aparelhos (entrada por código em duas etapas atômicas, tela Segurança, recadastro)
 - [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
 - [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)

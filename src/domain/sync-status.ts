@@ -1,4 +1,5 @@
 import type { AuthFailure, RemovedNotice, SuspendReason, Suspension } from './sync-config';
+import { ROTATION_APPLIED_TEXT, ROTATION_PENDING_TEXT } from './rotation';
 import { SYNC_PUSH_MAX_ITEMS } from './sync-wire';
 
 /**
@@ -143,9 +144,14 @@ export interface SyncStatus {
   refused?: number;
   /** Falha que não é falta de conexão. */
   error?: 'resync-loop';
+  /** Há troca de chave preparada (ID-040): o motor só consulta o servidor, não puxa nem envia. */
+  rotationPending?: true;
+  /** A sondagem da troca pendente recebeu 200: o servidor já adotou M′. Falta concluir no aparelho (precisa do PIN). */
+  rotationApplied?: true;
 }
 
 export function statusText(s: SyncStatus): string {
+  if (s.rotationPending && s.state !== 'suspended' && s.state !== 'off') return s.rotationApplied ? ROTATION_APPLIED_TEXT : ROTATION_PENDING_TEXT;
   switch (s.state) {
     case 'off':
       return 'Sincronização desligada.';
