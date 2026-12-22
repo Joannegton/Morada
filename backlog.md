@@ -6,14 +6,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
 - [ ] **ID-042 e2e instáveis sob carga** (manutenção) — `resumo.spec.ts`, `lista-aptos.spec.ts` e `historico-busca.spec.ts` falham ocasionalmente quando a máquina está ocupada (vários agentes rodando) e passam isolados. Investigar esperas implícitas/relógio e tornar determinísticos. Esforço: P
-- [ ] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** (M). Inclui:
-  - CLI `enroll`; `POST /v1/condos` (grava `recovery_reset_device` = criador);
-  - autenticação por hash; token pendente só em `/result`;
-  - rotas de `devices` com `revoked_reason`;
-  - **revogar pendente grava `pairing-rejected`** (não conta);
-  - limite de 2 revogações/dia e de 5 adições/dia com as **consultas exatas de 4.1**, sob `FOR UPDATE`;
-  - rate limit por IP (/64, `TRUST_PROXY`) sem limite global; CORS, cabeçalhos, logs sem IP;
-  - **diário** (4.2): `intent` + `fsync` antes do COMMIT, `commit` + `fsync` depois, `seq` + `h` encadeado, `token-revoked` em **todos** os motivos, `jseq` em toda resposta autenticada.
 
   *Aceite:*
   - código de uso único;
@@ -28,47 +20,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-033 Servidor: push, pull e epoch** (M). Inclui:
-  - rev com `FOR UPDATE`;
-  - **status por item** (`ok`/`conflict`/`rejected` com motivo);
-  - `baseRev` maior que a atual → `conflict`;
-  - tombstone só com 284 B;
-  - GC, 410, cotas como `rejected`, `X-Key-Id`, `epoch`/`head`.
-  *Aceite:*
-  - push, pull, conflito, paginação e 410;
-  - item inválido não derruba o lote;
-  - pushes concorrentes sem buraco (Docker).
-- [ ] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** (M). Inclui:
-  - **pareamento:** criação; claim + aparelho na mesma transação, com limite de adição (`added_today + pending_now`); status com `tokenHash`; **confirm com `{code, deviceId, tokenHash}`** e `UPDATE … WHERE claimed_device = $deviceId`, que **confere de novo o limite de adição**; reject; result; job dos pendentes expirados;
-  - **recuperação:** regra única do `recovery_reset_device`; claim **fora do limite diário** (só rate limit por IP); revogação por código;
-  - **diário:** `recovery-set` e `recovery-retired` em troca, uso, rotação e `reset-recovery`;
-  - **rotação em duas fases:** idempotente por `rotationId`; **`X-Key-Id` igual a `condos.key_id` para `rotationId` novo**; exige o código atual e o troca na mesma transação; **apaga os pairings ativos**; revogações `key-rotated` como `device-revoked` com `via_recovery=true`; `key-id` no diário;
-  - **CLI e recadastro:** `reset-recovery`, `authorize-rotation`, `reenroll`; recadastro **só com zero aparelhos ativos**, adotando o `keyId` apresentado, gravando `recovery_reset_device` e consumindo o código atomicamente.
-
-  *Aceite:*
-  - **pareamento:**
-    - dois claims simultâneos: só um vence (Docker);
-    - **confirm com `deviceId` ou `tokenHash` diferente do reivindicado → 404/409, sem ativar**;
-    - **confirm quando o limite já foi atingido entre o claim e o confirm → 429**;
-    - `result` só depois do confirm, uma vez;
-    - pendente expirado é revogado;
-  - **recuperação:**
-    - PUT sem `currentAuth` recusado fora da regra;
-    - código usado deixa de valer;
-    - **claim por código não conta no limite de adição**;
-    - revogação por código ignora o limite;
-  - **rotação:**
-    - sem o código atual → 403;
-    - **`rotationId` novo com `X-Key-Id` antigo → 409 `key_mismatch`**;
-    - mesmo `rotationId` → 200 com o mesmo epoch;
-    - **`GET /v1/rotation/:id` de rotação anterior à última → 404**;
-    - **pairings ativos somem**;
-    - revogações da rotação não contam no limite;
-  - **recadastro:**
-    - **`reenroll` com aparelho ativo → 409 `devices_active`**;
-    - **`keyId` diferente → records apagados e epoch novo**;
-    - código consumido não serve de novo;
-  - **todo fluxo gera `security_events` e as linhas de diário corretas** (`recovery-set`, `recovery-retired`, `key-id`, `token-revoked`).
 - [ ] **ID-035 App: origem da API, CSP e transporte** (M). Inclui:
   - `VITE_SYNC_ORIGIN` validada (**até 200 caracteres**);
   - `connect-src` e `_headers` gerados;
@@ -170,6 +121,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - aparelho revogado com o M antigo não decifra blobs novos;
   - os outros aparelhos repareiam sem perder mudanças.
 - [ ] **ID-041 Operação e documentação** (M). Inclui:
+  - **da revisão do ID-034:** ao tirar a porta 8080 do host, o escritor único do diário fica garantido só pelo advisory lock (`writer-lock.ts`); manter `ADMIN_PORT` sem publicar e documentar `ADMIN_SECRET_PATH` (tmpfs) e o /24 de IPv4 nos limites de 1 h;
   - Caddy; backup `0700`/`0600` com rotação;
   - volume do diário separado (`0600`); **cópia horária opcional do diário para fora do host**;
   - **`restore.sh`:** confere a cadeia e mostra `seq` e data; reaplica `token-revoked` com `intent`; reaplica `recovery-*` e `key-id` só com `commit` (grava `key_id` e `last_rotation_id`); faz `UPDATE cli_codes SET used=true`; troca o epoch; cai no modo sem diário por condomínio quando há `intent` sem `commit` ou quando o diário veio de backup;
@@ -197,6 +149,9 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** — branch feature/id-034-servidor-pareamento
+- [x] **ID-033 Servidor: push, pull, epoch, GC e cotas** — branch feature/id-033-servidor-sync
+- [x] **ID-032 Servidor: cadastro, autenticação, aparelhos, limites, diário** — branch feature/id-032-servidor-auth
 - [x] **ID-029 Primitivas de cripto da sincronização (chaves, rid, envelope, pareamento)** — branch feature/id-029-cripto-sync
 - [x] **ID-031 Backup v3 com chave de backup (sem M, manifest cifrado, M novo na restauração)** — branch feature/id-031-backup-v3
 - [x] **ID-028 Regras puras de sincronização no domínio (merge, tombstone, envelope, códigos)** — branch feature/id-028-merge-dominio-na-pilha

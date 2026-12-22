@@ -83,3 +83,15 @@ CREATE TABLE security_events (
 );
 CREATE INDEX security_events_by_condo ON security_events (condo_id, id);
 CREATE INDEX security_events_by_day ON security_events (condo_id, occurred_on, type);
+
+-- Privilégios mínimos da API sobre o que ela não deve reescrever (portaria_app existe em produção, via deploy/roles.sql;
+-- em desenvolvimento e nos testes com PGlite o papel pode não existir). Os eventos de segurança são só de acréscimo
+-- para a API; o expurgo de 365 dias fica para um passo com o dono do schema (ainda não implementado).
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'portaria_app') THEN
+    REVOKE UPDATE, DELETE ON security_events FROM portaria_app;
+    REVOKE ALL ON schema_migrations FROM portaria_app;
+  END IF;
+END
+$$;

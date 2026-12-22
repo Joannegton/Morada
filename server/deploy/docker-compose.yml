@@ -17,6 +17,11 @@ services:
       - ./initdb/10-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
     # Sem "ports": o banco só é alcançável pela rede interna do compose.
     security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     mem_limit: 512m
     pids_limit: 200
     healthcheck:
@@ -25,6 +30,34 @@ services:
       timeout: 3s
       retries: 10
 
+  # Execução única: aplica as migrations com o dono do schema e sai. Só ele tem a credencial do dono.
+  api-migrate:
+    build:
+      context: ..
+    restart: "no"
+    command: ["node", "src/migrate-cli.ts"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+    secrets: [owner_password]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://portaria_owner@db:5432/portaria
+      MIGRATION_DATABASE_PASSWORD_FILE: /run/secrets/owner_password
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 256m
+    pids_limit: 100
+
   api:
     build:
       context: ..
@@ -32,22 +65,37 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      api-migrate:
+        condition: service_completed_successfully
     # backend: só db+api (internal, sem saída). edge: única rede com a porta publicada (o Caddy entra aqui no ID-041).
     networks: [backend, edge]
-    secrets: [owner_password, app_password]
+    # Só a senha do papel restrito: a API não tem a credencial do dono nem roda migrations.
+    secrets: [app_password]
     environment:
       DATABASE_URL: postgres://portaria_app@db:5432/portaria
       DATABASE_PASSWORD_FILE: /run/secrets/app_password
-      MIGRATION_DATABASE_URL: postgres://portaria_owner@db:5432/portaria
-      MIGRATION_DATABASE_PASSWORD_FILE: /run/secrets/owner_password
       PORT: "8080"
       CORS_ORIGIN: ${CORS_ORIGIN:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      TRUST_PROXY_FROM: ${TRUST_PROXY_FROM:-}
+      JOURNAL_DIR: /journal
+      # Listener administrativo (CLI `reset-recovery`): só 127.0.0.1 dentro do container, NÃO publicado em "ports".
+      # O segredo é gerado a cada subida e fica em /tmp/portaria-admin.secret (tmpfs, 0600), fora do volume do diário. A API é instância única: não escale.
+      ADMIN_PORT: "8788"
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      # Diário de segurança: fora do volume do Postgres e fora dos dumps (4.2).
+      - journal:/journal
     cap_drop:
       - ALL
     security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     mem_limit: 256m
     pids_limit: 100
     # Provisório: só loopback do servidor. No ID-041 o Caddy passa a ser a única porta publicada.
@@ -75,3 +123,4 @@ secrets:
 
 volumes:
   pgdata:
+  journal:
