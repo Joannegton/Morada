@@ -3,14 +3,8 @@
 Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar ou marcar itens com `[precisa de decisão]` para o pipeline pular.
 
 ## A fazer
-- [ ] **ID-052 Histórico: desempenho do filtro** — pontos levantados na revisão do ID-051:
-  - virtualizar ou paginar o DOM;
-  - índice de texto normalizado pré-computado por registro;
-  - debounce da busca;
-  - ordenação única (`session.list` × `filterHistory`);
-  - período por busca binária sobre a lista já ordenada;
-  - teste de desempenho com 20 mil registros;
-  - semeadura dos testes por backup restaurado (ver `e2e/historico-periodo.spec.ts`).
+- [ ] **ID-053 e2e: semear volume por backup restaurado (helper compartilhado)** — hoje `e2e/historico-periodo.spec.ts` semeia o volume por conta própria; extrair um helper que restaura um backup com muitos registros, para os e2e que precisam de volume.
+- [ ] **ID-054 Testes: `receive-cache.test.ts` estável sob carga** — 3 testes estouram 30 s quando a suíte roda junto com outra (visto em 3 branches); passam sozinhos. Medir em vez de depender do tempo, ou reduzir o volume (3000 encomendas) sem perder o que o teste prova.
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
 
@@ -86,6 +80,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-052 Histórico rápido com 20 mil registros** — branch feature/id-052-historico-rapido (índice pré-computado, busca binária no período, debounce de 150 ms, teto de 500 itens no DOM)
 - [x] **ID-051 Histórico: filtro por período e Mostrar mais** — branch feature/id-051-historico-periodo
 - [x] **ID-050 Histórico: trilha legível e foco acessível** — branch feature/id-050-historico-acessivel
 - [x] **ID-048 Corrigir apartamento confere a lista de aptos** — branch feature/id-048-corrigir-apto

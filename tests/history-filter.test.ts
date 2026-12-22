@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { filterHistory, periodStart, listBlocks, parseBlockUnit } from '../src/domain/history-filter';
+import { buildHistoryIndex, filterIndexed, periodStart, listBlocks, parseBlockUnit } from '../src/domain/history-filter';
 import type { PackageRecord } from '../src/domain/types';
+import type { HistoryFilter } from '../src/domain/history-filter';
+
+const filterHistory = (list: PackageRecord[], filter: HistoryFilter, now?: Date): PackageRecord[] =>
+  filterIndexed(buildHistoryIndex(list), filter, now);
 
 function pkg(over: Partial<PackageRecord>): PackageRecord {
   return {
@@ -26,7 +30,7 @@ const all = [
 const f = (query: string, block = '', status: '' | 'entregue' = '') =>
   filterHistory(all, { query, block, status }).map((p) => p.code);
 
-describe('filterHistory', () => {
+describe('filterIndexed', () => {
   it('sem filtros devolve tudo', () => expect(f('')).toHaveLength(3));
   it('apto sozinho traz todos os blocos', () => expect(f('302')).toEqual(['AAA111', 'BBB222']));
   it('encontra por quem retirou, sem acento e sem caixa', () => {

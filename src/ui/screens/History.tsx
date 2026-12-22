@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { hasConflictingClosures } from '../../domain/merge';
 import { EVENT_LABEL } from '../../domain/event-label';
-import { PERIOD_LABEL, filterHistory, listBlocks, type HistoryPeriod } from '../../domain/history-filter';
+import { MAX_RENDERED, PERIOD_LABEL, buildHistoryIndex, filterIndexed, listBlocks, visibleCount, type HistoryPeriod } from '../../domain/history-filter';
 import { normalizeUnit, sameUnit, unitLabel } from '../../domain/packages';
 import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
 import { AsyncButton, focusLater, formatDateTime, useNotify, useSessionVersion } from '../common';
 
 const PAGE = 100;
+const SEARCH_DEBOUNCE_MS = 150;
 
 export function History({ session }: { session: Session }) {
   const version = useSessionVersion(session);
@@ -23,27 +24,36 @@ export function History({ session }: { session: Session }) {
   const searchInput = useRef<HTMLInputElement>(null);
 
   // Evita refazer a lista e o filtro em renders que não mudam dados nem critérios.
-  const all = useMemo(() => session.list(), [session, version]);
+  const all = useMemo(() => session.all(), [session, version]);
   const blocks = useMemo(() => listBlocks(all), [all]);
   // "Hoje" vale desde a meia-noite local do momento em que a tela abriu ou os dados mudaram. Aceitável: com a tela
   // aberta exatamente na virada da meia-noite e sem nenhuma mudança de dados, "Hoje" segue no dia anterior até a próxima.
   const now = useMemo(() => new Date(), [version]);
+  // Índice (ordenado e com texto normalizado) refeito só quando os dados mudam.
+  const index = useMemo(() => buildHistoryIndex(all), [all]);
+  // O campo responde na hora; só o filtro espera a pausa na digitação.
+  const [searchQuery, setSearchQuery] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setSearchQuery(query), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [query]);
   const results = useMemo(
-    () => filterHistory(all, { query, status, block, period }, now),
-    [all, query, status, block, period, now],
+    () => filterIndexed(index, { query: searchQuery, status, block, period }, now),
+    [index, searchQuery, status, block, period, now],
   );
 
   // Mudou a busca ou um filtro: volta para os primeiros itens (derivado da chave, sem render extra).
-  const key = JSON.stringify([query, status, block, period]);
+  const key = JSON.stringify([searchQuery, status, block, period]);
   const limit = page.key === key ? page.limit : PAGE;
 
   // Anúncio com debounce: não fala a cada tecla e nunca mexe no foco.
   const total = results.length;
-  const shown = Math.min(limit, total);
+  const shown = visibleCount(limit, total);
   useEffect(() => {
     const t = setTimeout(() => {
       const found = total === 0 ? 'Nenhuma encomenda encontrada.' : `${total} ${total === 1 ? 'encomenda encontrada' : 'encomendas encontradas'}.`;
-      setAnnounce(total > shown ? `${found} Mostrando ${shown} de ${total}.` : found);
+      const more = total > shown ? `${found} Mostrando ${shown} de ${total}.` : found;
+      setAnnounce(total > shown && shown >= MAX_RENDERED ? `${more} Refine a busca para ver mais.` : more);
     }, 400);
     return () => clearTimeout(t);
   }, [total, shown]);
@@ -143,9 +153,13 @@ export function History({ session }: { session: Session }) {
           <p class="muted">
             Mostrando {shown} de {total}.
           </p>
-          <button type="button" class="btn" onClick={showMore}>
-            Mostrar mais {PAGE}
-          </button>
+          {shown < MAX_RENDERED ? (
+            <button type="button" class="btn" onClick={showMore}>
+              Mostrar mais {PAGE}
+            </button>
+          ) : (
+            <p class="muted">Refine a busca para ver mais.</p>
+          )}
         </div>
       )}
       {results.length === 0 && (
