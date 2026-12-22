@@ -15,6 +15,7 @@ import { UnitListCard } from '../components/UnitListCard';
 import { PinField } from '../components/PinField';
 import { RenewalCard } from '../components/RenewalCard';
 import { RepairCard } from '../components/RepairCard';
+import { Join } from './Join';
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -41,6 +42,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
   const [newPin2, setNewPin2] = useState('');
   const [wipeText, setWipeText] = useState('');
   const [persisted, setPersisted] = useState<boolean | null>(null);
+  const [joining, setJoining] = useState(false);
   const s = session.settings;
 
   useEffect(() => {
@@ -79,6 +81,23 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
     );
   };
 
+  if (joining && sync) {
+    return (
+      <Join
+        db={db}
+        onCancel={() => setJoining(false)}
+        existing={{
+          session,
+          onDone: () => {
+            setJoining(false);
+            sync.afterJoin();
+            notify('Você entrou no condomínio. Confira os dados dele antes de enviar os seus.');
+          },
+        }}
+      />
+    );
+  }
+
   return (
     <section class="screen">
       <div class="card stack">
@@ -102,7 +121,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
 
       <UnitListCard session={session} />
 
-      {sync && <SyncCard session={session} db={db} sync={sync} />}
+      {sync && <SyncCard session={session} db={db} sync={sync} onJoin={() => setJoining(true)} />}
 
       <div class="card stack" data-testid="resumo">
         <h3>Resumo</h3>

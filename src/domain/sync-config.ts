@@ -6,6 +6,27 @@ import type { GraceSeen } from './sync-rules';
  * Aqui só o formato e a validação, sem cripto nem banco.
  */
 
+/** Versão dos ajustes do condomínio de quem entra com dados (ID-038): uma sentinela proposital, anterior a qualquer edição real. */
+export const JOIN_SETTINGS_AT = '2020-01-01T00:00:00.000Z';
+
+/** Prévia do condomínio, montada em memória pelo pull da revisão (nada do condomínio é gravado no cofre). */
+export interface JoinPreviewData {
+  packages: number;
+  /** Aptos resumidos (até 12) e, se houver mais, "e mais N". */
+  units: string[];
+  retentionDays: number;
+  hasUnitList: boolean;
+  /** A prévia bateu no teto (encomendas ou páginas): não dá para conferir tudo e a aprovação é recusada. */
+  incomplete?: true;
+}
+
+export interface JoinReview {
+  /** Prazo de retenção deste aparelho antes de entrar. */
+  retentionDays: number;
+  /** Ausente até o primeiro download de revisão terminar. */
+  preview?: JoinPreviewData;
+}
+
 export type SuspendReason = 'auth' | 'restore' | 'jseq' | 'key-mismatch' | 'key-mismatch-epoch';
 
 /** Primeira resposta 401/403 válida: guardada até a confirmação (3.8). */
@@ -44,6 +65,13 @@ export interface SyncConfig {
   autoLockIncreaseSeen?: GraceSeen;
   /** Falta fazer o resync completo (recadastro, servidor restaurado). */
   resync?: boolean;
+  /**
+   * Entrada com dados (ID-038) em revisão: o aparelho só LÊ do condomínio; nada local é marcado nem enviado até o
+   * porteiro tocar em "Enviar meus dados". `retentionDays` é o prazo que este aparelho tinha antes de entrar.
+   */
+  joinReview?: JoinReview;
+  /** Primeiro sync depois de aprovar: o condomínio não tem lista de aptos, então a local fica (apagado no fim do ciclo). */
+  joinKeepUnitList?: true;
   lastSyncAt?: string;
 }
 
@@ -53,7 +81,7 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const REASONS: readonly string[] = ['auth', 'restore', 'jseq', 'key-mismatch', 'key-mismatch-epoch'];
 const KEYS = [
   'v', 'condoId', 'deviceId', 'token', 'epoch', 'cursor', 'jseq', 'apiOrigin', 'suspicious', 'refused',
-  'suspension', 'retentionReductionSeen', 'autoLockIncreaseSeen', 'resync', 'lastSyncAt',
+  'suspension', 'retentionReductionSeen', 'autoLockIncreaseSeen', 'resync', 'joinReview', 'joinKeepUnitList', 'lastSyncAt',
 ];
 
 const isIso = (v: unknown): v is string => typeof v === 'string' && ISO_RE.test(v) && Number.isFinite(Date.parse(v));
@@ -106,6 +134,25 @@ export function parseSyncConfig(raw: unknown): SyncConfig | null {
   if (raw.resync !== undefined) {
     if (raw.resync !== true) return null;
     out.resync = true;
+  }
+  if (raw.joinReview !== undefined) {
+    const j = raw.joinReview;
+    const days = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100_000;
+    if (!isObject(j) || Object.keys(j).some((k) => k !== 'retentionDays' && k !== 'preview') || !days(j.retentionDays)) return null;
+    out.joinReview = { retentionDays: j.retentionDays };
+    if (j.preview !== undefined) {
+      const p = j.preview;
+      if (!isObject(p) || Object.keys(p).some((k) => !['packages', 'units', 'retentionDays', 'hasUnitList', 'incomplete'].includes(k))) return null;
+      if (typeof p.packages !== 'number' || !Number.isInteger(p.packages) || p.packages < 0 || p.packages > 10_000_000) return null;
+      if (!Array.isArray(p.units) || p.units.length > 13 || p.units.some((u) => typeof u !== 'string' || u.length > 60)) return null;
+      if (!days(p.retentionDays) || typeof p.hasUnitList !== 'boolean') return null;
+      if (p.incomplete !== undefined && p.incomplete !== true) return null;
+      out.joinReview.preview = { packages: p.packages, units: p.units as string[], retentionDays: p.retentionDays, hasUnitList: p.hasUnitList, ...(p.incomplete && { incomplete: true as const }) };
+    }
+  }
+  if (raw.joinKeepUnitList !== undefined) {
+    if (raw.joinKeepUnitList !== true) return null;
+    out.joinKeepUnitList = true;
   }
   if (raw.lastSyncAt !== undefined) {
     if (!isIso(raw.lastSyncAt)) return null;

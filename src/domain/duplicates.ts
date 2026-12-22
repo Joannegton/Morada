@@ -6,8 +6,10 @@ export interface DuplicateGroup {
   code: string;
   /** Pendentes com a mesma etiqueta, da mais antiga para a mais nova. */
   packages: PackageRecord[];
-  /** Sugestão de "Cancelar a repetida": a de maior receivedAt (empate: maior id). */
-  suggestedCancelId: string;
+  /** As pendentes são do mesmo apartamento? Só então há sugestão (aptos diferentes: o porteiro é quem sabe). */
+  sameUnit: boolean;
+  /** Sugestão: a de maior receivedAt (empate: maior id). `null` quando os aptos são diferentes. */
+  suggestedCancelId: string | null;
 }
 
 /** Mesma etiqueta recebida em dois aparelhos: agrupa as pendentes por código (seção 5.4). */
@@ -23,7 +25,9 @@ export function findPendingDuplicates(packages: readonly PackageRecord[]): Dupli
   for (const [code, list] of byCode) {
     if (list.length < 2) continue;
     const sorted = [...list].sort((a, b) => cmp(a.receivedAt, b.receivedAt) || cmp(a.id, b.id));
-    out.push({ code, packages: sorted, suggestedCancelId: sorted[sorted.length - 1]!.id });
+    const first = sorted[0]!;
+    const sameUnit = sorted.every((p) => p.block === first.block && p.unit === first.unit);
+    out.push({ code, packages: sorted, sameUnit, suggestedCancelId: sameUnit ? sorted[sorted.length - 1]!.id : null });
   }
   return out.sort((a, b) => cmp(a.code, b.code));
 }

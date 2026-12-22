@@ -14,7 +14,7 @@ import { parseContactRecord, type ContactRecord } from '../domain/contacts';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
 import { DEFAULT_SETTINGS, SIGNATURE_LOST_DETAIL, type PackageRecord, type Settings } from '../domain/types';
-import { atomicWrite } from './atomic';
+import { atomicWrite, type WriteTx } from './atomic';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import type { Db, StoredRecord } from './database';
 
@@ -168,6 +168,20 @@ export interface RekeyArgs {
   dropUnreadable: boolean;
   /** Erro para quando o cabeçalho do banco já não é o esperado (outra janela trocou o cofre). */
   onHeaderMismatch: () => Error;
+  /**
+   * Gravações extras, síncronas e já cifradas, na MESMA transação do cabeçalho novo (tudo ou nada). O store `sync`
+   * entra na transação. Usado ao entrar num condomínio com dados (ID-038): configuração nova e limpeza da antiga.
+   */
+  extra?: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void;
+  /** Só com `next`: ajusta os ajustes legíveis antes de recifrar (entrada num condomínio: versão sentinela). */
+  mapSettings?: (s: Settings) => Settings;
+  /** Só com `next`: não recifra quarentenas e versões anteriores (`quarantine:*`, `prev:*`) de outro condomínio. */
+  dropAux?: boolean;
+  /**
+   * Chamado de forma SÍNCRONA dentro da transação, logo antes do commit (junto da conferência do cabeçalho). Se lançar,
+   * nada é gravado e o erro sobe como está (cancelamento, prazo).
+   */
+  beforeCommit?: () => void;
 }
 
 export interface RekeyResult {
@@ -220,7 +234,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
   // Quarentenas e versões anteriores da sincronização (`meta['quarantine:*'|'prev:*']`) sobrevivem à troca de M:
   // o contexto de cada uma é a própria chave. As ilegíveis são descartadas.
   const aux: { key: string; rec: StoredRecord }[] = [];
-  if (!inPlace) {
+  if (!inPlace && !a.dropAux) {
     for (const p of ['quarantine', 'prev']) {
       const range = IDBKeyRange.bound(`${p}:`, `${p};`);
       const keys = (await a.db.getAllKeys('meta', range)) as string[];
@@ -235,10 +249,11 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     }
   }
   const settingsLost = s.unreadable.some((u) => u.store === 'settings');
-  const settings = s.settings ?? { ...DEFAULT_SETTINGS };
+  const mapped = s.settings && !inPlace && a.mapSettings ? a.mapSettings(s.settings) : s.settings;
+  const settings = mapped ?? { ...DEFAULT_SETTINGS };
   const sealedSettings =
     s.settings && !inPlace
-      ? await seal(newKey, SETTINGS_CONTEXT, SETTINGS_CONTEXT, s.settings)
+      ? await seal(newKey, SETTINGS_CONTEXT, SETTINGS_CONTEXT, mapped)
       : settingsLost
         ? await seal(newKey, SETTINGS_CONTEXT, SETTINGS_CONTEXT, settings) // ajustes ilegíveis: regrava o padrão
         : null;
@@ -249,9 +264,10 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     contacts: fingerprint(s.rawContacts),
     meta: fingerprint(s.rawSettings ? [s.rawSettings] : []),
   };
+  let veto: Error | null = null;
   await atomicWrite(
     a.db,
-    ['meta', 'packages', 'signatures', 'contacts'],
+    a.extra ? ['meta', 'packages', 'signatures', 'contacts', 'sync'] : ['meta', 'packages', 'signatures', 'contacts'],
     (tx, add) => {
       const meta = tx.objectStore('meta');
       if (a.next) add(meta.put(a.next.header, 'vault'));
@@ -266,10 +282,20 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
       for (const u of s.unreadable) {
         if (u.store !== 'settings') add(tx.objectStore(u.store).delete(u.record.id));
       }
+      a.extra?.(tx, add);
     },
     {
-      accept: (h) => !!h && sameVaultHeader(h, a.expected),
-      reject: a.onHeaderMismatch,
+      accept: (h) => {
+        if (!h || !sameVaultHeader(h, a.expected)) return false;
+        try {
+          a.beforeCommit?.();
+        } catch (e) {
+          veto = e instanceof Error ? e : new Error('vetado');
+          return false;
+        }
+        return true;
+      },
+      reject: () => veto ?? a.onHeaderMismatch(),
       snapshot: {
         stores: ['packages', 'signatures', 'contacts'],
         metaKeys: ['settings'],

@@ -10,6 +10,7 @@ import { syncPinProblem } from '../domain/sync-pin';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { readVaultHeader, type Db } from './database';
 import { OFFLINE_TEXT, transportFailure } from './sync-errors';
+import type { Session } from './session';
 import { sendLabel, type SetupDeps } from './sync-setup';
 import { sealSyncConfig } from './sync-store';
 import type { ApiResponse } from './sync-transport';
@@ -25,7 +26,8 @@ import type { ApiResponse } from './sync-transport';
  *
  * Nada é gravado antes do passo 3. O estado (token, `Kp`, blob) vive só na memória; se a página recarregar, o servidor
  * expira o pareamento e revoga o aparelho. O JavaScript não garante apagar a memória: zerar M só reduz a janela.
- * Juntar dados que B já tenha é do ID-038: por isso B precisa estar vazio.
+ * Com `withData` (ID-038), B já tem cofre e dados: o passo 3 vira `joinWithData`, que faz o backup obrigatório, recifra
+ * tudo para o M do condomínio e marca tudo para enviar (docs/arquitetura-sync.md, 10.7). O PIN é o que B já tem.
  */
 
 export interface JoinDeps extends SetupDeps {
@@ -41,8 +43,21 @@ export interface JoinReceived {
   readonly expiresAt: number;
   /** Define o PIN e cria o cofre. Se o PIN for recusado, lança sem perder nada: pode tentar de novo. */
   create(pin: string, signal?: AbortSignal): Promise<VaultKeys>;
+  /**
+   * Só com `withData`, FASE 1 (só leitura): backup obrigatório e recifragem para o M do condomínio, com a configuração
+   * em revisão. Nada local é marcado nem enviado; o envio é a fase 2 (`sync-join-review.ts`). Se o PIN, o backup, o
+   * cancelamento ou o prazo falharem antes do commit, lança sem perder nada. Depois do commit `discard` não faz mais nada.
+   */
+  joinWithData(session: Session, args: JoinWithDataArgs): Promise<void>;
   /** Desiste: descarta `Kp` e o blob da memória e tira este aparelho do servidor (já confirmado, nunca recebeu dados). */
   discard(): Promise<void>;
+}
+
+export interface JoinWithDataArgs {
+  pin: string;
+  /** Entrega o backup v3 ao porteiro (download). Se lançar, nada é alterado. */
+  saveBackup: (backup: Blob) => Promise<void>;
+  signal?: AbortSignal;
 }
 
 export interface JoinAttempt {
@@ -81,8 +96,13 @@ const cancelled = (signal?: AbortSignal): void => {
 };
 
 /** Lê o QR, confere o servidor e o aparelho, reivindica o pareamento e calcula o código. Não grava nada. */
-export async function startJoin(db: Db, deps: JoinDeps, args: { qrText: string }): Promise<JoinAttempt> {
-  if (await readVaultHeader(db)) throw new UserError('Este aparelho já tem dados. Só um aparelho vazio entra num condomínio.');
+export async function startJoin(db: Db, deps: JoinDeps, args: { qrText: string; withData?: boolean }): Promise<JoinAttempt> {
+  const header = await readVaultHeader(db);
+  if (args.withData) {
+    if (!header) throw new UserError('Este aparelho ainda não tem cofre.');
+  } else if (header) {
+    throw new UserError('Este aparelho já tem dados. Para entrar levando os dados, use Ajustes > Entrar num condomínio.');
+  }
 
   const checked = checkPairingQr(args.qrText.trim(), deps.origin);
   if (!checked.ok) {
@@ -178,7 +198,10 @@ export async function startJoin(db: Db, deps: JoinDeps, args: { qrText: string }
       cancelled(signal);
       held.result = result;
       const deadline = clock().getTime() + PIN_WINDOW_MS;
+      /** Depois do commit da recifragem o aparelho é membro de verdade: desistir não mexe mais em nada. */
+      let committed = false;
       const discard = async (): Promise<void> => {
+        if (committed) return;
         held.wrap = null;
         held.result = null;
         await leaveServer();
@@ -188,6 +211,7 @@ export async function startJoin(db: Db, deps: JoinDeps, args: { qrText: string }
         expiresAt: deadline,
         discard,
         async create(pin, createSignal) {
+          if (args.withData) throw new UserError('Use a entrada com dados.');
           if (!held.result) throw new UserError(EXPIRED_TEXT);
           if (clock().getTime() > deadline) {
             await discard();
@@ -231,6 +255,55 @@ export async function startJoin(db: Db, deps: JoinDeps, args: { qrText: string }
           } finally {
             again.m.fill(0);
           }
+        },
+        async joinWithData(session, j) {
+          if (!args.withData) throw new UserError('Este aparelho está vazio: crie o PIN.');
+          if (!held.result) throw new UserError(EXPIRED_TEXT);
+          if (clock().getTime() > deadline) {
+            await discard();
+            throw new UserError(EXPIRED_TEXT);
+          }
+          cancelled(j.signal);
+          const again = await openPayload(held.result);
+          if (!again) {
+            await leaveServer();
+            throw new UserError(MISMATCH_TEXT);
+          }
+          const cfg: SyncConfig = {
+            v: 1,
+            condoId: result.condoId,
+            deviceId: myDeviceId,
+            token,
+            epoch: result.epoch,
+            cursor: 0,
+            jseq: jseq ?? 0,
+            apiOrigin: deps.origin,
+            suspicious: 0,
+            joinReview: { retentionDays: session.settings.retentionDays },
+          };
+          try {
+            // PIN, backup e recifragem: falha antes do commit não altera nada e deixa tentar de novo.
+            await session.joinCondoWithData(j.pin, again.m, cfg, {
+              saveBackup: async (backup) => {
+                cancelled(j.signal);
+                await j.saveBackup(backup);
+              },
+              // Síncrono, dentro da transação, imediatamente antes do commit: cancelar ou vencer o prazo aqui ainda vale.
+              beforeCommit: () => {
+                cancelled(j.signal);
+                if (clock().getTime() > deadline) throw new UserError(EXPIRED_TEXT);
+              },
+            });
+          } catch (e) {
+            if (e instanceof UserError && e.message === EXPIRED_TEXT) await discard();
+            throw e;
+          } finally {
+            again.m.fill(0);
+          }
+          committed = true;
+          held.wrap = null;
+          held.result = null;
+          void sendLabel(session, deps, cfg);
         },
       };
     },
