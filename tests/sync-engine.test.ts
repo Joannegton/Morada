@@ -86,6 +86,27 @@ describe('convergência entre dois aparelhos', () => {
   });
 });
 
+describe('devolução em lote', () => {
+  it('closeMany marca os registros como pendentes e converge para outro aparelho', async () => {
+    const server = createFakeSyncServer();
+    const a = await activeDevice(server);
+    const b = await pairDevice(a);
+    const p1 = await a.session.receive(pkgInput('LOTE1'));
+    const p2 = await a.session.receive(pkgInput('LOTE2', '110'));
+    await sync(a);
+    await sync(b);
+    expect(a.engine.status().pending).toBe(0);
+    await a.session.closeMany([p1.id, p2.id], 'devolvido', 'Parada');
+    await a.engine.refreshStatus();
+    expect(a.engine.status().pending).toBe(2);
+    await sync(a);
+    expect(a.engine.status().pending).toBe(0);
+    await sync(b);
+    expect(b.session.get(p1.id)?.status).toBe('devolvido');
+    expect(b.session.get(p2.id)?.events.at(-1)).toMatchObject({ action: 'devolvido', detail: 'Parada' });
+  });
+});
+
 describe('resiliência e segurança dos dados', () => {
   it('retenção reduzida por outro aparelho fica em carência de 7 dias e depois vale', async () => {
     const server = createFakeSyncServer();

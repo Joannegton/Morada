@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { needsBackupReminder } from '../../domain/backupReminder';
 import { formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
@@ -14,6 +14,7 @@ import {
 import { formatShiftSummary, summarizeShift } from '../../domain/summary';
 import { DuplicatesCard } from '../components/DuplicatesCard';
 import { NoticeSheet } from '../components/NoticeSheet';
+import { ReturnStalled } from '../components/ReturnStalled';
 import { useNotify, useSessionVersion } from '../common';
 import type { PickupTarget } from './Pickup';
 
@@ -39,6 +40,7 @@ export function Pending({
   const filtering = query !== '' || onlyStalled;
   const [notifyKey, setNotifyKey] = useState<string | null>(null);
   const notifyGroup = groups.find((g) => g.key === notifyKey);
+  const totalRef = useRef<HTMLParagraphElement>(null);
   const total = groups.reduce((n, g) => n + g.packages.length, 0);
 
   const copyNotice = async () => {
@@ -97,7 +99,7 @@ export function Pending({
         </button>
       </section>
       <div class="card row row--between">
-        <p role="status">
+        <p role="status" ref={totalRef} tabIndex={-1}>
           <strong data-testid="pending-total">{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}
           {groups.length === 1 ? 'apartamento' : 'apartamentos'}
         </p>
@@ -143,6 +145,7 @@ export function Pending({
         </div>
       )}
 
+      {onlyStalled && groups.length > 0 && <ReturnStalled session={session} groups={groups} now={now} onDone={() => totalRef.current?.focus()} />}
       <ul class="list">
         {groups.map((g) => {
           const oldest = oldestDays(g, now);
