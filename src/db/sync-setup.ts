@@ -6,12 +6,13 @@ import type { SyncConfig } from '../domain/sync-config';
 import { SYNC_PIN_MESSAGE, syncPinProblem } from '../domain/sync-pin';
 import { UUID_RE } from '../domain/uuid';
 import { isEpoch, isObject } from '../domain/sync-wire';
+import { ROTATION_BLOCKS_TEXT, ROTATION_LEAVE_TEXT } from '../domain/rotation';
 import { UnreadableRecordsError } from './rekey';
 import type { Db, StoredRecord } from './database';
 import type { Session } from './session';
 import type { SyncHost } from './sync-host';
 import { activateLocal, clearLocalSync, loadEntries, type ActivationReport } from './sync-local';
-import { readSyncConfig, sealSyncConfig } from './sync-store';
+import { hasPendingRotation, readPendingSeen, readSyncConfig, samePendingSeen, sealSyncConfig, type PendingSeen } from './sync-store';
 import type { SyncTransport } from './sync-transport';
 
 /**
@@ -224,6 +225,8 @@ export async function reenrollSync(session: Session, deps: SetupDeps, args: { co
  * parte de sincronização daqui e troca o M local, para a chave antiga do condomínio não abrir mais nada.
  */
 export async function leaveSync(session: Session, deps: SetupDeps, args: { pin: string }): Promise<{ renewal: RenewalResult }> {
+  // Com troca de chave pendente, sair daqui tiraria M′ e o aparelho do servidor de uma vez: só "Sair só neste aparelho", com aviso.
+  if (await session.hasPendingRotation()) throw new UserError(ROTATION_BLOCKS_TEXT);
   const check = await session.checkPin(args.pin);
   if (!check.ok) throw new UserError('PIN incorreto.');
   const cfg = await session.runSync((h) => readSyncConfig(h.db, h.dataKey));
@@ -243,7 +246,11 @@ export async function leaveSync(session: Session, deps: SetupDeps, args: { pin: 
       return textOf(e);
     }
   }
-  await session.runSync((h) => clearLocalSync(h, { renewMaster: true }));
+  await session.runSync(async (h) => {
+    // De novo, já na fila: uma troca preparada durante a chamada ao servidor não pode perder M′ junto com a configuração.
+    if (await hasPendingRotation(h.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
+    await clearLocalSync(h, { renewMaster: true });
+  });
   return { renewal: await applyPendingRenewal(session, args.pin) };
 }
 
@@ -251,12 +258,22 @@ export async function leaveSync(session: Session, deps: SetupDeps, args: { pin: 
  * Sair só neste aparelho, sem falar com o servidor (ele está fora do ar ou inalcançável). Exige o PIN; o aparelho
  * continua cadastrado lá até o administrador revogá-lo pela CLI.
  */
-export async function leaveSyncLocalOnly(session: Session, args: { pin: string }): Promise<{ renewal: RenewalResult }> {
+export async function leaveSyncLocalOnly(session: Session, args: { pin: string; discardRotation?: { seen: PendingSeen | null } }): Promise<{ renewal: RenewalResult }> {
   const check = await session.checkPin(args.pin);
   if (!check.ok) throw new UserError('PIN incorreto.');
+  // Com troca de chave pendente M′ se perde ao sair: só com o aceite explícito (a tela mostra o aviso).
+  if (args.discardRotation === undefined && (await session.hasPendingRotation())) throw new UserError(`Há uma troca de chave em andamento. ${ROTATION_LEAVE_TEXT} Confirme para sair mesmo assim.`);
   const cfg = await session.runSync((h) => readSyncConfig(h.db, h.dataKey));
   if (!cfg) throw new UserError('A sincronização não está ligada.');
-  await session.runSync((h) => clearLocalSync(h, { renewMaster: true }));
+  await session.runSync(async (h) => {
+    // Relê o pendente já na fila: outra aba pode ter preparado ou enviado uma troca depois da conferência acima.
+    const now = await readPendingSeen(h.db);
+    if (args.discardRotation === undefined && now !== null) throw new UserError(ROTATION_BLOCKS_TEXT);
+    if (args.discardRotation !== undefined && !samePendingSeen(args.discardRotation.seen, now)) {
+      throw new UserError('A troca de chave mudou em outra janela. Confira e tente de novo.');
+    }
+    await clearLocalSync(h, { renewMaster: true });
+  });
   return { renewal: await applyPendingRenewal(session, args.pin) };
 }
 

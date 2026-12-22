@@ -83,6 +83,8 @@ export interface SyncConfig {
 export interface PendingAudit {
   type: string;
   at: string;
+  /** Um segundo evento com o mesmo instante (a troca de chave grava `key-rotated` e `recovery-changed` juntos). */
+  also?: string;
 }
 
 import { UUID_RE } from './uuid';
@@ -166,8 +168,10 @@ export function parseSyncConfig(raw: unknown): SyncConfig | null {
   }
   if (raw.pendingAudit !== undefined) {
     const a = raw.pendingAudit;
-    if (!isObject(a) || Object.keys(a).some((k) => k !== 'type' && k !== 'at') || typeof a.type !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(a.type) || !isIso(a.at)) return null;
-    out.pendingAudit = { type: a.type, at: a.at };
+    const typeOk = (t: unknown): t is string => typeof t === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(t);
+    if (!isObject(a) || Object.keys(a).some((k) => k !== 'type' && k !== 'at' && k !== 'also') || !typeOk(a.type) || !isIso(a.at)) return null;
+    if (a.also !== undefined && !typeOk(a.also)) return null;
+    out.pendingAudit = { type: a.type, at: a.at, ...(a.also !== undefined && { also: a.also }) };
   }
   if (raw.lastSyncAt !== undefined) {
     if (!isIso(raw.lastSyncAt)) return null;

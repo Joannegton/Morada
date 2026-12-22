@@ -178,6 +178,11 @@ export interface RekeyArgs {
   /** Só com `next`: não recifra quarentenas e versões anteriores (`quarantine:*`, `prev:*`) de outro condomínio. */
   dropAux?: boolean;
   /**
+   * Só com `next`: grupos de `meta` recifrados junto (o contexto de cada um é a própria chave). Padrão: `quarantine` e `prev`.
+   * A rotação da chave do condomínio (ID-040) acrescenta `audit`, que continua valendo depois dela.
+   */
+  auxPrefixes?: readonly string[];
+  /**
    * Chamado de forma SÍNCRONA dentro da transação, logo antes do commit (junto da conferência do cabeçalho). Se lançar,
    * nada é gravado e o erro sobe como está (cancelamento, prazo).
    */
@@ -235,7 +240,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
   // o contexto de cada uma é a própria chave. As ilegíveis são descartadas.
   const aux: { key: string; rec: StoredRecord }[] = [];
   if (!inPlace && !a.dropAux) {
-    for (const p of ['quarantine', 'prev']) {
+    for (const p of a.auxPrefixes ?? ['quarantine', 'prev']) {
       const range = IDBKeyRange.bound(`${p}:`, `${p};`);
       const keys = (await a.db.getAllKeys('meta', range)) as string[];
       const vals = (await a.db.getAll('meta', range)) as StoredRecord[];
@@ -296,6 +301,8 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
         return true;
       },
       reject: () => veto ?? a.onHeaderMismatch(),
+      // O instantâneo cobre só o que o `rekey` recifra a partir de `seen`. O que `extra` lê (store `sync`, auditoria) não entra aqui:
+      // `extra` assume o trinco de escrita (`Session.exclusive`, Web Locks entre abas), que mantém os outros escritores fora.
       snapshot: {
         stores: ['packages', 'signatures', 'contacts'],
         metaKeys: ['settings'],

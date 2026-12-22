@@ -40,14 +40,14 @@ export interface RecoveryDraft {
   commit(): Promise<void>;
 }
 
-interface Sealed {
+export interface Sealed {
   code: string;
   authHash: string;
   blob: string;
 }
 
 /** R novo -> código formatado, hash da prova e blob com M. `m` não é zerado aqui. */
-async function sealNewCode(m: Uint8Array<ArrayBuffer>, condoId: string, apiOrigin: string): Promise<Sealed> {
+export async function sealNewCode(m: Uint8Array<ArrayBuffer>, condoId: string, apiOrigin: string): Promise<Sealed> {
   const secret = randomBytes(16);
   const code = formatRecoveryCode(secret);
   const keys = await deriveRecoveryKeys(secret, 'encrypt').finally(() => secret.fill(0));
@@ -63,7 +63,7 @@ async function sealNewCode(m: Uint8Array<ArrayBuffer>, condoId: string, apiOrigi
 }
 
 /** Prova (`auth`) de um código digitado, em base64url. null se o texto não é um código válido. */
-async function authOfCode(text: string): Promise<string | null> {
+export async function authOfCode(text: string): Promise<string | null> {
   const bytes = parseRecoveryCode(text);
   if (!bytes) return null;
   const keys = await deriveRecoveryKeys(bytes, 'decrypt').finally(() => bytes.fill(0));

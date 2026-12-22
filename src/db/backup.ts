@@ -24,6 +24,9 @@ import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
 import type { UnreadableRecord } from './rekey';
+import { hasPendingRotation } from './sync-store';
+
+const ROTATION_PENDING_RESTORE_TEXT = 'Há uma troca de chave pendente neste aparelho. Entre com o PIN para concluí-la ou cancelá-la antes de restaurar. Se ela não abre, use "Apagar tudo e restaurar".';
 
 /**
  * Backup v3 (atual): registros recifrados com uma chave de backup (BK) aleatória por arquivo, embrulhada pela KEK do
@@ -540,6 +543,8 @@ export async function restoreBackup(
   pin: string,
   coord: TabCoordinator = browserCoordinator(),
 ): Promise<VaultKeys> {
+  // Restaurar apagaria M′ (e o código novo anotado) de uma troca de chave em andamento: recusa antes de qualquer trabalho.
+  if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
   const h = backup.header;
   const verified =
     h.version === 3
@@ -557,8 +562,9 @@ export async function restoreBackup(
   const settings = verified.settings ? await seal({ id: SETTINGS_CONTEXT, plain: verified.settings }, SETTINGS_CONTEXT) : null;
 
   // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
-  await coord.withWriteLock(() =>
-    atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'sync'], (tx, add) => {
+  await coord.withWriteLock(async () => {
+    if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT); // outra janela preparou no meio
+    await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'sync'], (tx, add) => {
       const meta = tx.objectStore('meta');
       add(meta.clear()); // inclui `sync-config`: a sincronização do aparelho é desligada
       add(tx.objectStore('sync').clear());
@@ -570,8 +576,8 @@ export async function restoreBackup(
       for (const r of signatures) add(tx.objectStore('signatures').put(r));
       for (const r of contacts) add(tx.objectStore('contacts').put(r));
       if (settings) add(meta.put(settings, 'settings'));
-    }),
-  );
+    });
+  });
   coord.announce('restored');
   return next.keys;
 }

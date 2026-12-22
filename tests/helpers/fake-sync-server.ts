@@ -17,6 +17,8 @@ export interface FakeResponse {
   status: number;
   headers: Record<string, string>;
   body: string;
+  /** A rede caiu (a resposta se perdeu ou o pedido nem chegou): quem entrega a resposta deve falhar como `fetch` falharia. */
+  network?: true;
 }
 
 interface Rec {
@@ -114,6 +116,14 @@ export interface FakeSyncServer {
   flipEpochOnPull(on: boolean): void;
   /** A próxima requisição é processada, mas a resposta se perde (a rede cai antes de chegar). */
   loseNextResponse(): void;
+  /** Como `loseNextResponse`, só para o caminho dado (ex.: `/v1/rotation`): o servidor aplica e a resposta se perde. */
+  dropNextResponse(path: string): void;
+  /** Os próximos N pedidos para o caminho dado falham ANTES de o servidor ver (nada é aplicado). */
+  failBefore(path: string, n: number): void;
+  /** Código `rotation` da CLI (`authorize-rotation`), de uso único. Só vale sem código de recuperação cadastrado. */
+  addRotationCode(code: string): void;
+  /** `rotationId` da última rotação aplicada, ou null. */
+  lastRotationId(): string | null;
   /** Servidor atrás do cursor, mesmo epoch (disco restaurado): registros e head voltam a zero. */
   rewind(): void;
   /** Respostas 401 falsas por N requisições (sem remover o aparelho). */
@@ -163,7 +173,10 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
   let mismatch: { newEpoch: boolean; times: number } | null = null;
   let unauthorized = 0;
   let rejectItems = 0;
-  let loseNext = false;
+  let dropPath: string | null = null;
+  const failBeforeCount = new Map<string, number>();
+  let lastRotation: string | null = null;
+  const rotationCodes = new Set<string>();
   let flipEpoch = false;
   let pageSize = 1000;
   const pairings = new Map<string, Pairing>();
@@ -188,7 +201,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
   const stateHeaders = (): Record<string, string> => ({ 'x-epoch': condo?.epoch ?? uuid(), 'x-head': String(head), 'x-jseq': String(jseq) });
   const today = (): string => new Date().toISOString().slice(0, 10);
 
-  async function authenticate(req: FakeRequest, allowPending = false): Promise<{ dev: Dev } | { fail: FakeResponse }> {
+  async function authenticate(req: FakeRequest, allowPending = false, checkKey = true): Promise<{ dev: Dev } | { fail: FakeResponse }> {
     const m = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '');
     const token = m ? b64Decode(m[1]!) : null;
     if (!token || !condo) return { fail: err(401, 'unauthorized') };
@@ -211,7 +224,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       return { fail: err(409, 'key_mismatch', { epoch: condo.epoch, head }, stateHeaders()) };
     }
     const sentBytes = sent ? b64Decode(sent) : null;
-    if (sent && (!sentBytes || b64url(sentBytes) !== condo.keyId)) return { fail: err(409, 'key_mismatch', { epoch: condo.epoch, head }, stateHeaders()) };
+    if (checkKey && sent && (!sentBytes || b64url(sentBytes) !== condo.keyId)) return { fail: err(409, 'key_mismatch', { epoch: condo.epoch, head }, stateHeaders()) };
     return { dev };
   }
 
@@ -231,8 +244,24 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
     return dev;
   }
 
+  const NETWORK_ERROR: FakeResponse = { status: 0, headers: {}, body: '', network: true };
+
   async function handle(req: FakeRequest): Promise<FakeResponse> {
     requests.push({ method: req.method, path: req.path });
+    const before = failBeforeCount.get(req.path) ?? 0;
+    if (before > 0) {
+      failBeforeCount.set(req.path, before - 1);
+      return NETWORK_ERROR;
+    }
+    const out = await handleCore(req);
+    if (dropPath !== null && (dropPath === '' || req.path === dropPath)) {
+      dropPath = null;
+      return NETWORK_ERROR;
+    }
+    return out;
+  }
+
+  async function handleCore(req: FakeRequest): Promise<FakeResponse> {
     const path = req.path;
 
     if (req.method === 'POST' && path === '/v1/condos') {
@@ -252,6 +281,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       head = 0;
       jseq = 0;
       recovery = null;
+      lastRotation = null;
       events.length = 0;
       const dev = await newDevice(tokenHash);
       resetDevice = dev.id;
@@ -350,11 +380,63 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       return { status: 204, headers: stateHeaders(), body: '' };
     }
 
-    const a = await authenticate(req, /^\/v1\/pairings\/[0-9a-f-]{36}\/result$/.test(path));
+    // As rotas de rotação não conferem o `X-Key-Id` aqui: o POST confere sozinho e só para rotationId novo; o GET nunca (como o servidor real).
+    const a = await authenticate(req, /^\/v1\/pairings\/[0-9a-f-]{36}\/result$/.test(path), !/^\/v1\/rotation(\/|$)/.test(path));
     if ('fail' in a) return a.fail;
     const { dev } = a;
     if (flipEpoch && (path === '/v1/sync/pull' || path === '/v1/sync/push')) condo!.epoch = uuid();
     const sh = stateHeaders();
+
+    // Rotação da chave (docs/arquitetura-sync.md, 3.9): mesma semântica do servidor real (server/src/rotation.ts).
+    if (path === '/v1/rotation' && req.method === 'POST') {
+      const b = parseBody(req);
+      const newKeyId = typeof b?.newKeyId === 'string' ? b64Decode(b.newKeyId) : null;
+      const newHash = typeof b?.newRecoveryAuthHash === 'string' ? b64Decode(b.newRecoveryAuthHash) : null;
+      const newBlob = typeof b?.newRecoveryBlob === 'string' ? b64Decode(b.newRecoveryBlob) : null;
+      const proof = b?.recoveryAuth;
+      if (!b || typeof b.rotationId !== 'string' || !/^[0-9a-f-]{36}$/.test(b.rotationId) || newKeyId?.length !== 16 || newHash?.length !== 32 || !newBlob || newBlob.length > 512 || typeof proof !== 'string' || proof.length === 0 || proof.length > 64) {
+        return err(400, 'bad_request', {}, sh);
+      }
+      const applied = (): FakeResponse => json(200, { epoch: condo!.epoch, head, jseq }, stateHeaders());
+      if (lastRotation === b.rotationId) {
+        // Repetição: o aparelho ainda manda a chave antiga, então o X-Key-Id não conta; o newKeyId tem de ser o adotado.
+        return condo!.keyId === b64url(newKeyId) ? applied() : err(409, 'rotation_conflict', {}, sh);
+      }
+      const sentKey = req.headers['x-key-id'] ? b64Decode(req.headers['x-key-id']) : null;
+      if (!sentKey || b64url(sentKey) !== condo!.keyId) return err(409, 'key_mismatch', { epoch: condo!.epoch, head }, sh);
+      if (b64url(newKeyId) === condo!.keyId) return err(409, 'rotation_conflict', {}, sh);
+      if (recovery) {
+        const given = b64Decode(proof);
+        if (given?.length !== 32 || (await sha256Hex(given)) !== recovery.authHash) return err(403, 'recovery_auth_required', {}, sh);
+        if (recovery.authHash === hex(newHash)) return err(400, 'bad_request', {}, sh);
+      } else if (!rotationCodes.delete(proof.toUpperCase().replace(/[\s-]+/g, ''))) {
+        return err(403, 'recovery_auth_required', {}, sh); // sem código cadastrado: só o código `rotation` da CLI
+      }
+      records = new Map();
+      condo!.keyId = b64url(newKeyId);
+      condo!.epoch = uuid();
+      lastRotation = b.rotationId;
+      const hadRecovery = recovery !== null;
+      recovery = { authHash: hex(newHash), blob: b.newRecoveryBlob as string };
+      resetDevice = null;
+      rotationCodes.clear();
+      pairings.clear();
+      for (const d of devices.values()) {
+        if (d.id === dev.id || d.revoked || d.gone) continue;
+        d.revoked = { reason: 'key-rotated', on: today() };
+        addEvent('device-revoked', { via: true, actor: dev.id, target: d.id });
+        jseq++;
+      }
+      addEvent('key-rotated', { actor: dev.id });
+      addEvent(hadRecovery ? 'recovery-changed' : 'recovery-created', { actor: dev.id });
+      jseq++;
+      return applied();
+    }
+    const rg = /^\/v1\/rotation\/([0-9a-f-]{36})$/.exec(path);
+    if (rg && req.method === 'GET') {
+      // 200 só para a rotação vigente; a nunca aplicada e a superada por uma posterior dão 404.
+      return lastRotation === rg[1] ? json(200, { epoch: condo!.epoch, head, jseq }, sh) : err(404, 'not_found', {}, sh);
+    }
 
     if (path === '/v1/pairings' && req.method === 'POST') {
       const b = parseBody(req);
@@ -555,10 +637,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       headers,
       body: typeof init?.body === 'string' ? init.body : null,
     });
-    if (loseNext) {
-      loseNext = false;
-      throw new TypeError('network error');
-    }
+    if (out.network) throw new TypeError('network error');
     return new Response(out.status === 204 ? null : out.body, { status: out.status, headers: out.headers });
   };
 
@@ -618,7 +697,11 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
     },
     setPageSize: (n) => void (pageSize = n),
     flipEpochOnPull: (on) => void (flipEpoch = on),
-    loseNextResponse: () => void (loseNext = true),
+    loseNextResponse: () => void (dropPath = ''),
+    dropNextResponse: (path) => void (dropPath = path),
+    failBefore: (path, n) => void failBeforeCount.set(path, n),
+    addRotationCode: (c) => void rotationCodes.add(c.toUpperCase().replace(/[\s-]+/g, '')),
+    lastRotationId: () => lastRotation,
     rewind() {
       records = new Map();
       head = 0;

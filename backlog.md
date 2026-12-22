@@ -19,23 +19,9 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-040 App: rotação da chave do condomínio** (G). Inclui:
-  - fase 1 local (`pending-rotation` com M′ e R′);
-  - **R′ exibido já na fase 1, com "Anotei", e reexibido a cada desbloqueio enquanto houver `pending-rotation`**;
-  - `POST /v1/rotation` com o código atual e `X-Key-Id`;
-  - M′ só ativo depois do 200;
-  - retomada idempotente; cancelar só depois de `GET` = 404 (inclui o caso "rotação anterior à última");
-  - reenvio.
-
-  *Aceite:*
-  - **R′ aparece antes do POST e volta a aparecer depois de reiniciar o app com a rotação pendente**;
-  - queda antes do 200 → retomada sem perder M′;
-  - queda depois do 200 → o desbloqueio conclui;
-  - cancelar não descarta M′ se a rotação foi aplicada;
-  - aparelho revogado com o M antigo não decifra blobs novos;
-  - os outros aparelhos repareiam sem perder mudanças.
 
 ## Feito
+- [x] **ID-040 App: rotação da chave do condomínio** — branch feature/id-040-rotacao-chave (duas fases: R′ aparece antes do envio e a cada desbloqueio; M′ só vale depois do 200; cancelar consulta o servidor)
 - [x] **ID-047 Devolver em lote as encomendas paradas** — branch feature/id-047-devolver-lote (no filtro "Só paradas", seleção por encomenda ou apto, motivo de até 80 caracteres, confirmação com contagem e gravação única com `Session.closeMany`)
 - [x] **ID-046 Resumo do turno para a passagem** — branch feature/id-046-resumo-turno (card "Seu turno" em Na portaria e cópia do resumo sem apto, nome nem código; início do turno só em memória; conta pelo nome do porteiro, então eventos do mesmo nome vindos do sync também entram)
 - [x] **ID-045 Aviso de retirada para o morador** — branch feature/id-045-aviso-retirada (painel após "Confirmar retirada"; `NoticeActions`/`noticeLinks` recebem o tipo do aviso)

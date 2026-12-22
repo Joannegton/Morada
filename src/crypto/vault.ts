@@ -261,14 +261,8 @@ export async function migrateFromV1(
   return sealNewMaster(v1Key, header.salt, header.iterations);
 }
 
-/** Abre o cofre (v1 ou v2). Lança WrongPinError se o PIN estiver errado. */
-export async function openVault(pin: string, header: VaultHeader): Promise<VaultKeys> {
-  if (header.version === 1) {
-    const key = await deriveKey(pin, header.salt, header.iterations);
-    if (!(await keyOpensHeader(key, header))) throw new WrongPinError();
-    return { data: key };
-  }
-  const kek = await deriveKek(pin, header.salt, header.iterations, ['unwrapKey']);
+/** Desembrulha M com a KEK e confere keyId e verificador. Lança WrongPinError se algo não bater. */
+async function unwrapV2(kek: CryptoKey, header: VaultHeaderV2): Promise<Required<VaultKeys>> {
   let master: CryptoKey;
   try {
     master = await crypto.subtle.unwrapKey(
@@ -286,6 +280,49 @@ export async function openVault(pin: string, header: VaultHeader): Promise<Vault
   const keys = await deriveUseKeys(master);
   if (!sameBytes(keys.keyId, header.keyId) || !(await keyOpensHeader(keys.data, header))) throw new WrongPinError();
   return keys;
+}
+
+/** Abre o cofre (v1 ou v2). Lança WrongPinError se o PIN estiver errado. */
+export async function openVault(pin: string, header: VaultHeader): Promise<VaultKeys> {
+  if (header.version === 1) {
+    const key = await deriveKey(pin, header.salt, header.iterations);
+    if (!(await keyOpensHeader(key, header))) throw new WrongPinError();
+    return { data: key };
+  }
+  return unwrapV2(await deriveKek(pin, header.salt, header.iterations, ['unwrapKey']), header);
+}
+
+/**
+ * Rotação da chave do condomínio (ID-040, fase 1): embrulha o M dado (o M′) com a KEK do PIN, salt novo, e sela `extra`
+ * com a MESMA KEK (uma derivação só). `m` não é zerado aqui: é de quem chamou.
+ */
+export async function sealMasterWithPin(
+  pin: string,
+  m: Bytes,
+  extra: unknown,
+  extraAad: string,
+): Promise<{ header: VaultHeaderV2; keys: Required<VaultKeys>; sealed: EncryptedBlob }> {
+  if (m.length !== MASTER_BYTES) throw new Error('M precisa de 32 bytes');
+  const salt = randomBytes(SALT_BYTES);
+  const kek = await deriveKek(pin, salt, KDF_ITERATIONS, ['encrypt']);
+  const { header, keys } = await sealMaster(m, kek, salt, KDF_ITERATIONS);
+  return { header, keys, sealed: await encryptJson(kek, extra, extraAad) };
+}
+
+/** Inverso de `sealMasterWithPin`: abre o cofre v2 e o texto selado com uma só derivação de PBKDF2. WrongPinError se errado. */
+export async function openVaultWithExtra(
+  pin: string,
+  header: VaultHeaderV2,
+  sealed: EncryptedBlob,
+  extraAad: string,
+): Promise<{ keys: Required<VaultKeys>; extra: unknown }> {
+  const kek = await deriveKek(pin, header.salt, header.iterations, ['unwrapKey', 'decrypt']);
+  const keys = await unwrapV2(kek, header);
+  try {
+    return { keys, extra: await decryptJson<unknown>(kek, sealed, extraAad) };
+  } catch {
+    throw new WrongPinError();
+  }
 }
 
 /**

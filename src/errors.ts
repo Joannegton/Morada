@@ -9,6 +9,22 @@ export class UserError extends Error {
   }
 }
 
+/** A troca de chave pendente (ID-040) existe mas não abre com o PIN certo do cofre (registro ou conteúdo selado quebrados). */
+export class RotationUnreadableError extends UserError {
+  constructor() {
+    super('A troca de chave pendente não pode ser lida neste aparelho.');
+    this.name = 'RotationUnreadableError';
+  }
+}
+
+/** A troca de chave pendente já foi aplicada pelo servidor: descartá-la perderia o único acesso com o código novo. */
+export class RotationAppliedError extends UserError {
+  constructor() {
+    super('Troca aplicada no servidor. Desbloqueie e conclua agora.');
+    this.name = 'RotationAppliedError';
+  }
+}
+
 /** Há telefones gravados que não decifram ou são inválidos; a saída é apagar todos. */
 export class UnreadableContactsError extends UserError {
   constructor() {

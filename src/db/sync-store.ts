@@ -1,3 +1,5 @@
+import { isPostedAt, isRotationId } from '../domain/rotation';
+import { parsePendingRotation, type PendingRotation } from '../crypto/rotation';
 import { decryptJson, encryptJson, type EncryptedBlob } from '../crypto/vault';
 import { hmacRid, toHex } from '../crypto/keys';
 import { canonicalJson } from '../domain/canonical';
@@ -91,6 +93,38 @@ export async function readRemovedNotice(db: Db): Promise<RemovedNotice | null> {
   return parseRemovedNotice(await db.get('meta', 'sync-removed'));
 }
 
+/** Troca de chave preparada e ainda não concluída (ID-040), ou null. Registro com formato inválido conta como ausente. */
+export async function readPendingRotation(db: Db): Promise<PendingRotation | null> {
+  return parsePendingRotation(await db.get('meta', 'pending-rotation'));
+}
+
+/** Existe `pending-rotation` (mesmo ilegível)? Decide o que fica bloqueado, então não depende de o registro validar. */
+export async function hasPendingRotation(db: Db): Promise<boolean> {
+  return (await db.getKey('meta', 'pending-rotation')) !== undefined;
+}
+
+/** O que se vê do pendente sem abri-lo: id e instante do primeiro envio (em claro), mesmo que o resto esteja quebrado. */
+export interface PendingSeen {
+  rotationId: string | null;
+  postedAt: string | null;
+}
+
+export async function readPendingSeen(db: Db): Promise<PendingSeen | null> {
+  const raw = await db.get('meta', 'pending-rotation');
+  if (raw === undefined) return null;
+  const r = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+  return { rotationId: isRotationId(r.rotationId) ? r.rotationId : null, postedAt: isPostedAt(r.postedAt) ? r.postedAt : null };
+}
+
+export const samePendingSeen = (a: PendingSeen | null, b: PendingSeen | null): boolean =>
+  a === null || b === null ? a === b : a.rotationId === b.rotationId && a.postedAt === b.postedAt;
+
+/** `unreadable`: a chave existe, mas o registro não tem o formato esperado (corrompido). */
+export async function pendingRotationState(db: Db): Promise<'none' | 'readable' | 'unreadable'> {
+  if (!(await hasPendingRotation(db))) return 'none';
+  return (await readPendingRotation(db)) ? 'readable' : 'unreadable';
+}
+
 /**
  * Impressão de um conteúdo (para `sent`): HMAC-SHA-256 com a chave de ids (não extraível), truncado, em hex. Com chave,
  * quem lê o banco não confirma um palpite sobre o conteúdo comparando hashes.
@@ -123,6 +157,7 @@ export function clearSyncMarkers(tx: WriteTx, add: (op: Promise<unknown>) => voi
   add(meta.delete('sync-removed'));
   add(meta.delete('master-renewal'));
   add(meta.delete('pending-activation'));
+  add(meta.delete('pending-rotation'));
 }
 
 /** Quarentenas e versões anteriores recebidas de um condomínio (saem ao entrar em OUTRO condomínio; o backup as leva). */

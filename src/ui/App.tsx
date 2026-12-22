@@ -4,23 +4,29 @@ import { browserCoordinator, type VaultChange } from '../db/coordination';
 import { readVaultHeader, watchClose, type Db } from '../db/database';
 import { migrateVault } from '../db/migration';
 import { Session } from '../db/session';
-import { createSyncController } from '../db/sync-controller';
+import { sessionSyncController } from '../db/sync-controller';
+import { RotationUnreadableError } from '../db/sync-rotation';
+import type { SyncController } from '../db/sync-controller';
+import type { RotationRun } from '../db/sync-rotation';
 import { applyPendingRenewal } from '../db/sync-setup';
 import { resumeSyncRequests } from '../db/sync-transport';
 import type { VaultKeys } from '../crypto/vault';
 import { VaultChangedError } from '../errors';
-import { ToastProvider, useNotify } from './common';
+import { errorMessage, ToastProvider, useNotify } from './common';
 import { Operator, Setup, Unlock } from './screens/Auth';
 import { History } from './screens/History';
 import { Pending } from './screens/Pending';
 import { Pickup, type PickupTarget } from './screens/Pickup';
 import { Receive } from './screens/Receive';
+import { RotationPending, RotationUnreadable } from './screens/RotationPending';
 import { Settings } from './screens/Settings';
 
 type Phase =
   | { name: 'loading' }
   | { name: 'setup' }
   | { name: 'locked' }
+  | { name: 'rotation'; session: Session; run: RotationRun }
+  | { name: 'rotation-unreadable'; session: Session; sync: SyncController }
   | { name: 'operator'; session: Session }
   | { name: 'ready'; session: Session }
   | { name: 'closed' }
@@ -69,6 +75,21 @@ function Root({ db }: { db: Db }) {
     }
     const purged = await session.purgeExpired();
     if (purged > 0) notify(`${purged} registros antigos removidos (prazo de retenção).`);
+    // Troca de chave pendente (ID-040): o PIN digitado abre o pendente agora e não é guardado. R′ aparece de novo.
+    if (pin !== undefined && (await session.hasPendingRotation())) {
+      try {
+        const sync = sessionSyncController(session);
+        const run = await sync?.resumeRotation(pin);
+        if (run) return setPhase({ name: 'rotation', session, run });
+        // Existe pendente e ele não abre (registro quebrado): oferece descartar, com o aviso.
+        if (sync && (await session.pendingRotationState()) === 'unreadable') return setPhase({ name: 'rotation-unreadable', session, sync });
+      } catch (e) {
+        const sync = sessionSyncController(session);
+        // O PIN acabou de abrir o cofre: se não abre o conteúdo selado do pendente, ele está quebrado.
+        if (sync && e instanceof RotationUnreadableError) return setPhase({ name: 'rotation-unreadable', session, sync });
+        notify(errorMessage(e), 'error');
+      }
+    }
     setPhase({ name: 'operator', session });
   };
 
@@ -78,7 +99,7 @@ function Root({ db }: { db: Db }) {
   phaseRef.current = phase;
   const lock = useCallback(() => {
     const current = phaseRef.current;
-    if (current.name === 'operator' || current.name === 'ready') current.session.dispose();
+    if (current.name === 'operator' || current.name === 'ready' || current.name === 'rotation' || current.name === 'rotation-unreadable') current.session.dispose();
     phaseRef.current = { name: 'loading' }; // síncrono: um segundo aviso logo em seguida não repete o bloqueio
     setPhase({ name: 'loading' });
     reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
@@ -93,7 +114,7 @@ function Root({ db }: { db: Db }) {
       if (current.name === 'operator' || current.name === 'ready') current.session.refresh().catch(() => undefined);
       return;
     }
-    if (current.name === 'operator' || current.name === 'ready') {
+    if (current.name === 'operator' || current.name === 'ready' || current.name === 'rotation' || current.name === 'rotation-unreadable') {
       lock();
       notify('O app foi alterado em outra janela. Entre de novo.', 'error');
     } else if (current.name === 'setup' || current.name === 'locked' || current.name === 'loading') {
@@ -103,7 +124,7 @@ function Root({ db }: { db: Db }) {
 
   useEffect(() => browserCoordinator().listen(changedElsewhere), [changedElsewhere]);
 
-  const openSession = phase.name === 'operator' || phase.name === 'ready' ? phase.session : null;
+  const openSession = phase.name === 'operator' || phase.name === 'ready' || phase.name === 'rotation' || phase.name === 'rotation-unreadable' ? phase.session : null;
   useEffect(() => openSession?.onInvalidated(changedElsewhere), [openSession, changedElsewhere]);
 
   // Outra aba atualizou o banco (versionchange) ou o navegador o fechou: só recarregando.
@@ -111,7 +132,7 @@ function Root({ db }: { db: Db }) {
     () =>
       watchClose(db, () => {
         const current = phaseRef.current;
-        if (current.name === 'operator' || current.name === 'ready') current.session.dispose();
+        if (current.name === 'operator' || current.name === 'ready' || current.name === 'rotation' || current.name === 'rotation-unreadable') current.session.dispose();
         setPhase({ name: 'closed' });
       }),
     [db],
@@ -126,7 +147,7 @@ function Root({ db }: { db: Db }) {
   }, [openOperator, phase.name, shift.operator]);
 
   // Auto-lock vale em qualquer fase com sessão aberta (operador e pronto).
-  useAutoLock(phase.name === 'operator' || phase.name === 'ready' ? phase.session : null, lock);
+  useAutoLock(phase.name === 'operator' || phase.name === 'ready' || phase.name === 'rotation' || phase.name === 'rotation-unreadable' ? phase.session : null, lock);
 
   switch (phase.name) {
     case 'loading':
@@ -148,6 +169,10 @@ function Root({ db }: { db: Db }) {
       return <Setup db={db} onKey={onKey} />;
     case 'locked':
       return <Unlock db={db} onKey={onKey} onWiped={lock} />;
+    case 'rotation':
+      return <RotationPending run={phase.run} onContinue={() => setPhase({ name: 'operator', session: phase.session })} />;
+    case 'rotation-unreadable':
+      return <RotationUnreadable session={phase.session} sync={phase.sync} onContinue={() => setPhase({ name: 'operator', session: phase.session })} />;
     case 'operator':
       return (
         <Operator
@@ -202,7 +227,7 @@ function Main({
 }) {
   const [tab, setTab] = useState<Tab>('receber');
   const [pickupTarget, setPickupTarget] = useState<PickupTarget | null>(null);
-  const sync = useMemo(() => createSyncController(session), [session]);
+  const sync = useMemo(() => sessionSyncController(session), [session]);
   useEffect(() => sync?.start(), [sync]);
 
   return (

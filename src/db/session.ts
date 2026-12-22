@@ -1,4 +1,6 @@
-import { SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError } from '../errors';
+import { RotationUnreadableError, SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError } from '../errors';
+import { openPendingRotation, type PendingRotation } from '../crypto/rotation';
+import { ROTATION_BLOCKS_TEXT } from '../domain/rotation';
 import {
   createVault,
   createVaultFromMaster,
@@ -14,6 +16,7 @@ import {
   WrongPinError,
   type Bytes,
   type VaultHeader,
+  type VaultHeaderV2,
   type VaultKeys,
 } from '../crypto/vault';
 import {
@@ -47,7 +50,7 @@ import { abortSyncRequests } from './sync-transport';
 import { sha256, toHex } from '../crypto/keys';
 import { isAuditExpired, isPackageExpired, canPurgeSignatureLocally, signaturesLeftOrphan, type LocalPackages } from '../domain/sync-rules';
 import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normalize';
-import { auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, markDirty, openInfo, readMetaGroup, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
+import { auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, hasPendingRotation, markDirty, pendingRotationState, readPendingSeen, samePendingSeen, type PendingSeen, openInfo, readMetaGroup, readPendingRotation, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
 import { attemptPin, attemptWith, lockedUntil, type PinAttempt } from './pin';
@@ -596,6 +599,7 @@ export class Session {
     const tooShort = syncing ? syncPinProblem(newPin) : null;
     if (tooShort) throw new UserError(tooShort);
     await this.verifyPin(currentPin);
+    if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
     if (syncing) {
       const base = this.header;
       if (base.version !== 2) throw new UserError('Repare os registros corrompidos antes de trocar o PIN.');
@@ -603,6 +607,8 @@ export class Session {
       const next = await rewrapMaster(base, currentPin, newPin);
       await this.exclusive(async () => {
         if (!sameVaultHeader(base, this.header)) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
+        // De novo, já com a trava: uma troca de chave preparada entre a primeira conferência e aqui sela M′ com a KEK do PIN velho.
+        if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
         await this.write(['meta'], (tx, add) => {
           add(tx.objectStore('meta').put(next, 'vault'));
         });
@@ -613,7 +619,10 @@ export class Session {
       return { droppedContacts: 0 };
     }
     const next = await createVault(newPin);
-    const done = await this.exclusive(() => this.rekey(next, false));
+    const done = await this.exclusive(async () => {
+      if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
+      return this.rekey(next, false);
+    });
     return { droppedContacts: done.droppedContacts };
   }
 
@@ -633,6 +642,8 @@ export class Session {
   async masterForPairing(pin: string): Promise<Uint8Array<ArrayBuffer>> {
     if (!pin) throw new WrongPinError();
     if (this.header.version !== 2 || !this.ridKey) throw new UserError('Atualize o cofre antes de adicionar um aparelho.');
+    // Com uma troca de chave pendente, o M atual vai deixar de valer: nada de entregá-lo a outro aparelho nem a um blob novo.
+    if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
     // Uma derivação só: o desembrulho de M é a própria conferência do PIN, com o bloqueio progressivo de sempre.
     const r = await attemptWith(
       this.db,
@@ -641,7 +652,14 @@ export class Session {
       Date.now,
       this.coord,
     );
-    if (r.ok) return r.value;
+    if (r.ok) {
+      // De novo, já na fila: uma troca preparada durante a derivação do PIN não pode ver este M sair para outro aparelho.
+      if (await this.exclusive(() => hasPendingRotation(this.db))) {
+        r.value.fill(0);
+        throw new UserError(ROTATION_BLOCKS_TEXT);
+      }
+      return r.value;
+    }
     if (r.reason === 'wrong') throw new WrongPinError();
     throw new UserError('Muitas tentativas. Aguarde.');
   }
@@ -719,6 +737,94 @@ export class Session {
     this.syncOn = true;
   }
 
+  /** Há uma troca de chave preparada e ainda não concluída (ID-040)? */
+  hasPendingRotation(): Promise<boolean> {
+    return hasPendingRotation(this.db);
+  }
+
+  /** Id e instante do primeiro envio do pendente, sem abri-lo (null se não há). */
+  pendingRotationSeen(): Promise<PendingSeen | null> {
+    return readPendingSeen(this.db);
+  }
+
+  /** 'unreadable' = o registro da troca pendente existe mas não tem o formato esperado. */
+  pendingRotationState(): Promise<'none' | 'readable' | 'unreadable'> {
+    return pendingRotationState(this.db);
+  }
+
+  /** Cabeçalho do cofre que esta sessão usa (para conferir, na gravação, que o PIN conferido ainda é o do cofre). */
+  get vaultHeader(): VaultHeader {
+    return this.header;
+  }
+
+  /**
+   * Descarta uma troca de chave pendente que NÃO abre neste aparelho (registro corrompido, ou conteúdo selado que não abre com o
+   * PIN certo do cofre). Confere o PIN (bloqueio progressivo). Se o pendente abre, recusa: o caminho é Cancelar pela tela da troca,
+   * que consulta o servidor antes.
+   */
+  async discardUnreadableRotation(pin: string, expected?: PendingSeen | null): Promise<void> {
+    const check = await this.checkPin(pin);
+    if (!check.ok) throw check.reason === 'wrong' ? new WrongPinError() : new UserError('Muitas tentativas. Aguarde.');
+    await this.exclusive(async () => {
+      const state = await pendingRotationState(this.db);
+      if (state === 'none') return;
+      // O que foi consultado no servidor (antes de chegar aqui) tem de ser o que está gravado: outra aba pode ter enviado no meio.
+      if (expected !== undefined && !samePendingSeen(expected, await readPendingSeen(this.db))) {
+        throw new UserError('A troca de chave mudou em outra janela. Confira e tente de novo.');
+      }
+      if (state === 'readable') {
+        const record = (await readPendingRotation(this.db))!;
+        let opens = true;
+        try {
+          await openPendingRotation(pin, record);
+        } catch (e) {
+          if (!(e instanceof WrongPinError)) throw e;
+          opens = false;
+        }
+        if (opens) throw new UserError('A troca pendente abre normalmente. Cancele pela tela da troca.');
+      }
+      await this.write(['meta'], (tx, add) => {
+        add(tx.objectStore('meta').delete('pending-rotation'));
+      });
+    });
+  }
+
+  /**
+   * Retomada da troca de chave (ID-040): abre o `pending-rotation` com o PIN. Uma derivação só, com o bloqueio progressivo de
+   * sempre (PIN errado conta). M′ só volta como chaves não extraíveis. null se não há pendente.
+   */
+  async openPendingRotation(pin: string): Promise<{ record: PendingRotation; keys: Required<VaultKeys>; body: unknown } | null> {
+    if (!pin) throw new WrongPinError();
+    const record = await readPendingRotation(this.db);
+    if (!record) return null;
+    // Primeiro o cofre (PIN errado conta UMA falha no bloqueio); só com o PIN certo abre o pendente. Se ele não abre, está quebrado.
+    const check = await this.checkPin(pin);
+    if (!check.ok) throw check.reason === 'wrong' ? new WrongPinError() : new UserError('Muitas tentativas. Aguarde.');
+    try {
+      return { record, ...(await openPendingRotation(pin, record)) };
+    } catch (e) {
+      throw e instanceof WrongPinError ? new RotationUnreadableError() : e;
+    }
+  }
+
+  /**
+   * Ativa a troca de chave do condomínio (ID-040), SÓ depois de o servidor confirmar: recifra tudo com M′ e grava o cabeçalho
+   * novo na MESMA transação em que `build` manda gravar (store `sync` remapeado, configuração, fim do pendente). `build` roda dentro da
+   * seção crítica, então o que ele lê não muda até o commit. Registros corrompidos abortam (UnreadableRecordsError) sem gravar nada:
+   * o pendente fica e o Reparar conclui.
+   */
+  async adoptRotatedMaster(
+    next: { header: VaultHeaderV2; keys: Required<VaultKeys> },
+    build: (ctx: { db: Db; oldKey: CryptoKey }) => Promise<NonNullable<RekeyArgs['extra']>>,
+  ): Promise<void> {
+    await this.exclusive(async () => {
+      if (this.header.version !== 2 || !this.ridKey) throw new UserError('Atualize o cofre antes de trocar a chave.');
+      const extra = await build({ db: this.db, oldKey: this.key });
+      await this.rekey(next, false, extra, { auxPrefixes: ['quarantine', 'prev', 'audit'] });
+      this.syncOn = true;
+    });
+  }
+
   /**
    * Reparar (N13): exige o PIN e descarta os registros ilegíveis. No cofre v1 isso também conclui a migração
    * (M novo); no v2 só apaga os ilegíveis (sem M novo, sem recifrar o resto). Encomenda cuja assinatura foi
@@ -777,7 +883,7 @@ export class Session {
     next: Awaited<ReturnType<typeof createVault>> | undefined,
     dropUnreadable: boolean,
     extra?: RekeyArgs['extra'],
-    more: Pick<RekeyArgs, 'mapSettings' | 'dropAux' | 'beforeCommit'> = {},
+    more: Pick<RekeyArgs, 'mapSettings' | 'dropAux' | 'beforeCommit' | 'auxPrefixes'> = {},
   ): Promise<RekeyResult> {
     const result = await rekeyAll({
       db: this.db,

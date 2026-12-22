@@ -363,3 +363,17 @@ test('gravar código de recuperação (PUT ou rotação) invalida os códigos `r
   assert.equal((await env.db.query('SELECT 1 FROM cli_codes WHERE condo_id = $1 AND purpose = $2 AND NOT used', [b.condoId, 'rotation'])).rows.length, 0);
   assert.equal((await postRotation(env, b, { keyId: await keyIdOf(env, b.condoId), recoveryAuth: c2 })).status, 403);
 });
+
+test('GET /v1/rotation/:id com token de aparelho revogado: 403 revoked (nunca 404), para o app não descartar M′ sozinho', async () => {
+  const { a, b, r1, keyId } = await setup();
+  const one = await postRotation(env, a, { keyId, recoveryAuth: b64(r1.auth) });
+  assert.equal(one.status, 200);
+  // B foi revogado pela rotação: a consulta dele dá 403 revoked key-rotated, não 404.
+  const g = await env.call('GET', `/v1/rotation/${one.rotationId}`, { token: b.token });
+  assert.deepEqual([g.status, g.json?.error, g.json?.reason], [403, 'revoked', 'key-rotated']);
+  // Revogado à mão também.
+  const c = await env.addDevice(a.condoId);
+  assert.equal((await env.call('DELETE', `/v1/devices/${c.deviceId}`, { token: a.token, headers: { 'X-Key-Id': b64(one.newKeyId) } })).status, 204);
+  const gc = await env.call('GET', `/v1/rotation/${one.rotationId}`, { token: c.token });
+  assert.deepEqual([gc.status, gc.json?.error], [403, 'revoked']);
+});

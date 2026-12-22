@@ -23,7 +23,8 @@ import { reconcile, signaturesLeftOrphan, syncKey, type LocalItem, type LocalPac
 import type { AuditEvent, PackageRecord, Settings } from '../domain/types';
 import { MIN_SYNC_RETENTION_DAYS } from '../domain/types';
 import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
-import type { MetaKey, StoredRecord, SyncEntry } from './database';
+import type { Db, MetaKey, StoredRecord, SyncEntry } from './database';
+import type { VaultKeys } from '../crypto/vault';
 import { SyncAbortedError } from '../errors';
 import type { SyncHost } from './sync-host';
 import {
@@ -518,8 +519,38 @@ export async function clearLocalSync(h: SyncHost, opts: { removed?: RemovedNotic
     if (opts.removed) add(meta.put(opts.removed, 'sync-removed'));
     else add(meta.delete('sync-removed'));
     if (opts.renewMaster) add(meta.put({ pending: true }, 'master-renewal'));
+    // Saída ou remoção confirmada: M′ de uma troca de chave pendente não serve a mais nada (ID-040).
+    if (opts.removed || opts.renewMaster) add(meta.delete('pending-rotation'));
   });
   h.setSyncEnabled(false);
+}
+
+// ---------- rotação da chave (ID-040) ----------
+
+/**
+ * Entradas do store `sync` para a chave nova: o rid é um HMAC com a chave de ids, então muda com M′. Abre a `info` com a
+ * chave antiga, calcula o rid novo e regrava a `info` com a chave de dados nova. Mantém `tomb` e `rejected` e o que a `info`
+ * guarda (`seenAt`, `closedSeenAt`, `purgedAt`, exclusão de telefone). Tudo volta a ser enviado: `rev: 0`, `dirty`, `gen` + 1, sem
+ * `sent`/`sentRev`. Entrada cuja `info` não abre não tem como ser remapeada e fica de fora (o resync a recria pelos dados locais).
+ */
+export async function remapSyncEntries(db: Db, oldDataKey: CryptoKey, next: Required<VaultKeys>): Promise<Map<string, SyncEntry>> {
+  const [keys, values] = await Promise.all([db.getAllKeys('sync'), db.getAll('sync')]);
+  const out = new Map<string, SyncEntry>();
+  for (const [i, oldRid] of keys.entries()) {
+    const e = values[i]!;
+    const info = await openInfo(oldDataKey, oldRid, e);
+    if (!info) continue;
+    const rid = await ridHexOf(next.rid, info.k, info.id);
+    out.set(rid, {
+      rev: 0,
+      dirty: true,
+      gen: (e.gen ?? 0) + 1,
+      ...(e.rejected && { rejected: true as const }),
+      ...(e.tomb && { tomb: true as const }),
+      info: await sealInfo(next.data, rid, info),
+    });
+  }
+  return out;
 }
 
 // ---------- resync ----------

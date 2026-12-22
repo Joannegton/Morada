@@ -22,7 +22,8 @@ import type { Session } from './session';
 import type { SyncHost } from './sync-host';
 import { applyChanges, clearLocalSync, finishResync, loadEntries, prepareResync, pruneTombMemory, settleGraceLocal, type DecodedChange } from './sync-local';
 import { ackPush, collectPush, type PendingPush } from './sync-push';
-import { readSyncConfig, sealSyncConfig } from './sync-store';
+import { probeRotationRaw } from './sync-rotation';
+import { hasPendingRotation, readPendingRotation, readSyncConfig, sealSyncConfig } from './sync-store';
 import type { SyncTransport } from './sync-transport';
 
 /**
@@ -126,7 +127,7 @@ export function createSyncEngine(session: Session, options: SyncEngineOptions): 
       if (!cfg) return null;
       const settings = await h.settings();
       const settled = settleGrace(settings, cfg.retentionReductionSeen, cfg.autoLockIncreaseSeen, now());
-      return { cfg, pending: await pendingCount(h), inGrace: settled.inGrace };
+      return { cfg, pending: await pendingCount(h), inGrace: settled.inGrace, rotation: await hasPendingRotation(h.db) };
     });
     if (!snap) {
       status = { state: 'off', pending: 0, suspicious: 0 };
@@ -143,6 +144,11 @@ export function createSyncEngine(session: Session, options: SyncEngineOptions): 
       };
       if (cfg.suspension) status.suspension = cfg.suspension;
       else delete status.suspension;
+      if (snap.rotation) status.rotationPending = true;
+      else {
+        delete status.rotationPending;
+        delete status.rotationApplied;
+      }
     }
     emit();
   }
@@ -398,6 +404,17 @@ export function createSyncEngine(session: Session, options: SyncEngineOptions): 
         await snapshot();
         return;
       }
+    }
+    // Troca de chave preparada (ID-040): nem pull nem push. Só a consulta ao servidor, que também deixa o 401/403 passar pelo
+    // fluxo 3.8 (o aparelho removido nunca fica com M′ para sempre). Quem conclui é a tela, com o PIN.
+    if (await step((h) => hasPendingRotation(h.db))) {
+      const rotation = await step((h) => readPendingRotation(h.db));
+      const applied = rotation ? (await probeRotationRaw(transport, cfg.token, rotation.rotationId)).kind === 'applied' : false;
+      if (applied) status.rotationApplied = true;
+      else delete status.rotationApplied;
+      setStatus({ state: 'idle' });
+      await snapshot();
+      return;
     }
     setStatus({ state: 'syncing', resending: 0 });
     await step((h, c) => settleGraceLocal(h, c, now(), (l) => settleGrace(l, c.retentionReductionSeen, c.autoLockIncreaseSeen, now())));

@@ -139,7 +139,9 @@ export function flushPendingAudit(session: Session): Promise<void> {
     if (!cfg?.pendingAudit) return;
     const taken = await swapPendingAudit(session, null);
     if (!taken?.was) return;
-    if (!(await recordAudit(session, taken.cfg, taken.was.type, {}, taken.was.at))) await swapPendingAudit(session, taken.was);
+    if (!(await recordAudit(session, taken.cfg, taken.was.type, {}, taken.was.at))) return void (await swapPendingAudit(session, taken.was));
+    const also = taken.was.also;
+    if (also && !(await recordAudit(session, taken.cfg, also, {}, taken.was.at))) await swapPendingAudit(session, { type: also, at: taken.was.at }); // o primeiro já foi gravado: só o segundo volta
   };
   const next = (flushing.get(session) ?? Promise.resolve()).then(run, run);
   flushing.set(session, next.catch(() => undefined));

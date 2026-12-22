@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { PendingRotation } from '../crypto/rotation';
 import type { Bytes, EncryptedBlob, VaultHeader } from '../crypto/vault';
 import type { RemovedNotice } from '../domain/sync-config';
 import { atomicWrite } from './atomic';
@@ -61,10 +62,11 @@ export interface PortariaSchema extends DBSchema {
       | 'sync-removed'
       | 'master-renewal'
       | 'pending-activation'
+      | 'pending-rotation'
       | `audit:${string}`
       | `quarantine:${string}`
       | `prev:${string}`;
-    value: VaultHeader | LockoutState | StoredRecord | MigrationBlocked | RemovedNotice | MasterRenewalMark;
+    value: VaultHeader | LockoutState | StoredRecord | MigrationBlocked | RemovedNotice | MasterRenewalMark | PendingRotation;
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
