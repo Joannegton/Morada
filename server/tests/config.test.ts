@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ConfigError, loadConfig } from '../src/config.ts';
+
+const URL_OK = 'postgres://app:segredo@db:5432/portaria';
+const SENHA = 'AbCdEfGh12345678xyz';
+const files = (m: Record<string, string>) => (p: string) => {
+  const v = m[p];
+  if (v === undefined) throw new Error('ENOENT');
+  return v;
+};
+
+test('config: padrões e valores válidos', () => {
+  assert.deepEqual(loadConfig({ DATABASE_URL: URL_OK }), {
+    databaseUrl: URL_OK,
+    migrationDatabaseUrl: URL_OK,
+    port: 8080,
+    corsOrigin: null,
+  });
+  const c = loadConfig({ DATABASE_URL: URL_OK, PORT: '9000', CORS_ORIGIN: 'https://app.exemplo.com.br', MIGRATION_DATABASE_URL: 'postgres://dono:x@db/portaria' });
+  assert.equal(c.port, 9000);
+  assert.equal(c.corsOrigin, 'https://app.exemplo.com.br');
+  assert.equal(c.migrationDatabaseUrl, 'postgres://dono:x@db/portaria');
+});
+
+test('config: DATABASE_URL ausente ou inválida', () => {
+  assert.throws(() => loadConfig({}), ConfigError);
+  assert.throws(() => loadConfig({ DATABASE_URL: 'mysql://x' }), /DATABASE_URL/);
+  assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, MIGRATION_DATABASE_URL: 'x' }), /MIGRATION_DATABASE_URL/);
+});
+
+test('config: PORT e CORS_ORIGIN inválidos listam todos os problemas', () => {
+  for (const PORT of ['0', '70000', 'abc', '80.5']) {
+    assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, PORT }), /PORT/);
+  }
+  for (const CORS_ORIGIN of ['*', 'http://app.com', 'https://app.com/', 'https://app.com/x', 'app.com']) {
+    assert.throws(() => loadConfig({ DATABASE_URL: URL_OK, CORS_ORIGIN }), /CORS_ORIGIN/);
+  }
+  assert.throws(() => loadConfig({ PORT: 'x', CORS_ORIGIN: '*' }), /DATABASE_URL[\s\S]*PORT[\s\S]*CORS_ORIGIN/);
+});
+
+test('config: senha por arquivo é montada na URL (com quebra de linha final removida)', () => {
+  const c = loadConfig(
+    {
+      DATABASE_URL: 'postgres://portaria_app@db:5432/portaria',
+      DATABASE_PASSWORD_FILE: '/run/secrets/app',
+      MIGRATION_DATABASE_URL: 'postgres://portaria_owner@db:5432/portaria',
+      MIGRATION_DATABASE_PASSWORD_FILE: '/run/secrets/owner',
+    },
+    files({ '/run/secrets/app': `${SENHA}\n`, '/run/secrets/owner': `${SENHA}2\r\n` }),
+  );
+  assert.equal(c.databaseUrl, `postgres://portaria_app:${SENHA}@db:5432/portaria`);
+  assert.equal(c.migrationDatabaseUrl, `postgres://portaria_owner:${SENHA}2@db:5432/portaria`);
+});
+
+test('config: senha de arquivo inválida, placeholder, ilegível ou duplicada na URL é recusada sem ecoar a senha', () => {
+  const env = { DATABASE_URL: 'postgres://u@db/x', DATABASE_PASSWORD_FILE: '/s' };
+  const casos: [string, RegExp][] = [
+    ['curta', /inválida/],
+    ['troque-esta-senha-por-outra', /inválida/],
+    ['tem espaço e símbolos!!!!!!!', /inválida/],
+  ];
+  for (const [conteudo, re] of casos) {
+    try {
+      loadConfig(env, files({ '/s': conteudo }));
+      assert.fail('deveria lançar');
+    } catch (err) {
+      assert.match((err as Error).message, re);
+      assert.ok(!(err as Error).message.includes(conteudo));
+    }
+  }
+  assert.throws(() => loadConfig(env, files({})), /não foi possível ler/);
+  assert.throws(() => loadConfig({ ...env, DATABASE_URL: URL_OK }, files({ '/s': SENHA })), /não deve ter senha/);
+});
+
+test('config: a mensagem de erro nunca ecoa a senha do banco', () => {
+  try {
+    loadConfig({ DATABASE_URL: 'mysql://app:segredo@db/x' });
+    assert.fail('deveria lançar');
+  } catch (err) {
+    assert.ok(!(err as Error).message.includes('segredo'));
+  }
+});
