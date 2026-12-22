@@ -1,5 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { Bytes, VaultHeader } from '../crypto/vault';
+import { atomicWrite } from './atomic';
+import { browserCoordinator, type TabCoordinator } from './coordination';
 
 /** Registro cifrado como fica gravado no IndexedDB: só IV + bytes opacos. */
 export interface StoredRecord {
@@ -13,25 +15,37 @@ export interface LockoutState {
   lockedUntil: number;
 }
 
-interface PortariaSchema extends DBSchema {
+export interface PortariaSchema extends DBSchema {
   meta: {
     key: 'vault' | 'lockout' | 'settings';
     value: VaultHeader | LockoutState | StoredRecord;
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
+  contacts: { key: string; value: StoredRecord };
 }
 
 export type Db = IDBPDatabase<PortariaSchema>;
 
 export const DB_NAME = 'portaria-encomendas';
 
-export function openDatabase(name: string = DB_NAME): Promise<Db> {
-  return openDB<PortariaSchema>(name, 1, {
-    upgrade(db) {
-      db.createObjectStore('meta');
-      db.createObjectStore('packages', { keyPath: 'id' });
-      db.createObjectStore('signatures', { keyPath: 'id' });
+export const DB_VERSION = 2;
+
+/** Abre (e migra, por versão, sem tocar nos dados) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
+export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => void } = {}): Promise<Db> {
+  return openDB<PortariaSchema>(name, DB_VERSION, {
+    upgrade(db, oldVersion) {
+      if (oldVersion < 1) {
+        db.createObjectStore('meta');
+        db.createObjectStore('packages', { keyPath: 'id' });
+        db.createObjectStore('signatures', { keyPath: 'id' });
+      }
+      if (oldVersion < 2) {
+        db.createObjectStore('contacts', { keyPath: 'id' });
+      }
+    },
+    blocked() {
+      opts.onBlocked?.();
     },
   });
 }
@@ -48,15 +62,41 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
   await db.put('meta', state, 'lockout');
 }
 
-/** Apaga tudo (usado em "Apagar todos os dados" e antes de restaurar um backup). */
+/**
+ * Apaga tudo (a restauração de backup limpa na própria transação).
+ * Sem trava de propósito: quem chama já está na seção crítica (Session.exclusive) ou usa wipeAll.
+ * A trava não é reentrante; pegá-la aqui de novo travaria a própria aba.
+ */
 export async function wipe(db: Db): Promise<void> {
-  const tx = db.transaction(['meta', 'packages', 'signatures'], 'readwrite');
-  await Promise.all([
-    tx.objectStore('meta').clear(),
-    tx.objectStore('packages').clear(),
-    tx.objectStore('signatures').clear(),
-    tx.done,
-  ]);
+  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts'], (tx, add) => {
+    add(tx.objectStore('meta').clear());
+    add(tx.objectStore('packages').clear());
+    add(tx.objectStore('signatures').clear());
+    add(tx.objectStore('contacts').clear());
+  });
+}
+
+/** "Apagar todos os dados" fora de uma sessão: apaga dentro da trava de escrita e avisa as outras abas. */
+export async function wipeAll(db: Db, coord: TabCoordinator = browserCoordinator()): Promise<void> {
+  await coord.withWriteLock(() => wipe(db));
+  coord.announce('wiped');
+}
+
+/**
+ * Avisa quando a conexão com o banco acaba: outra aba pediu upgrade (versionchange, e então esta
+ * conexão fecha para não bloquear) ou o navegador fechou o banco. Devolve a função que cancela.
+ */
+export function watchClose(db: Db, cb: () => void): () => void {
+  const onVersionChange = () => {
+    db.close();
+    cb();
+  };
+  db.addEventListener('versionchange', onVersionChange);
+  db.addEventListener('close', cb);
+  return () => {
+    db.removeEventListener('versionchange', onVersionChange);
+    db.removeEventListener('close', cb);
+  };
 }
 
 /**

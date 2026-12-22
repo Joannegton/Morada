@@ -1,24 +1,23 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
-import { normalizeUnit, unitLabel } from '../../domain/packages';
+import { filterHistory, listBlocks } from '../../domain/history-filter';
+import { unitLabel } from '../../domain/packages';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
 import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../common';
 
 const PAGE = 100;
 
 export function History({ session }: { session: Session }) {
-  useSessionVersion(session);
+  const version = useSessionVersion(session);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<PackageStatus | ''>('');
+  const [block, setBlock] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const q = query.trim().toUpperCase();
-  const qUnit = normalizeUnit(q);
-  const results = session.list().filter((p) => {
-    if (status && p.status !== status) return false;
-    if (!q) return true;
-    return p.code.includes(q) || p.unit === qUnit || p.recipientName.toUpperCase().includes(q);
-  });
+  // Evita refazer a lista e o filtro em renders que não mudam dados nem critérios.
+  const all = useMemo(() => session.list(), [session, version]);
+  const blocks = useMemo(() => listBlocks(all), [all]);
+  const results = useMemo(() => filterHistory(all, { query, status, block }), [all, query, status, block]);
 
   const opened = openId ? session.get(openId) : undefined;
   if (opened) return <Detail session={session} pkg={opened} onClose={() => setOpenId(null)} />;
@@ -31,10 +30,21 @@ export function History({ session }: { session: Session }) {
           type="search"
           value={query}
           onInput={(e) => setQuery(e.currentTarget.value)}
-          placeholder="Código, apto ou nome"
+          placeholder="Código, apto, nome ou quem retirou"
           autoComplete="off"
+          aria-label="Buscar no histórico"
         />
-        <select value={status} onChange={(e) => setStatus(e.currentTarget.value as PackageStatus | '')}>
+        {blocks.length > 0 && (
+          <select aria-label="Bloco" value={block} onChange={(e) => setBlock(e.currentTarget.value)}>
+            <option value="">Todos os blocos</option>
+            {blocks.map((b) => (
+              <option key={b} value={b}>
+                Bloco {b}
+              </option>
+            ))}
+          </select>
+        )}
+        <select aria-label="Situação" value={status} onChange={(e) => setStatus(e.currentTarget.value as PackageStatus | '')}>
           <option value="">Todas</option>
           {Object.entries(STATUS_LABEL).map(([v, l]) => (
             <option key={v} value={v}>
@@ -58,7 +68,11 @@ export function History({ session }: { session: Session }) {
         ))}
       </ul>
       {results.length > PAGE && <p class="muted center">Mostrando {PAGE} de {results.length}. Refine a busca.</p>}
-      {results.length === 0 && <p class="muted center">Nada encontrado.</p>}
+      {results.length === 0 && (
+        <p class="muted center" role="status">
+          Nada encontrado.
+        </p>
+      )}
     </section>
   );
 }

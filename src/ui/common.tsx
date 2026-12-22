@@ -1,5 +1,7 @@
 import { createContext, type ComponentChildren } from 'preact';
-import { UserError } from '../errors';
+import { UnreadableContactsError, UserError } from '../errors';
+import type { ContactRecord } from '../domain/contacts';
+import { remainingSeconds } from '../domain/countdown';
 import { useCallback, useContext, useEffect, useReducer, useRef, useState } from 'preact/hooks';
 import type { Session } from '../db/session';
 
@@ -51,9 +53,33 @@ export function errorMessage(error: unknown): string {
 // ---------- sessão ----------
 
 /** Re-renderiza o componente sempre que a sessão mudar. */
-export function useSessionVersion(session: Session): void {
-  const [, force] = useReducer((x: number) => x + 1, 0);
+/** Re-renderiza quando a sessão muda; devolve um contador útil como dependência de useMemo. */
+export function useSessionVersion(session: Session): number {
+  const [version, force] = useReducer((x: number) => x + 1, 0);
   useEffect(() => session.subscribe(() => force(0)), [session]);
+  return version;
+}
+
+/**
+ * Segundos que faltam até `until` (timestamp em ms), calculados com Date.now() a cada render.
+ * O intervalo de 1 s só existe enquanto há espera e para quando a contagem chega a 0.
+ */
+export function useCountdown(until: number): number {
+  const [, tick] = useReducer((x: number) => x + 1, 0);
+  const waiting = until > Date.now();
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => {
+      tick(0);
+      if (Date.now() >= until) clearInterval(t);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [waiting, until]);
+  return remainingSeconds(until, Date.now());
+}
+
+export function pinErrorText(r: { failures: number }): string {
+  return r.failures >= 5 ? 'PIN incorreto. Aguarde para tentar de novo.' : 'PIN incorreto.';
 }
 
 // ---------- utilidades ----------
@@ -116,4 +142,42 @@ export function AsyncButton({
       {busy ? 'Aguarde…' : children}
     </button>
   );
+}
+
+// ---------- telefones ----------
+
+/** Lista de telefones por apartamento. `unreadable` = há registros que não decifram (a saída é apagar todos). */
+export function useContacts(session: Session) {
+  const [list, setList] = useState<ContactRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [unreadable, setUnreadable] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const reload = useCallback(async () => {
+    try {
+      const next = await session.listContacts();
+      if (!alive.current) return;
+      setList(next);
+      setUnreadable(false);
+      setFailed(false);
+    } catch (e) {
+      if (!alive.current) return;
+      setList([]);
+      setUnreadable(e instanceof UnreadableContactsError);
+      setFailed(!(e instanceof UnreadableContactsError));
+      if (!(e instanceof UnreadableContactsError)) console.error(e);
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, [session]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { list, reload, loading, unreadable, failed };
 }

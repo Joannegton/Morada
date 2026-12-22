@@ -170,3 +170,55 @@ input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-v
 .toast--error { background: var(--danger); color: #fff; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---------- telefones (Ajustes) ---------- */
+.contact { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
+.contact__title { font-weight: 700; }
+.contact__entry { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.contact__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.contact__actions .btn { min-height: 48px; }
+.form-error { color: var(--danger); font-weight: 600; font-size: 0.9rem; margin: 0; }
+.contact-form { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.contact-form__buttons { display: flex; gap: 10px; }
+.contact-form__buttons .btn { flex: 1; }
+/* Aviso por WhatsApp / copiar / compartilhar (ID-022, ID-023) */
+a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; min-height: 56px; }
+.notice { display: flex; flex-direction: column; gap: 10px; }
+.notice__actions { display: flex; flex-direction: column; gap: 10px; }
+.notice__actions .btn { min-height: 56px; }
+.notice__text { margin: 0; padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--radius); user-select: all; -webkit-user-select: all; }
+.list__row { display: flex; gap: 8px; align-items: stretch; }
+.list__row .list__button { flex: 1; }
+.list__row .btn { min-width: 88px; min-height: 56px; }
+dialog.sheet-modal {
+  position: fixed; inset: auto 0 0 0; margin: 0 auto; width: 100%; max-width: 480px;
+  border: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--surface); color: var(--text);
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  max-height: 90dvh; overflow-y: auto;
+}
+dialog.sheet-modal[open] { display: flex; flex-direction: column; gap: 10px; }
+dialog.sheet-modal::backdrop { background: rgba(0, 0, 0, 0.5); }
+dialog.sheet-modal h2 { margin: 0; font-size: 1.15rem; }
+dialog.sheet-modal p { margin: 0; }
+/* Mesmo apto (ID-005) */
+.same-unit { min-height: 56px; }
+
+.summary {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.35rem 1rem;
+  margin: 0;
+}
+.summary dt {
+  color: var(--muted, inherit);
+}
+.summary dd {
+  margin: 0;
+  font-weight: 700;
+  text-align: right;
+}
+
+.notice__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.notice__undo { min-height: 48px; min-width: 88px; }
+/* Lembrete de backup (ID-004) */
+.backup-reminder { border-color: var(--warn-text); }

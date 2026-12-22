@@ -1,11 +1,21 @@
-import { UserError } from '../../errors';
 import { useEffect, useState } from 'preact/hooks';
 import { exportBackup } from '../../db/backup';
-import { wipe, type Db } from '../../db/database';
+import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import { validateNewPin } from '../../crypto/vault';
 import { toCsv } from '../../domain/csv';
+import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
+import { ConfirmWithPin } from '../components/ConfirmWithPin';
+import { ContactsCard } from '../components/ContactsCard';
+import { UnitListCard } from '../components/UnitListCard';
+import { PinField } from '../components/PinField';
+
+function formatDate(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
 
 interface Props {
   session: Session;
@@ -19,6 +29,7 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
   useSessionVersion(session);
   const notify = useNotify();
   const [days, setDays] = useState(30);
+  const [summaryDays, setSummaryDays] = useState(30);
   const [newPin, setNewPin] = useState('');
   const [newPin2, setNewPin2] = useState('');
   const [wipeText, setWipeText] = useState('');
@@ -36,14 +47,29 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
     notify(`${rows.length} registros exportados.`);
   };
 
+  const periodField = (label: string, value: number, onChange: (n: number) => void) => (
+    <label class="field">
+      {label}
+      <select value={value} onChange={(e) => onChange(Number(e.currentTarget.value))}>
+        <option value={1}>Hoje (24h)</option>
+        <option value={7}>Últimos 7 dias</option>
+        <option value={30}>Últimos 30 dias</option>
+        <option value={3650}>Tudo</option>
+      </select>
+    </label>
+  );
+  const now = Date.now();
+  const summary = summarize(session.list(), now - summaryDays * 86_400_000, now);
+
   const changePin = async () => {
-    const problem = validateNewPin(newPin);
-    if (problem) throw new UserError(problem);
-    if (newPin !== newPin2) throw new UserError('Os PINs não conferem.');
-    await session.changePin(newPin);
+    const { droppedContacts: n } = await session.changePin(newPin);
     setNewPin('');
     setNewPin2('');
-    notify('PIN alterado. Backups antigos continuam com o PIN antigo.');
+    notify(
+      n > 0
+        ? `PIN alterado. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
+        : 'PIN alterado. Backups antigos continuam com o PIN antigo.',
+    );
   };
 
   return (
@@ -61,20 +87,45 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
         </button>
       </div>
 
+      <ContactsCard session={session} />
+
+      <UnitListCard session={session} />
+
+      <div class="card stack" data-testid="resumo">
+        <h3>Resumo</h3>
+        {periodField('Período do resumo', summaryDays, setSummaryDays)}
+        <h4>No período</h4>
+        <dl class="summary">
+          <dt>Recebidas</dt>
+          <dd>{summary.received}</dd>
+          <dt>Entregues</dt>
+          <dd>{summary.delivered}</dd>
+          <dt>Devolvidas</dt>
+          <dd>{summary.returned}</dd>
+          <dt>Canceladas</dt>
+          <dd>{summary.cancelled}</dd>
+          <dt>Tempo médio até a retirada</dt>
+          <dd>{summary.avgPickupMs === null ? '—' : formatDuration(summary.avgPickupMs)}</dd>
+        </dl>
+        <h4>Agora na portaria</h4>
+        <dl class="summary">
+          <dt>Ainda na portaria</dt>
+          <dd>{summary.waitingNow}</dd>
+          <dt>Paradas há 7+ dias</dt>
+          <dd>{summary.staleNow}</dd>
+        </dl>
+      </div>
+
       <div class="card stack">
         <h3>Planilha</h3>
-        <label class="field">
-          Período
-          <select value={days} onChange={(e) => setDays(Number(e.currentTarget.value))}>
-            <option value={1}>Hoje (24h)</option>
-            <option value={7}>Últimos 7 dias</option>
-            <option value={30}>Últimos 30 dias</option>
-            <option value={3650}>Tudo</option>
-          </select>
-        </label>
-        <AsyncButton class="btn btn--primary" onClick={exportCsv}>
-          Baixar planilha (Excel / CSV)
-        </AsyncButton>
+        {periodField('Período da planilha', days, setDays)}
+        <ConfirmWithPin
+          session={session}
+          label="Baixar planilha (Excel / CSV)"
+          ariaLabel="PIN atual para baixar a planilha"
+          buttonClass="btn btn--primary"
+          onConfirmed={exportCsv}
+        />
         <p class="muted">A planilha sai sem criptografia. Guarde em local seguro e apague quando não precisar mais.</p>
       </div>
 
@@ -84,12 +135,18 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           Os dados ficam só neste aparelho. Faça backup toda semana. O arquivo é criptografado e só abre com o PIN
           atual.
         </p>
-        <AsyncButton
-          class="btn"
-          onClick={async () => downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`)}
-        >
-          Baixar backup
-        </AsyncButton>
+        <p>
+          <strong>{s.lastBackupAt ? `Último backup: ${formatDate(s.lastBackupAt)}` : 'Nenhum backup feito'}</strong>
+        </p>
+        <ConfirmWithPin
+          session={session}
+          label="Baixar backup"
+          ariaLabel="PIN atual para baixar o backup"
+          onConfirmed={async () => {
+            downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`);
+            await session.updateSettings({ lastBackupAt: new Date().toISOString() });
+          }}
+        />
         {persisted === false && (
           <AsyncButton
             class="btn btn--ghost"
@@ -132,25 +189,16 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
 
       <div class="card stack">
         <h3>Trocar PIN</h3>
-        <input
-          type="password"
-          inputMode="numeric"
-          autoComplete="new-password"
-          placeholder="Novo PIN"
-          value={newPin}
-          onInput={(e) => setNewPin(e.currentTarget.value)}
+        <PinField value={newPin} onInput={setNewPin} placeholder="Novo PIN" ariaLabel="Novo PIN" isNew />
+        <PinField value={newPin2} onInput={setNewPin2} placeholder="Repita o novo PIN" ariaLabel="Repita o novo PIN" isNew />
+        <ConfirmWithPin
+          session={session}
+          label="Trocar PIN"
+          ariaLabel="PIN atual para trocar o PIN"
+          disabled={!newPin || !newPin2}
+          validate={() => validateNewPin(newPin) ?? (newPin !== newPin2 ? 'Os PINs não conferem.' : null)}
+          onConfirmed={changePin}
         />
-        <input
-          type="password"
-          inputMode="numeric"
-          autoComplete="new-password"
-          placeholder="Repita o novo PIN"
-          value={newPin2}
-          onInput={(e) => setNewPin2(e.currentTarget.value)}
-        />
-        <AsyncButton class="btn" onClick={changePin} disabled={!newPin || !newPin2}>
-          Trocar PIN
-        </AsyncButton>
       </div>
 
       <div class="card stack card--danger">
@@ -158,19 +206,21 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
         <p class="muted">Remove todas as encomendas e assinaturas deste aparelho. Não tem como desfazer.</p>
         <input
           placeholder="Digite APAGAR para confirmar"
+          aria-label="Digite APAGAR"
           value={wipeText}
           onInput={(e) => setWipeText(e.currentTarget.value)}
         />
-        <AsyncButton
-          class="btn btn--danger"
+        <ConfirmWithPin
+          session={session}
+          label="Apagar tudo"
+          ariaLabel="PIN atual para apagar tudo"
+          buttonClass="btn btn--danger"
           disabled={wipeText !== 'APAGAR'}
-          onClick={async () => {
-            await wipe(db);
+          onConfirmed={async () => {
+            await session.wipe();
             onWiped();
           }}
-        >
-          Apagar tudo
-        </AsyncButton>
+        />
       </div>
     </section>
   );

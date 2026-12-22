@@ -1,0 +1,115 @@
+import 'fake-indexeddb/auto';
+import { describe, expect, it } from 'vitest';
+import { UserError } from '../src/errors';
+import { lockoutDelayMs, openDatabase, readLockout, readVaultHeader, writeLockout } from '../src/db/database';
+import { attemptPin } from '../src/db/pin';
+import { initializeVault, Session } from '../src/db/session';
+import { openVault } from '../src/crypto/vault';
+
+let n = 0;
+const PIN = '482915';
+const WRONG = '159357';
+const NEW_PIN = '730164';
+const T0 = 1_000_000;
+const input = { code: 'ML1', carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' };
+
+async function fresh() {
+  const db = await openDatabase(`pin-${++n}`);
+  const key = await initializeVault(db, PIN);
+  return { db, key };
+}
+
+describe('attemptPin', () => {
+  it('PIN certo devolve a chave e zera bloqueio anterior', async () => {
+    const { db } = await fresh();
+    await writeLockout(db, { failures: 3, lockedUntil: 0 });
+    const r = await attemptPin(db, PIN, () => T0);
+    expect(r.ok).toBe(true);
+    expect(await readLockout(db)).toEqual({ failures: 0, lockedUntil: 0 });
+  }, 30_000);
+
+  it('PIN errado soma falha, sem atraso abaixo de 5', async () => {
+    const { db } = await fresh();
+    const r = await attemptPin(db, WRONG, () => T0);
+    expect(r).toEqual({ ok: false, reason: 'wrong', failures: 1, lockedUntil: T0 });
+    expect(await readLockout(db)).toEqual({ failures: 1, lockedUntil: T0 });
+  }, 30_000);
+
+  it('5ª falha bloqueia; durante o bloqueio não soma nem zera', async () => {
+    const { db } = await fresh();
+    await writeLockout(db, { failures: 4, lockedUntil: 0 });
+    const r = await attemptPin(db, WRONG, () => T0);
+    expect(r).toEqual({ ok: false, reason: 'wrong', failures: 5, lockedUntil: T0 + 30_000 });
+    expect(lockoutDelayMs(5)).toBe(30_000);
+
+    const again = await attemptPin(db, WRONG, () => T0 + 10_000);
+    expect(again).toEqual({ ok: false, reason: 'locked', lockedUntil: T0 + 30_000 });
+    const right = await attemptPin(db, PIN, () => T0 + 10_000);
+    expect(right).toEqual({ ok: false, reason: 'locked', lockedUntil: T0 + 30_000 });
+    expect(await readLockout(db)).toEqual({ failures: 5, lockedUntil: T0 + 30_000 });
+  }, 30_000);
+
+  it('após o bloqueio, nova falha conta a 6ª', async () => {
+    const { db } = await fresh();
+    await writeLockout(db, { failures: 5, lockedUntil: T0 + 30_000 });
+    const r = await attemptPin(db, WRONG, () => T0 + 30_000);
+    expect(r).toEqual({ ok: false, reason: 'wrong', failures: 6, lockedUntil: T0 + 30_000 + lockoutDelayMs(6) });
+  }, 30_000);
+
+  it('duas tentativas erradas simultâneas contam 2 falhas', async () => {
+    const { db } = await fresh();
+    const [a, b] = await Promise.all([attemptPin(db, WRONG, () => T0), attemptPin(db, WRONG, () => T0)]);
+    expect(a).toMatchObject({ ok: false, reason: 'wrong' });
+    expect(b).toMatchObject({ ok: false, reason: 'wrong' });
+    expect((await readLockout(db)).failures).toBe(2);
+  }, 60_000);
+
+  it('acerto zera as falhas (inclusive junto de uma tentativa errada)', async () => {
+    const { db } = await fresh();
+    await writeLockout(db, { failures: 2, lockedUntil: 0 });
+    const r = await attemptPin(db, PIN, () => T0);
+    expect(r.ok).toBe(true);
+    expect(await readLockout(db)).toEqual({ failures: 0, lockedUntil: 0 });
+  }, 30_000);
+
+  it('sem cabeçalho lança UserError', async () => {
+    const db = await openDatabase(`pin-${++n}`);
+    await expect(attemptPin(db, PIN, () => T0)).rejects.toBeInstanceOf(UserError);
+  });
+
+  it('o registro de bloqueio não contém o PIN', async () => {
+    const { db } = await fresh();
+    await attemptPin(db, WRONG, () => T0);
+    expect(JSON.stringify(await readLockout(db))).not.toContain(WRONG);
+  }, 30_000);
+});
+
+describe('Session.checkPin', () => {
+  it('acerto não altera a sessão', async () => {
+    const { db, key } = await fresh();
+    const session = await Session.open(db, key);
+    await session.setOperator('Ana');
+    expect(await session.checkPin(PIN)).toEqual({ ok: true });
+    const p = await session.receive(input);
+    await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
+    const reopened = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!));
+    expect(reopened.get(p.id)?.status).toBe('entregue');
+  }, 30_000);
+
+  it('falha é contada no bloqueio', async () => {
+    const { db, key } = await fresh();
+    const session = await Session.open(db, key);
+    const r = await session.checkPin(WRONG);
+    expect(r).toMatchObject({ ok: false, reason: 'wrong', failures: 1 });
+    expect((await readLockout(db)).failures).toBe(1);
+    expect(await session.lockedUntil()).toBeLessThanOrEqual(Date.now());
+  }, 30_000);
+
+  it('após changePin, vale só o PIN novo', async () => {
+    const { db, key } = await fresh();
+    const session = await Session.open(db, key);
+    await session.changePin(NEW_PIN);
+    expect(await session.checkPin(PIN)).toMatchObject({ ok: false, reason: 'wrong' });
+    expect(await session.checkPin(NEW_PIN)).toEqual({ ok: true });
+  }, 60_000);
+});

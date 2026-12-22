@@ -1,36 +1,16 @@
 import { UserError } from '../../errors';
 import { useEffect, useState } from 'preact/hooks';
 import { MAX_BACKUP_BYTES, parseBackup, restoreBackup, type ParsedBackup } from '../../db/backup';
-import { lockoutDelayMs, readLockout, wipe, writeLockout, type Db } from '../../db/database';
+import { wipeAll, type Db } from '../../db/database';
+import { attemptPin, lockedUntil, resetLockout } from '../../db/pin';
 import { initializeVault } from '../../db/session';
-import { openVault, validateNewPin, WrongPinError, type VaultHeader } from '../../crypto/vault';
+import { validateNewPin, WrongPinError } from '../../crypto/vault';
+import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
-import { AsyncButton, formatDateTime } from '../common';
+import { AsyncButton, formatDateTime, pinErrorText, useCountdown } from '../common';
+import { PinField } from '../components/PinField';
 
 type OnKey = (key: CryptoKey) => Promise<void>;
-
-function PinField(props: {
-  value: string;
-  onInput: (v: string) => void;
-  placeholder: string;
-  isNew?: boolean;
-  autoFocus?: boolean;
-}) {
-  return (
-    <input
-      class="pin"
-      autoFocus={props.autoFocus}
-      type="password"
-      inputMode="numeric"
-      pattern="[0-9]*"
-      maxLength={12}
-      autoComplete={props.isNew ? 'new-password' : 'current-password'}
-      placeholder={props.placeholder}
-      value={props.value}
-      onInput={(e) => props.onInput(e.currentTarget.value.replace(/\D/g, ''))}
-    />
-  );
-}
 
 export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   const [pin, setPin] = useState('');
@@ -69,45 +49,39 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   );
 }
 
-export function Unlock({ db, header, onKey, onWiped }: { db: Db; header: VaultHeader; onKey: OnKey; onWiped: () => void }) {
+export function Unlock({ db, onKey, onWiped }: { db: Db; onKey: OnKey; onWiped: () => void }) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [waitUntil, setWaitUntil] = useState(0);
-  const [now, setNow] = useState(Date.now());
   const [forgot, setForgot] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [wipeText, setWipeText] = useState('');
+  const [armedAt, setArmedAt] = useState<number | null>(null);
+  const remaining = useCountdown(waitUntil);
+  const wipeRemaining = useCountdown(armedAt === null ? 0 : armedAt + WIPE_CONFIRM_DELAY_MS);
 
   useEffect(() => {
-    readLockout(db).then((s) => setWaitUntil(s.lockedUntil));
+    lockedUntil(db).then(setWaitUntil);
   }, []);
-  useEffect(() => {
-    if (waitUntil <= now) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [waitUntil, now]);
 
   if (restoring) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} />;
 
-  const remaining = Math.ceil((waitUntil - now) / 1000);
-
   const unlock = async () => {
-    const state = await readLockout(db);
-    if (state.lockedUntil > Date.now()) return setWaitUntil(state.lockedUntil);
+    const typed = pin;
+    let r;
     try {
-      const key = await openVault(pin, header);
-      await writeLockout(db, { failures: 0, lockedUntil: 0 });
-      await onKey(key);
-    } catch (e) {
-      if (!(e instanceof WrongPinError)) throw e;
-      const failures = state.failures + 1;
-      const lockedUntil = Date.now() + lockoutDelayMs(failures);
-      await writeLockout(db, { failures, lockedUntil });
+      r = await attemptPin(db, typed);
+    } finally {
       setPin('');
-      setError(failures >= 5 ? 'PIN incorreto. Aguarde para tentar de novo.' : 'PIN incorreto.');
-      setWaitUntil(lockedUntil);
-      setNow(Date.now());
     }
+    if (r.ok) return onKey(r.key);
+    if (r.reason === 'wrong') setError(pinErrorText(r));
+    setWaitUntil(r.lockedUntil);
+  };
+
+  const doWipe = async () => {
+    await wipeAll(db);
+    onWiped();
   };
 
   return (
@@ -138,17 +112,44 @@ export function Unlock({ db, header, onKey, onWiped }: { db: Db; header: VaultHe
           <button type="button" class="btn" onClick={() => setRestoring(true)}>
             Restaurar backup
           </button>
-          <input placeholder="Digite APAGAR" value={wipeText} onInput={(e) => setWipeText(e.currentTarget.value)} />
-          <AsyncButton
-            class="btn btn--danger"
-            disabled={wipeText !== 'APAGAR'}
-            onClick={async () => {
-              await wipe(db);
-              onWiped();
+          <input
+            placeholder="Digite APAGAR"
+            aria-label="Digite APAGAR"
+            value={wipeText}
+            onInput={(e) => {
+              setWipeText(e.currentTarget.value);
+              setArmedAt(null);
             }}
-          >
-            Apagar tudo e recomeçar
-          </AsyncButton>
+          />
+          {armedAt === null ? (
+            <button
+              type="button"
+              class="btn btn--danger"
+              disabled={wipeText !== 'APAGAR'}
+              onClick={() => setArmedAt(Date.now())}
+            >
+              Apagar tudo e recomeçar
+            </button>
+          ) : (
+            <>
+              <p class="warning">
+                Isso apaga todas as encomendas e assinaturas deste aparelho. Aguarde 60 s para confirmar.
+              </p>
+              <AsyncButton class="btn btn--danger" disabled={wipeRemaining > 0 || wipeText !== 'APAGAR'} onClick={doWipe}>
+                {wipeRemaining > 0 ? `Apagar tudo (${wipeRemaining}s)` : 'Confirmar e apagar tudo'}
+              </AsyncButton>
+              <button
+                type="button"
+                class="btn"
+                onClick={() => {
+                  setArmedAt(null);
+                  setWipeText('');
+                }}
+              >
+                Cancelar
+              </button>
+            </>
+          )}
         </div>
       )}
     </main>
@@ -167,19 +168,31 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
     try {
       setBackup(parseBackup(await file.text()));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Arquivo inválido.');
+      setError(e instanceof UserError ? e.message : 'Arquivo inválido.');
     }
   };
 
   const restore = async () => {
     if (!backup) return;
+    let key: CryptoKey;
     try {
-      const key = await restoreBackup(db, backup, pin);
-      await writeLockout(db, { failures: 0, lockedUntil: 0 });
-      await onKey(key);
+      key = await restoreBackup(db, backup, pin);
     } catch (e) {
       if (e instanceof WrongPinError) return setError('PIN incorreto para este backup.');
-      throw e;
+      if (e instanceof UserError) return setError(e.message);
+      if (e instanceof DOMException && e.name === 'QuotaExceededError') {
+        return setError('Sem espaço no aparelho. Libere espaço e tente de novo.');
+      }
+      console.error(e instanceof Error ? e.name : typeof e);
+      return setError('Não foi possível restaurar. Os dados deste aparelho não foram alterados.');
+    }
+    // Daqui em diante os dados já foram substituídos.
+    try {
+      await resetLockout(db);
+      await onKey(key);
+    } catch (e) {
+      console.error(e instanceof Error ? e.name : typeof e);
+      setError('Backup restaurado, mas não foi possível entrar. Feche e abra o app e use o PIN do backup.');
     }
   };
 

@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { createVault, decryptJson, encryptJson, openVault, validateNewPin, WrongPinError } from '../src/crypto/vault';
 import { openDatabase, readVaultHeader } from '../src/db/database';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
-import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
+import { exportBackup, InvalidBackupError, parseBackup, restoreBackup } from '../src/db/backup';
+import { DEFAULT_SETTINGS } from '../src/domain/types';
 
 let n = 0;
 const freshDb = () => openDatabase(`test-${++n}`);
@@ -93,6 +94,66 @@ describe('sessão', () => {
 
     const restored = await Session.open(other, await restoreBackup(other, backup, PIN));
     expect(restored.get(p.id)?.recipientName).toBe('Maria');
+  });
+
+  async function backupWithSignature() {
+    const db = await freshDb();
+    const key = await initializeVault(db, PIN);
+    const session = await Session.open(db, key);
+    await session.setOperator('Ana');
+    const p = await session.receive(input);
+    await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
+    return { key, backup: parseBackup(await (await exportBackup(db)).text()) };
+  }
+
+  async function destinationWithData() {
+    const dest = await freshDb();
+    const s = await Session.open(dest, await initializeVault(dest, '730164'));
+    await s.setOperator('Bia');
+    const p = await s.receive({ ...input, code: 'DEST1' });
+    return { dest, p, header: (await readVaultHeader(dest))! };
+  }
+
+  async function expectDestinationIntact(dest: Awaited<ReturnType<typeof freshDb>>, id: string, header: unknown) {
+    expect(await readVaultHeader(dest)).toEqual(header);
+    const s = await Session.open(dest, await openVault('730164', (await readVaultHeader(dest))!));
+    expect(s.get(id)?.code).toBe('DEST1');
+  }
+
+  it('restauração recusa assinatura adulterada e preserva o destino', async () => {
+    const { backup } = await backupWithSignature();
+    new Uint8Array(backup.signatures[0]!.data)[0]! ^= 0xff;
+    const { dest, p, header } = await destinationWithData();
+    await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
+    await expectDestinationIntact(dest, p.id, header);
+  });
+
+  it('restauração recusa ajustes adulterados e preserva o destino', async () => {
+    const { key, backup } = await backupWithSignature();
+    const bad = { retentionDays: -5 };
+    backup.settings = { id: 'settings', ...(await encryptJson(key, bad, 'settings')) };
+    const { dest, p, header } = await destinationWithData();
+    await expect(restoreBackup(dest, backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
+    await expectDestinationIntact(dest, p.id, header);
+
+    const { backup: b2 } = await backupWithSignature();
+    new Uint8Array(b2.settings!.data)[0]! ^= 0xff;
+    await expect(restoreBackup(dest, b2, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
+    await expectDestinationIntact(dest, p.id, header);
+  });
+
+  it('restauração recusa ids repetidos', async () => {
+    const { backup } = await backupWithSignature();
+    backup.signatures.push(backup.signatures[0]!);
+    await expect(restoreBackup(await freshDb(), backup, PIN)).rejects.toBeInstanceOf(InvalidBackupError);
+  });
+
+  it('abre a sessão com ajustes ruins usando os padrões', async () => {
+    const db = await freshDb();
+    const key = await initializeVault(db, PIN);
+    await db.put('meta', { id: 'settings', ...(await encryptJson(key, { retentionDays: 'x', lastBlock: 'b1', extra: 1 }, 'settings')) }, 'settings');
+    const s = await Session.open(db, key);
+    expect(s.settings).toEqual({ ...DEFAULT_SETTINGS, lastBlock: 'B1' });
   });
 
   it('rejeita backup adulterado', () => {
