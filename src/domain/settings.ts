@@ -3,6 +3,8 @@ import { cleanText, LIMITS, normalizeBlock } from './packages';
 import { normalizeUnitKeys } from './unit-list';
 import { DEFAULT_SETTINGS, type Settings } from './types';
 
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+import { UUID_RE } from './uuid';
 const MAX_FUTURE_MS = 365 * 24 * 3600 * 1000;
 
 const intInRange = (v: unknown, min: number, max: number): v is number =>
@@ -64,7 +66,16 @@ export function parseSettings(raw: unknown, mode: 'strict' | 'lenient'): Setting
   };
   const units = unitList();
 
+  /** Identidade da versão sincronizada: data ISO canônica e UUID; inválida é descartada (o aparelho vira "nunca editado"). */
+  const condoAt =
+    typeof r.condoUpdatedAt === 'string' && ISO_RE.test(r.condoUpdatedAt) && Number.isFinite(Date.parse(r.condoUpdatedAt))
+      ? r.condoUpdatedAt
+      : undefined;
+  const condoBy = condoAt !== undefined && typeof r.condoDeviceId === 'string' && UUID_RE.test(r.condoDeviceId) ? r.condoDeviceId : undefined;
+
   return {
+    ...(condoAt !== undefined && { condoUpdatedAt: condoAt }),
+    ...(condoBy !== undefined && { condoDeviceId: condoBy }),
     ...(lastBackupAt !== undefined && { lastBackupAt }),
     ...(units !== undefined && { unitList: units }),
     retentionDays: int('retentionDays', 1, 3650),

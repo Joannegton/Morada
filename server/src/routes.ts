@@ -9,7 +9,7 @@ import { recoveryRoutes } from './recovery.ts';
 import { rotationRoutes } from './rotation.ts';
 import { syncRoutes } from './sync.ts';
 import { consumeCliCode } from './codes.ts';
-import { decodeB64, isDupe, isUuid, toBuffer } from './util.ts';
+import { decodeB64, hashCliCode, isDupe, isUuid, safeEqual, toBuffer } from './util.ts';
 
 export const CONDOS_PER_HOUR_PER_IP = 5;
 
@@ -60,10 +60,25 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
         if (typeof body.enrollCode !== 'string' || body.enrollCode.length > 64 || !keyId || !tokenHash) {
           throw new HttpError(400, 'bad_request');
         }
-        // Token já em uso: 400 sem passar pela violação de unicidade (que o INSERT ainda cobre numa corrida).
-        const dupe = await ctx.db.query('SELECT 1 FROM devices WHERE token_hash = $1', [tokenHash]);
-        if (dupe.rows.length > 0) throw new HttpError(400, 'bad_request');
         const enrollCode = body.enrollCode;
+        // Token já em uso: 400 sem passar pela violação de unicidade (que o INSERT ainda cobre numa corrida).
+        // Exceção (repetição idempotente): o cadastro deu certo mas a resposta se perdeu. O mesmo `tokenHash` com o mesmo
+        // `keyId`, de um aparelho que é o criador do condomínio, e com um código `enroll` já consumido por esse mesmo condomínio (`used_by_condo`), recebe de volta a
+        // mesma resposta. Nada novo é criado nem consumido, e a resposta só traz ids (o token continua só com o aparelho).
+        const dupe = await ctx.db.query<{ device_id: string; condo_id: string; epoch: string; key_id: Uint8Array; creator: string | null; revoked_on: string | null }>(
+          `SELECT d.id AS device_id, d.condo_id, c.epoch, c.key_id, c.recovery_reset_device AS creator, d.revoked_on::text AS revoked_on
+             FROM devices d JOIN condos c ON c.id = d.condo_id WHERE d.token_hash = $1`,
+          [tokenHash],
+        );
+        const prior = dupe.rows[0];
+        if (prior) {
+          const consumed = await ctx.db.query("SELECT 1 FROM cli_codes WHERE code_hash = $1 AND purpose = 'enroll' AND used AND used_by_condo = $2", [hashCliCode(enrollCode), prior.condo_id]);
+          if (prior.creator === prior.device_id && prior.revoked_on === null && safeEqual(toBuffer(prior.key_id), keyId) && consumed.rows.length > 0) {
+            send(ctx.res, 201, { condoId: prior.condo_id, deviceId: prior.device_id, epoch: prior.epoch });
+            return;
+          }
+          throw new HttpError(400, 'bad_request');
+        }
         const condoId = randomUUID();
         const deviceId = randomUUID();
         try {
@@ -79,6 +94,7 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
               `INSERT INTO security_events (condo_id, type, via_recovery, actor_device, target_device) VALUES ($1, 'device-added', false, $2, $2)`,
               [condoId, deviceId],
             );
+            await tx.query('UPDATE cli_codes SET used_by_condo = $2 WHERE code_hash = $1', [hashCliCode(enrollCode), condoId]);
             return c.rows[0]!.epoch;
           });
           send(ctx.res, 201, { condoId, deviceId, epoch });

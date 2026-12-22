@@ -312,10 +312,32 @@ describe('transporte: formato da resposta antes de decifrar', () => {
       { rid: RID, status: 'conflict', current: null },
       { rid: RID, status: 'conflict', current: { rev: 3, deleted: true }, truncated: true },
     ];
-    const t = mk(() => json({ results, epoch: EPOCH, head: 3 }));
+    const t = mk(() => json({ results, epoch: EPOCH, head: 3, jseq: 4 }));
     const r = await t.push(creds, results.map(() => ({ rid: RID, baseRev: 0, blob: LIVE })));
     expect(r.results).toEqual(results);
-    expect(r.jseq).toBeNull();
+    expect(r.jseq).toBe(4);
+  });
+
+  it('pull e push sem jseq (corpo e cabeçalho) são falha transitória', async () => {
+    const { jseq: _j, ...semJseq } = pullBody();
+    void _j;
+    await expect(mk(() => json(semJseq)).pull(creds, { since: 0 })).rejects.toBeInstanceOf(SyncTransientError);
+    await expect(mk(() => json({ results: [{ rid: RID, status: 'ok', rev: 1 }], epoch: EPOCH, head: 1 })).push(creds, [{ rid: RID, baseRev: 0, blob: LIVE }])).rejects.toBeInstanceOf(SyncTransientError);
+    // só o cabeçalho X-Jseq também vale
+    expect((await mk(() => json(semJseq, 200, { 'X-Jseq': '3' })).pull(creds, { since: 0 })).jseq).toBe(3);
+  });
+
+  it('servidor atrás do cursor: o corpo real (página vazia, next = since, head < since) é aceito', async () => {
+    // Exatamente o que server/src/sync.ts devolve: `next: lastRev` (= since sem mudanças), `head` menor que o cursor.
+    const t = mk(() => json({ changes: [], next: 7, hasMore: false, epoch: EPOCH, head: 2, jseq: 5 }));
+    const r = await t.pull(creds, { since: 7 });
+    expect(r.changes).toEqual([]);
+    expect(r.head).toBe(2);
+    // com mudanças, ou com hasMore, ou com next diferente de since, continua inválido
+    for (const body of [pullBody({ next: 7, head: 2, hasMore: true }), pullBody({ changes: [], next: 6, head: 2 }), pullBody({ changes: [], next: 7, head: 7 })]) {
+      if (body.head === 7) continue; // head == since é um servidor em dia
+      await expect(mk(() => json(body)).pull(creds, { since: 7 })).rejects.toBeInstanceOf(SyncTransientError);
+    }
   });
 });
 
@@ -414,5 +436,22 @@ describe('transporte: classificação de erros', () => {
   it('2xx inesperado (201, 202) e 3xx são transitórios', async () => {
     expect(await call(() => json(pullBody(), 201))).toBeInstanceOf(SyncTransientError);
     expect(await call(() => new Response(null, { status: 304 }))).toBeInstanceOf(SyncTransientError);
+  });
+});
+
+describe('201 opt-in (criar condomínio e recadastro)', () => {
+  const body = { condoId: '123e4567-e89b-42d3-a456-426614174001', deviceId: '123e4567-e89b-42d3-a456-426614174002', epoch: EPOCH };
+
+  it('com accept [201] devolve o corpo; sem accept, 201 continua sendo falha transitória', async () => {
+    const t = mk(() => json(body, 201));
+    const r = await t.request({ method: 'POST', path: '/v1/condos', body: { x: 1 }, accept: [201] });
+    expect(r.status).toBe(201);
+    expect(r.body).toEqual(body);
+    await expect(t.request({ method: 'POST', path: '/v1/condos', body: { x: 1 } })).rejects.toBeInstanceOf(SyncTransientError);
+  });
+
+  it('201 exige corpo JSON; com accept [201], 200 deixa de valer', async () => {
+    await expect(mk(() => new Response('', { status: 201 })).request({ method: 'POST', path: '/v1/condos', accept: [201] })).rejects.toBeInstanceOf(SyncTransientError);
+    await expect(mk(() => json(body, 200)).request({ method: 'POST', path: '/v1/condos', accept: [201] })).rejects.toBeInstanceOf(SyncTransientError);
   });
 });

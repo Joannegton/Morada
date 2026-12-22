@@ -235,3 +235,31 @@ test('rate limit por IP em /v1/condos (5/h) e por aparelho, sem limite global', 
     await e.close();
   }
 });
+
+test('cadastro: repetição idempotente quando a resposta se perdeu (mesmo tokenHash, keyId e código já consumido)', async () => {
+  const code = await createEnrollCode(env.db);
+  const t = newToken();
+  const keyId = randomBytes(16).toString('base64');
+  const body = { enrollCode: code, keyId, tokenHash: t.hashB64 };
+  const first = await env.call('POST', '/v1/condos', { body });
+  assert.equal(first.status, 201);
+  const again = await env.call('POST', '/v1/condos', { body });
+  assert.equal(again.status, 201);
+  assert.deepEqual(again.json, first.json);
+  const condoId = (first.json as { condoId: string }).condoId;
+  // Nada novo: um aparelho, um evento.
+  assert.equal((await env.db.query('SELECT 1 FROM devices WHERE condo_id = $1', [condoId])).rows.length, 1);
+  assert.equal((await events(condoId, 'device-added')).length, 1);
+  // Outro keyId, outro código (não consumido) ou outro tokenHash com o código velho: continua recusado.
+  assert.equal((await env.call('POST', '/v1/condos', { body: { ...body, keyId: randomBytes(16).toString('base64') } })).status, 400);
+  assert.equal((await env.call('POST', '/v1/condos', { body: { ...body, enrollCode: await createEnrollCode(env.db) } })).status, 400);
+  assert.equal((await env.call('POST', '/v1/condos', { body: { ...body, tokenHash: newToken().hashB64 } })).status, 404);
+  // Código consumido por OUTRO condomínio não vale como repetição, mesmo com o tokenHash e o keyId deste.
+  const other = await createEnrollCode(env.db);
+  assert.equal((await env.call('POST', '/v1/condos', { body: { enrollCode: other, keyId: randomBytes(16).toString('base64'), tokenHash: newToken().hashB64 } })).status, 201);
+  assert.equal((await env.call('POST', '/v1/condos', { body: { ...body, enrollCode: other } })).status, 400);
+  // Aparelho revogado: a repetição deixa de valer.
+  const deviceId = (first.json as { deviceId: string }).deviceId;
+  await env.db.query("UPDATE devices SET revoked_on = current_date, revoked_reason = 'revoked' WHERE id = $1", [deviceId]);
+  assert.equal((await env.call('POST', '/v1/condos', { body })).status, 400);
+});

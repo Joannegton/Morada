@@ -17,6 +17,8 @@ import { migrateVault } from '../src/db/migration';
 import { attemptPin } from '../src/db/pin';
 import { UnreadableRecordsError } from '../src/db/rekey';
 import { initializeVault, Session } from '../src/db/session';
+import { sealSyncConfig } from '../src/db/sync-store';
+import { validSyncConfig } from './helpers/sync-config';
 import { UserError, VaultChangedError } from '../src/errors';
 import { createV1Database, V1_PIN, V1_PNG } from './helpers/v1-fixture';
 
@@ -466,17 +468,23 @@ describe('troca de PIN no cofre v2', () => {
 
   it('com sincronização ativa: só reembrulha M (nenhum IV muda; keyId e verificador iguais)', async () => {
     const { db, a, snap } = await seeded();
-    await db.put('meta', { id: 'sync-config', iv: new Uint8Array(12), data: new ArrayBuffer(16) }, 'sync-config');
+    // syncActive() só vale com uma configuração que decifra com a chave de dados e valida.
+    const keys = await openVault(PIN, (await readVaultHeader(db)) as VaultHeaderV2);
+    await db.put('meta', await sealSyncConfig(keys.data, validSyncConfig()), 'sync-config');
+    await a.refresh();
     const before = await snap();
     const headerBefore = (await readVaultHeader(db)) as VaultHeaderV2;
-    await a.changePin(PIN, NEW_PIN);
+    // Com sincronização, o PIN novo também precisa ter 8 dígitos ou mais.
+    await expect(a.changePin(PIN, NEW_PIN)).rejects.toBeInstanceOf(UserError);
+    expect(await snap()).toEqual(before);
+    await a.changePin(PIN, '73016428');
     expect(await snap()).toEqual(before);
     const headerAfter = (await readVaultHeader(db)) as VaultHeaderV2;
     expect(sameVaultHeader(headerBefore, headerAfter)).toBe(false);
     expect(headerAfter.keyId).toEqual(headerBefore.keyId);
     expect(headerAfter.verifier).toEqual(headerBefore.verifier);
     await expect(openVault(PIN, headerAfter)).rejects.toBeInstanceOf(WrongPinError);
-    expect((await Session.open(db, await openVault(NEW_PIN, headerAfter), C)).list()).toHaveLength(1);
+    expect((await Session.open(db, await openVault('73016428', headerAfter), C)).list()).toHaveLength(1);
     db.close();
   });
 

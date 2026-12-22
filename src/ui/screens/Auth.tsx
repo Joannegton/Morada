@@ -11,7 +11,8 @@ import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-w
 import { AsyncButton, formatDateTime, pinErrorText, useCountdown } from '../common';
 import { PinField } from '../components/PinField';
 
-type OnKey = (key: VaultKeys) => Promise<void>;
+/** `pin` só vem do desbloqueio por PIN digitado (troca do M local pendente depois de sair da sincronização). */
+type OnKey = (key: VaultKeys, pin?: string) => Promise<void>;
 
 export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   const [pin, setPin] = useState('');
@@ -75,7 +76,7 @@ export function Unlock({ db, onKey, onWiped }: { db: Db; onKey: OnKey; onWiped: 
     } finally {
       setPin('');
     }
-    if (r.ok) return onKey(r.key);
+    if (r.ok) return onKey(r.key, typed);
     if (r.reason === 'wrong') setError(pinErrorText(r));
     setWaitUntil(r.lockedUntil);
   };

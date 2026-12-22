@@ -1,15 +1,19 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
+import type { SyncController } from '../../db/sync-controller';
 import { validateNewPin } from '../../crypto/vault';
+import { syncPinProblem } from '../../domain/sync-pin';
 import { toCsv } from '../../domain/csv';
 import { shortPinBackupWarning } from '../../domain/restore-warning';
 import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
+import { SyncCard } from '../components/SyncCard';
 import { UnitListCard } from '../components/UnitListCard';
 import { PinField } from '../components/PinField';
+import { RenewalCard } from '../components/RenewalCard';
 import { RepairCard } from '../components/RepairCard';
 
 function formatDate(iso: string): string {
@@ -21,12 +25,14 @@ function formatDate(iso: string): string {
 interface Props {
   session: Session;
   db: Db;
+  /** Nulo em build sem `VITE_SYNC_ORIGIN`: o cartão de sincronização nem aparece. */
+  sync: SyncController | null;
   onLock: () => void;
   onWiped: () => void;
   onChangeOperator: () => void;
 }
 
-export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Props) {
+export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator }: Props) {
   useSessionVersion(session);
   const notify = useNotify();
   const [days, setDays] = useState(30);
@@ -88,11 +94,15 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
         </button>
       </div>
 
+      <RenewalCard session={session} />
+
       <RepairCard session={session} />
 
       <ContactsCard session={session} />
 
       <UnitListCard session={session} />
+
+      {sync && <SyncCard session={session} db={db} sync={sync} />}
 
       <div class="card stack" data-testid="resumo">
         <h3>Resumo</h3>
@@ -202,7 +212,9 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           ariaLabel="PIN atual para trocar o PIN"
           disabled={!newPin || !newPin2}
           selfChecking
-          validate={() => validateNewPin(newPin) ?? (newPin !== newPin2 ? 'Os PINs não conferem.' : null)}
+          validate={() =>
+            validateNewPin(newPin) ?? (session.syncEnabled ? syncPinProblem(newPin) : null) ?? (newPin !== newPin2 ? 'Os PINs não conferem.' : null)
+          }
           onConfirmed={changePin}
         />
       </div>

@@ -1,4 +1,4 @@
-import { UnreadableContactsError, UserError, VaultChangedError } from '../errors';
+import { SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError } from '../errors';
 import {
   createVault,
   decryptBytes,
@@ -27,9 +27,11 @@ import {
   unitKey,
   type NewPackageInput,
 } from '../domain/packages';
-import { DEFAULT_SETTINGS, type PackageRecord, type Settings } from '../domain/types';
+import { DEFAULT_SETTINGS, type AuditEvent, type PackageRecord, type Settings } from '../domain/types';
 import { parseSettings } from '../domain/settings';
 import { normalizeContactEntries, parseContactRecord, pickLatestPerUnit, type ContactEntry, type ContactRecord } from '../domain/contacts';
+import { canonicalJson } from '../domain/canonical';
+import { syncPinProblem } from '../domain/sync-pin';
 import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
@@ -37,8 +39,14 @@ import { exportBackup, exportUnreadableCopy } from './backup';
 import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
 import { decryptContactsLenient, rekeyAll, scan, scanUnreadable, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
-import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { parseAuditBody } from '../domain/sync-envelope';
 import { abortSyncRequests } from './sync-transport';
+import { sha256, toHex } from '../crypto/keys';
+import { isAuditExpired, isPackageExpired, canPurgeSignatureLocally, signaturesLeftOrphan, type LocalPackages } from '../domain/sync-rules';
+import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normalize';
+import { auditKey, markDirty, openInfo, readMetaGroup, readSyncConfig, ridHexOf, sealInfo, type SyncTouch, type TouchSpec } from './sync-store';
+import type { SyncHost } from './sync-host';
 import { attemptPin, lockedUntil, type PinAttempt } from './pin';
 
 export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
@@ -48,6 +56,11 @@ async function seal(key: CryptoKey, id: string, context: string, value: unknown)
 }
 
 const sealPackage = (key: CryptoKey, p: PackageRecord) => seal(key, p.id, pkgContext(p.id), p);
+
+/** Marca de uma encomenda gravada aqui: a baixa feita neste aparelho conta como vista no instante dela. */
+function pkgTouch(p: PackageRecord, replace: boolean): TouchSpec {
+  return { kind: 'pkg', id: p.id, replace, info: p.status !== 'aguardando' && p.deliveredAt ? { closedSeenAt: p.deliveredAt } : {} };
+}
 
 /** Registro decifrado + IV do texto cifrado de onde veio (só em memória, nunca persistido). */
 type CachedPackage = { iv: Uint8Array; tag: Uint8Array; record: PackageRecord };
@@ -87,6 +100,10 @@ export class Session {
   private invalidatedListeners = new Set<() => void>();
   private writeQueue: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  /** Chave de ids (HMAC) do cofre v2; ausente no v1 (sem sincronização possível). */
+  private ridKey: CryptoKey | undefined;
+  /** Este aparelho sincroniza? Só decide se vale calcular o que marcar; a transação confere de novo. */
+  private syncOn = false;
   /**
    * Cache de encomendas decifradas por id. Premissas de segurança:
    * - TODA gravação cifra com IV novo e aleatório (encryptJson), então, com a mesma chave, IV igual no
@@ -147,6 +164,8 @@ export class Session {
     const cache = new Map(found.packageEntries.map((e) => [e.record.id, cached(e.stored, e.record)]));
     const session = new Session(db, key, packages, settings, settings.lastOperator, coord, header);
     session.cache = cache;
+    session.ridKey = keys.rid;
+    session.syncOn = keys.rid !== undefined && (await readSyncConfig(db, key)) !== null;
     for (const u of found.unreadable) session.unreadable[u.store]++;
     session.unreadable.dangling = found.dangling.length;
     return session;
@@ -252,10 +271,16 @@ export class Session {
       };
       const sealed = await seal(this.key, record.id, contactContext(record.id), record);
       const duplicates = same.filter((c) => c.id !== record.id);
-      await this.write(['contacts'], (tx, add) => {
-        add(tx.objectStore('contacts').put(sealed));
-        for (const d of duplicates) add(tx.objectStore('contacts').delete(d.id));
-      });
+      const touches = await this.touches([{ kind: 'contact', id: key, replace: true }]);
+      await this.write(
+        ['contacts'],
+        (tx, add) => {
+          add(tx.objectStore('contacts').put(sealed));
+          for (const d of duplicates) add(tx.objectStore('contacts').delete(d.id));
+        },
+        undefined,
+        touches,
+      );
       return record;
     });
   }
@@ -269,13 +294,23 @@ export class Session {
     });
   }
 
-  /** Apaga todos os telefones sem ler nem decifrar nada (funciona mesmo com registros ilegíveis). */
+  /**
+   * Apaga todos os telefones (funciona mesmo com registros ilegíveis, que são só descartados).
+   * Com sincronização, cada apartamento apagado vira exclusão lógica para os outros aparelhos.
+   */
   clearContacts(): Promise<void> {
-    return this.exclusive(() =>
-      this.write(['contacts'], (tx, add) => {
-        add(tx.objectStore('contacts').clear());
-      }),
-    );
+    return this.exclusive(async () => {
+      const readable = this.ridKey ? (await this.readContactsLenient()).records : [];
+      const touches = await this.contactDeletionTouches(readable);
+      await this.write(
+        ['contacts'],
+        (tx, add) => {
+          add(tx.objectStore('contacts').clear());
+        },
+        undefined,
+        touches,
+      );
+    });
   }
 
   receive(input: NewPackageInput): Promise<PackageRecord> {
@@ -286,11 +321,12 @@ export class Session {
       const record = createPackage(input, this.requireOperator(), new Date(), crypto.randomUUID());
       const sealed = await sealPackage(this.key, record);
       const latest = await this.readSettings();
+      const touches = await this.touches([pkgTouch(record, true)]);
       if (this.unreadable.settings > 0) {
         // Ajustes ilegíveis: não os sobrescreve; o último bloco fica só em memória.
         await this.write(['packages'], (tx, add) => {
           add(tx.objectStore('packages').put(sealed));
-        });
+        }, undefined, touches);
         this.currentSettings = { ...this.currentSettings, lastBlock: record.block };
       } else if (record.block !== latest.lastBlock) {
         const nextSettings = { ...latest, lastBlock: record.block };
@@ -298,12 +334,12 @@ export class Session {
         await this.write(['packages', 'meta'], (tx, add) => {
           add(tx.objectStore('packages').put(sealed));
           add(tx.objectStore('meta').put(sealedSettings, 'settings'));
-        });
+        }, undefined, touches);
         this.currentSettings = nextSettings;
       } else {
         await this.write(['packages'], (tx, add) => {
           add(tx.objectStore('packages').put(sealed));
-        });
+        }, undefined, touches);
         this.currentSettings = latest;
       }
       this.packages.set(record.id, record);
@@ -322,15 +358,18 @@ export class Session {
       const now = new Date();
       const signatureId = crypto.randomUUID();
       const current = await Promise.all(ids.map((id) => this.fresh(id)));
-      const updated = current.map((p) => markDelivered(p, pickedUpBy, signatureId, operator, now));
+      // O SHA-256 do PNG vai junto da baixa: é o que permite aos outros aparelhos conferir a assinatura que receberem.
+      const hash = toHex(await sha256(signaturePng));
+      const updated = current.map((p) => ({ ...markDelivered(p, pickedUpBy, signatureId, operator, now), signatureHashes: { [signatureId]: hash } }));
 
       const sealedSignature = { id: signatureId, ...(await encryptBytes(this.key, signaturePng, sigContext(signatureId))) };
       const sealedPackages = await Promise.all(updated.map((p) => sealPackage(this.key, p)));
+      const touches = await this.touches([{ kind: 'sig', id: signatureId, info: { seenAt: now.toISOString() } }, ...updated.map((p) => pkgTouch(p, true))]);
 
       await this.write(['packages', 'signatures'], (tx, add) => {
         add(tx.objectStore('signatures').put(sealedSignature));
         for (const r of sealedPackages) add(tx.objectStore('packages').put(r));
-      });
+      }, undefined, touches);
       for (const [i, p] of updated.entries()) {
         this.packages.set(p.id, p);
         this.cache.set(p.id, cached(sealedPackages[i]!, p));
@@ -362,6 +401,7 @@ export class Session {
       const settings = await this.readSettings();
       this.currentSettings = settings;
       const all = await this.syncPackages();
+      if (this.syncOn) return this.purgeSynced(all, settings, now);
       const expired = all.filter((p) => isExpired(p, settings.retentionDays, now));
       if (expired.length === 0) return 0;
       const expiredIds = new Set(expired.map((p) => p.id));
@@ -378,6 +418,108 @@ export class Session {
       }
       this.emit();
       return expired.length;
+    });
+  }
+
+  /**
+   * Expurgo com sincronização ligada (4.8): a retenção efetiva e o `closedSeenAt` decidem (nada some por data
+   * remota), assinaturas só saem se este aparelho as viu há mais que a retenção, e cada saída vira tombstone
+   * (encomendas, assinaturas e auditorias com mais de 365 dias).
+   */
+  private async purgeSynced(all: PackageRecord[], settings: Settings, now: Date): Promise<number> {
+    const ridKey = this.ridKey;
+    if (!ridKey) return 0;
+    const [keys, entries] = await Promise.all([this.db.getAllKeys('sync'), this.db.getAll('sync')]);
+    const byRid = new Map(keys.map((k, i) => [k, entries[i]!]));
+    const infoOf = async (kind: 'pkg' | 'sig' | 'audit', id: string) => {
+      const rid = await ridHexOf(ridKey, kind, id);
+      return openInfo(this.key, rid, byRid.get(rid));
+    };
+    const days = settings.retentionDays;
+    const withSeen: LocalPackages[] = [];
+    for (const p of all) {
+      const closedSeenAt = p.status === 'aguardando' ? undefined : (await infoOf('pkg', p.id))?.closedSeenAt;
+      withSeen.push({ record: p, ...(closedSeenAt !== undefined && { closedSeenAt }) });
+    }
+    const expired = withSeen.filter((p) => isPackageExpired(p.record, p.closedSeenAt, days, now));
+    const expiredIds = new Set(expired.map((p) => p.record.id));
+    const remaining = all.filter((p) => !expiredIds.has(p.id));
+
+    const sigIds = new Set<string>();
+    for (const p of expired) {
+      for (const s of [p.record.signatureId, ...(p.record.extraSignatureIds ?? [])]) if (s) sigIds.add(s);
+    }
+    const sigSeenAt: Record<string, string | undefined> = {};
+    for (const id of sigIds) sigSeenAt[id] = (await infoOf('sig', id))?.seenAt;
+    const sigDeletes = new Set<string>();
+    for (const p of expired) for (const s of signaturesLeftOrphan(p.record, remaining, sigSeenAt, days, now)) sigDeletes.add(s);
+
+    // Assinaturas órfãs (nenhuma encomenda as cita) há mais que a retenção e a carência.
+    const referenced = new Set(all.flatMap((p) => [p.signatureId, ...(p.extraSignatureIds ?? [])]).filter((s): s is string => !!s));
+    for (const id of await this.db.getAllKeys('signatures')) {
+      if (referenced.has(id) || sigDeletes.has(id)) continue;
+      const seenAt = (await infoOf('sig', id))?.seenAt;
+      if (canPurgeSignatureLocally({ id, ...(seenAt !== undefined && { seenAt }) }, withSeen, days, now)) sigDeletes.add(id);
+    }
+
+    const auditDeletes: string[] = [];
+    for (const [id, rec] of await this.readAudits()) {
+      const seenAt = (await infoOf('audit', id))?.seenAt;
+      if (isAuditExpired(rec.at, seenAt, now)) auditDeletes.push(id);
+    }
+    if (expired.length === 0 && sigDeletes.size === 0 && auditDeletes.length === 0) return 0;
+
+    const purgedAt = now.toISOString();
+    const touches = await this.touches([
+      ...expired.map((p) => ({ kind: 'pkg' as const, id: p.record.id, tomb: true, replace: true, info: { purgedAt } })),
+      ...[...sigDeletes].map((id) => ({ kind: 'sig' as const, id, tomb: true, replace: true, info: { purgedAt } })),
+      ...auditDeletes.map((id) => ({ kind: 'audit' as const, id, tomb: true, replace: true, info: { purgedAt } })),
+    ]);
+    await this.write(
+      ['packages', 'signatures', 'meta'],
+      (tx, add) => {
+        for (const p of expired) add(tx.objectStore('packages').delete(p.record.id));
+        for (const s of sigDeletes) add(tx.objectStore('signatures').delete(s));
+        for (const a of auditDeletes) add(tx.objectStore('meta').delete(auditKey(a)));
+      },
+      undefined,
+      touches,
+    );
+    for (const id of expiredIds) {
+      this.packages.delete(id);
+      this.cache.delete(id);
+    }
+    this.emit();
+    return expired.length;
+  }
+
+  /** Auditorias locais (id -> evento). Ilegíveis são ignoradas. */
+  private async readAudits(): Promise<Map<string, AuditEvent>> {
+    const out = new Map<string, AuditEvent>();
+    for (const r of await readMetaGroup(this.db, 'audit')) {
+      try {
+        const rec = parseAuditBody(await decryptJson<unknown>(this.key, r, auditContext(r.id)));
+        if (rec) out.set(r.id, rec);
+      } catch {
+        // ilegível: não decide nada
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Registra um evento de auditoria deste aparelho (imutável; expurgado com mais de 365 dias). Com sincronização,
+   * sobe para os outros aparelhos. Devolve o id.
+   */
+  addAudit(event: AuditEvent): Promise<string> {
+    return this.exclusive(async () => {
+      const id = crypto.randomUUID();
+      const sealed = await seal(this.key, id, auditContext(id), event);
+      const touches = await this.touches([{ kind: 'audit', id, info: { seenAt: event.at } }]);
+      await this.write(['meta'], (tx, add) => {
+        add(tx.objectStore('meta').put(sealed, auditKey(id)));
+      }, undefined, touches);
+      return id;
     });
   }
 
@@ -402,6 +544,11 @@ export class Session {
     return u.packages + u.signatures + u.contacts + u.settings + u.dangling;
   }
 
+  /** A troca do M local depois de sair/ser removido da sincronização ainda está pendente? */
+  async hasPendingRenewal(): Promise<boolean> {
+    return (await this.db.get('meta', 'master-renewal')) !== undefined;
+  }
+
   /** Marca gravada pela migração quando há registros corrompidos (sem dado pessoal), ou null. */
   async migrationBlock(): Promise<MigrationBlocked | null> {
     return ((await this.db.get('meta', 'migrationBlocked')) as MigrationBlocked | undefined) ?? null;
@@ -417,8 +564,11 @@ export class Session {
   async changePin(currentPin: string, newPin: string): Promise<{ droppedContacts: number }> {
     const invalid = validateNewPin(newPin);
     if (invalid) throw new UserError(invalid);
+    const syncing = await this.syncActive();
+    const tooShort = syncing ? syncPinProblem(newPin) : null;
+    if (tooShort) throw new UserError(tooShort);
     await this.verifyPin(currentPin);
-    if (await this.syncActive()) {
+    if (syncing) {
       const base = this.header;
       if (base.version !== 2) throw new UserError('Repare os registros corrompidos antes de trocar o PIN.');
       // PBKDF2 (lento) antes de entrar na trava: não segura as outras abas durante a derivação.
@@ -439,9 +589,13 @@ export class Session {
     return { droppedContacts: done.droppedContacts };
   }
 
-  /** Sincronização ligada neste aparelho? (ID-036 grava `meta['sync-config']`.) */
+  /**
+   * Sincronização ligada neste aparelho? Só se `meta['sync-config']` decifra com a chave de dados e passa na
+   * validação. Na dúvida (ausente, ilegível, inválida) vale "não": a troca de PIN recifra e o cofre não fica
+   * amarrado a uma configuração que ninguém consegue ler.
+   */
   private async syncActive(): Promise<boolean> {
-    return (await this.db.get('meta', 'sync-config')) !== undefined;
+    return this.ridKey !== undefined && (await readSyncConfig(this.db, this.key)) !== null;
   }
 
   /**
@@ -465,7 +619,17 @@ export class Session {
   async repair(pin: string): Promise<{ droppedContacts: number; dropped: UnreadableRecord[] }> {
     await this.verifyPin(pin);
     const next = this.header.version === 1 ? await createVault(pin) : undefined;
-    const done = await this.exclusive(() => this.rekey(next, true));
+    const done = await this.exclusive(async () => {
+      const before = this.syncOn ? new Map([...this.packages].map(([id, p]) => [id, canonicalJson(p)])) : null;
+      const r = await this.rekey(next, true);
+      // Reparar mexeu em encomendas (referência de assinatura perdida): sobem como qualquer mudança local.
+      if (before) {
+        const changed = [...this.packages.values()].filter((p) => before.get(p.id) !== canonicalJson(p));
+        const touches = await this.touches(changed.map((p) => pkgTouch(p, false)));
+        if (touches.length > 0) await this.write(['meta'], () => undefined, undefined, touches);
+      }
+      return r;
+    });
     return { droppedContacts: done.droppedContacts, dropped: done.dropped };
   }
 
@@ -511,6 +675,7 @@ export class Session {
     });
     if (next) {
       this.key = next.keys.data;
+      this.ridKey = next.keys.rid;
       this.header = next.header;
     }
     this.packages = new Map(result.packages.map((p) => [p.record.id, p.record]));
@@ -525,6 +690,75 @@ export class Session {
   }
 
   // ---------- internos ----------
+
+  // ---------- sincronização ----------
+
+  /** A sessão já foi encerrada (bloqueio, troca de cofre). O motor para de usar chaves e de gravar. */
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  /** Cofre v2 com chave de ids: pré-requisito da sincronização. */
+  get canSync(): boolean {
+    return this.ridKey !== undefined && this.header.version === 2;
+  }
+
+  /** Este aparelho tem sincronização ligada? (memória da sessão; o motor atualiza ao ativar, sair ou ser removido). */
+  get syncEnabled(): boolean {
+    return this.syncOn;
+  }
+
+  /** Chaves de uso (não extraíveis) para o motor cifrar e decifrar envelopes. Lança se a sessão acabou. */
+  syncKeys(): { data: CryptoKey; rid: CryptoKey; keyId: Bytes } {
+    const keyId = this.header.version === 2 ? this.header.keyId : undefined;
+    if (this.disposed || !this.ridKey || !keyId) throw new UserError('Sessão encerrada.');
+    return { data: this.key, rid: this.ridKey, keyId };
+  }
+
+  /**
+   * Roda `fn` dentro da seção crítica da sessão (fila + trava entre abas + conferência do cofre), com acesso
+   * às peças que o motor precisa. Toda gravação do motor passa por aqui, nunca fora da fila.
+   */
+  runSync<T>(fn: (host: SyncHost) => Promise<T>): Promise<T> {
+    return this.exclusive(() => fn(this.syncHost()));
+  }
+
+  /** Relê do banco o que o motor (ou outra aba) gravou e avisa a tela. */
+  refresh(): Promise<void> {
+    return this.exclusive(async () => {
+      this.syncOn = this.ridKey !== undefined && (await readSyncConfig(this.db, this.key)) !== null;
+      await this.syncPackages();
+      this.currentSettings = await this.readSettings();
+      this.emit();
+    });
+  }
+
+  private syncHost(): SyncHost {
+    const ridKey = this.ridKey;
+    if (!ridKey) throw new UserError('Atualize o cofre antes de sincronizar.');
+    return {
+      db: this.db,
+      dataKey: this.key,
+      ridKey,
+      // Bloqueou no meio de uma etapa do motor: nada é lido nem gravado depois disso.
+      write: (stores, fill) => (this.disposed ? Promise.reject(new SyncAbortedError()) : this.write(stores, fill)),
+      isDisposed: () => this.disposed,
+      packages: () => (this.disposed ? Promise.reject(new SyncAbortedError()) : this.syncPackages()),
+      contacts: async () => (await this.readContactsLenient()).records,
+      settings: () => this.readSettings(),
+      settingsUnreadable: () => this.unreadable.settings > 0,
+      audits: () => this.readAudits(),
+      setSyncEnabled: (on) => {
+        this.syncOn = on;
+      },
+      afterApply: async () => {
+        if (this.disposed) throw new SyncAbortedError();
+        await this.syncPackages();
+        this.currentSettings = await this.readSettings();
+        this.emit();
+      },
+    };
+  }
 
   /** Apaga o banco inteiro dentro da fila e encerra a sessão (nada enfileirado depois grava). */
   wipe(): Promise<void> {
@@ -590,8 +824,11 @@ export class Session {
     stores: StoreName[],
     fill: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void,
     snapshot?: VaultGuard['snapshot'],
+    touches: readonly SyncTouch[] = [],
   ): Promise<void> {
-    return atomicWrite(this.db, stores.includes('meta') ? stores : ['meta', ...stores], fill, {
+    const withMeta: StoreName[] = stores.includes('meta') ? stores : ['meta', ...stores];
+    const all: StoreName[] = touches.length > 0 && !withMeta.includes('sync') ? [...withMeta, 'sync'] : withMeta;
+    return atomicWrite(this.db, all, touches.length > 0 ? (tx, add) => { fill(tx, add); markDirty(tx, add, touches); } : fill, {
       accept: (h) => !!h && sameVaultHeader(h, this.header),
       reject: () => this.invalidate(),
       snapshot,
@@ -608,7 +845,7 @@ export class Session {
         const mine = this.packages.get(p.id);
         return mine === p || (changed && JSON.stringify(mine) === JSON.stringify(p));
       });
-    if (!same) {
+    if (!same && !this.disposed) {
       this.packages = new Map(list.map((p) => [p.id, p]));
       this.emit();
     }
@@ -664,9 +901,23 @@ export class Session {
 
   private async deleteContacts(records: ContactRecord[]): Promise<void> {
     if (records.length === 0) return;
-    await this.write(['contacts'], (tx, add) => {
-      for (const r of records) add(tx.objectStore('contacts').delete(r.id));
-    });
+    const touches = await this.contactDeletionTouches(records);
+    await this.write(
+      ['contacts'],
+      (tx, add) => {
+        for (const r of records) add(tx.objectStore('contacts').delete(r.id));
+      },
+      undefined,
+      touches,
+    );
+  }
+
+  /** Com sincronização, apagar telefones é uma exclusão lógica (versão com `deleted`), não um tombstone. */
+  private contactDeletionTouches(records: readonly ContactRecord[]): Promise<SyncTouch[]> {
+    if (records.length === 0) return Promise.resolve([]);
+    const deletedAt = new Date().toISOString();
+    const keys = new Set(records.map((c) => unitKey(c.block, c.unit)));
+    return this.touches([...keys].map((id) => ({ kind: 'contact' as const, id, replace: true, info: { deletedAt } })));
   }
 
   /** Ajustes como estão no banco agora (outra janela pode ter mudado algo desde que a sessão abriu). */
@@ -709,23 +960,60 @@ export class Session {
 
   private async writeSettings(patch: Partial<Settings>): Promise<void> {
     if (this.unreadable.settings > 0) throw new UserError('Ajustes corrompidos. Use Reparar em Ajustes.');
-    const next = { ...(await this.readSettings()), ...patch };
+    const before = await this.readSettings();
+    let next: Settings = { ...before, ...patch };
+    // Lista de aptos gravada canônica: ordenada, sem repetição e omitida se vazia.
+    if (next.unitList !== undefined) {
+      const sorted = [...new Set(next.unitList)].sort();
+      const { unitList: _drop, ...rest } = next;
+      void _drop;
+      next = sorted.length > 0 ? { ...rest, unitList: sorted } : rest;
+    }
+    let touches: SyncTouch[] = [];
+    if (condoFieldsChanged(before, next) && (this.syncOn || (this.ridKey !== undefined && (await readSyncConfig(this.db, this.key)) !== null))) {
+      this.syncOn = true;
+      // Nova versão dos ajustes do condomínio, feita aqui (aparelho próprio, agora): sobe para os outros.
+      next = { ...next, ...normalizeCondoFields(next), condoUpdatedAt: new Date().toISOString() };
+      delete next.condoDeviceId;
+      if (next.unitList === undefined) delete next.unitList;
+      touches = await this.touches([{ kind: 'condo-settings', id: 'condo-settings' }]);
+    }
     const sealed = await seal(this.key, SETTINGS_CONTEXT, SETTINGS_CONTEXT, next);
     await this.write(['meta'], (tx, add) => {
       add(tx.objectStore('meta').put(sealed, 'settings'));
-    });
+    }, undefined, touches);
     this.currentSettings = next;
     this.emit();
   }
 
   private async replace(record: PackageRecord): Promise<void> {
     const sealed = await sealPackage(this.key, record);
+    const touches = await this.touches([pkgTouch(record, true)]);
     await this.write(['packages'], (tx, add) => {
       add(tx.objectStore('packages').put(sealed));
-    });
+    }, undefined, touches);
     this.packages.set(record.id, record);
     this.cache.set(record.id, cached(sealed, record));
     this.emit();
+  }
+
+  /** Prepara (fora da transação) o que marcar como `dirty`. Sem sincronização ligada, nada. */
+  private async touches(specs: readonly TouchSpec[]): Promise<SyncTouch[]> {
+    const ridKey = this.ridKey;
+    // Sempre que há chave de ids: `syncOn` pode estar velho (outra aba ligou a sincronização) e quem decide, dentro
+    // da transação, é `markDirty`, que confere se existe `sync-config`.
+    if (!ridKey || specs.length === 0) return [];
+    const out: SyncTouch[] = [];
+    for (const t of specs) {
+      const rid = await ridHexOf(ridKey, t.kind, t.id);
+      out.push({
+        rid,
+        info: await sealInfo(this.key, rid, { k: t.kind, id: t.id, ...t.info }),
+        replaceInfo: t.replace ?? false,
+        ...(t.tomb && { tomb: true as const }),
+      });
+    }
+    return out;
   }
 
   private requireOperator(): string {

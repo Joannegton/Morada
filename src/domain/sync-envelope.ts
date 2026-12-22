@@ -210,7 +210,7 @@ export function parseCondoSettings(raw: unknown, deviceId: string): SyncedCondoS
   return out;
 }
 
-function parseAuditBody(raw: unknown): AuditEvent | null {
+export function parseAuditBody(raw: unknown): AuditEvent | null {
   if (!isRecord(raw) || !onlyKeys(raw, ['type', 'at', 'by', 'deviceLabel', 'targetLabel'])) return null;
   if (typeof raw.type !== 'string' || !AUDIT_TYPE.test(raw.type) || !isSyncDate(raw.at)) return null;
   if (!cleanStr(raw.by, LIMITS.operator) || !cleanStr(raw.deviceLabel, LIMITS.operator)) return null;

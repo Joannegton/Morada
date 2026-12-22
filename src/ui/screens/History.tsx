@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
+import { hasConflictingClosures } from '../../domain/merge';
 import { filterHistory, listBlocks } from '../../domain/history-filter';
 import { unitLabel } from '../../domain/packages';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
@@ -140,6 +141,11 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
             </>
           )}
         </dl>
+        {hasConflictingClosures(pkg) && (
+          <p class="warning" data-testid="baixas-conflitantes">
+            Duas baixas em aparelhos diferentes. Confira o histórico.
+          </p>
+        )}
         {signatureUrl && <img class="signature__image" src={signatureUrl} alt="Assinatura de quem retirou" />}
       </div>
 
