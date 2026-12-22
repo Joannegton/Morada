@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'preact/hooks';
-import { exportBackup } from '../../db/backup';
 import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import { validateNewPin } from '../../crypto/vault';
 import { toCsv } from '../../domain/csv';
+import { shortPinBackupWarning } from '../../domain/restore-warning';
 import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
 import { UnitListCard } from '../components/UnitListCard';
 import { PinField } from '../components/PinField';
+import { RepairCard } from '../components/RepairCard';
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -61,14 +62,14 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
   const now = Date.now();
   const summary = summarize(session.list(), now - summaryDays * 86_400_000, now);
 
-  const changePin = async () => {
-    const { droppedContacts: n } = await session.changePin(newPin);
+  const changePin = async (currentPin: string) => {
+    const { droppedContacts: n } = await session.changePin(currentPin, newPin);
     setNewPin('');
     setNewPin2('');
     notify(
       n > 0
         ? `PIN alterado. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
-        : 'PIN alterado. Backups antigos continuam com o PIN antigo.',
+        : 'PIN alterado. Backups antigos continuam abrindo com o PIN antigo, mas não leem dados novos.',
     );
   };
 
@@ -86,6 +87,8 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           Bloquear agora
         </button>
       </div>
+
+      <RepairCard session={session} />
 
       <ContactsCard session={session} />
 
@@ -132,8 +135,8 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
       <div class="card stack">
         <h3>Backup</h3>
         <p class="muted">
-          Os dados ficam só neste aparelho. Faça backup toda semana. O arquivo é criptografado e só abre com o PIN
-          atual.
+          Os dados ficam só neste aparelho. Faça backup toda semana. O arquivo é criptografado com o PIN atual e
+          não abre os dados do aparelho.
         </p>
         <p>
           <strong>{s.lastBackupAt ? `Último backup: ${formatDate(s.lastBackupAt)}` : 'Nenhum backup feito'}</strong>
@@ -142,8 +145,10 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           session={session}
           label="Baixar backup"
           ariaLabel="PIN atual para baixar o backup"
-          onConfirmed={async () => {
-            downloadBlob(await exportBackup(db), `backup-portaria_${fileStamp()}.json`);
+          selfChecking
+          hint={shortPinBackupWarning}
+          onConfirmed={async (pin) => {
+            downloadBlob(await session.backup(pin), `backup-portaria_${fileStamp()}.json`);
             await session.updateSettings({ lastBackupAt: new Date().toISOString() });
           }}
         />
@@ -196,6 +201,7 @@ export function Settings({ session, db, onLock, onWiped, onChangeOperator }: Pro
           label="Trocar PIN"
           ariaLabel="PIN atual para trocar o PIN"
           disabled={!newPin || !newPin2}
+          selfChecking
           validate={() => validateNewPin(newPin) ?? (newPin !== newPin2 ? 'Os PINs não conferem.' : null)}
           onConfirmed={changePin}
         />

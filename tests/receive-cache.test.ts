@@ -42,7 +42,7 @@ describe('cache de decifragem das encomendas', () => {
     const sealed = [];
     for (let i = 0; i < 3000; i++) {
       const p = createPackage(input(`C${i}`), 'Ana', new Date(), crypto.randomUUID());
-      sealed.push({ id: p.id, ...(await encryptJson(key, p, pkgContext(p.id))) });
+      sealed.push({ id: p.id, ...(await encryptJson(key.data, p, pkgContext(p.id))) });
     }
     const tx = db.transaction('packages', 'readwrite');
     for (const r of sealed) void tx.store.put(r);
@@ -93,14 +93,16 @@ describe('cache de decifragem das encomendas', () => {
     return { db, a, b };
   }
 
-  it('mesmo IV com texto cifrado adulterado é decifrado de novo e falha', async () => {
+  it('mesmo IV com texto cifrado adulterado é decifrado de novo, falha e sai da lista (ilegível)', async () => {
     const { db, a } = await twoSessions('cache-tamper');
     const x = await a.receive(input('T1'));
     const raw = (await db.get('packages', x.id))!;
     const data = new Uint8Array(raw.data.slice(0));
     data[data.length - 1] = data[data.length - 1]! ^ 1; // tag GCM
     await db.put('packages', { id: raw.id, iv: raw.iv, data: data.buffer });
-    await expect(a.receive(input('T2'))).rejects.toThrow();
+    await a.receive(input('T2'));
+    expect(a.list().map((p) => p.code)).toEqual(['T2']); // o adulterado não é aceito do cache
+    expect(a.unreadableCount).toBe(1);
   });
 
   it('fresh: muda de apto em B e A age sobre o estado novo; apagado em B vira "não encontrada"', async () => {
@@ -131,7 +133,7 @@ describe('cache de decifragem das encomendas', () => {
   it('changePin: sessão segue correta, receive seguinte não redecifra tudo; outra instância trocando o PIN invalida A', async () => {
     const { a, b } = await twoSessions('cache-pin');
     for (let i = 0; i < 20; i++) await a.receive(input(`P${i}`));
-    await a.changePin('730164');
+    await a.changePin(PIN, '730164');
     const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
     const r = await a.receive(input('POS'));
     expect(decrypt.mock.calls.length).toBeLessThanOrEqual(6);

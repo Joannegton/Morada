@@ -55,6 +55,6 @@ function readJsonId(text: string): string | null {
   const value = typeof id === 'number' && Number.isSafeInteger(id) ? String(id) : id;
   if (typeof value !== 'string') return null;
   const code = value.trim();
-  if (code.length === 0 || code.length > MAX_CODE_LENGTH || !SAFE_CODE_RE.test(code)) return null;
+  if (code.length < 4 || code.length > MAX_CODE_LENGTH || !SAFE_CODE_RE.test(code)) return null;
   return code;
 }

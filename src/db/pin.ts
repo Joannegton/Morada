@@ -1,10 +1,10 @@
 import { UserError } from '../errors';
-import { openVault, WrongPinError } from '../crypto/vault';
+import { openVault, WrongPinError, type VaultKeys } from '../crypto/vault';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { lockoutDelayMs, readLockout, readVaultHeader, writeLockout, type Db, type LockoutState } from './database';
 
 export type PinAttempt =
-  | { ok: true; key: CryptoKey }
+  | { ok: true; key: VaultKeys }
   | { ok: false; reason: 'wrong'; failures: number; lockedUntil: number }
   | { ok: false; reason: 'locked'; lockedUntil: number };
 
@@ -33,6 +33,10 @@ export async function attemptPin(
     if (state.lockedUntil > now()) return { locked: true as const, lockedUntil: state.lockedUntil };
     const header = await readVaultHeader(db);
     if (!header) throw new UserError('Dados não encontrados. Feche e abra o app.');
+    // Cabeçalho de versão que este código não conhece (app mais novo em outra aba): não conta tentativa errada.
+    if ((header.version as number) !== 1 && (header.version as number) !== 2) {
+      throw new UserError('O app foi atualizado. Recarregue a página.');
+    }
     const failures = state.failures + 1;
     const lockedUntil = now() + lockoutDelayMs(failures);
     await writeLockout(db, { failures, lockedUntil });

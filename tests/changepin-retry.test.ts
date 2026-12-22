@@ -7,7 +7,6 @@ import { initializeVault, Session } from '../src/db/session';
 
 let n = 0;
 const PIN = '482915';
-const NEW_PIN = '730164';
 const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
 const PHONE = '11987654321';
 const input = (code: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' });
@@ -28,7 +27,7 @@ const reopen = async (db: Db, pin: string) =>
   Session.open(db, await openVault(pin, (await readVaultHeader(db))!), passthroughCoordinator);
 
 /**
- * Depois que a troca de PIN leu o store contacts (a última leitura), injeta uma gravação concorrente
+ * Depois que a recifragem leu o store contacts (a última leitura), injeta uma gravação concorrente
  * antes da primeira cifragem seguinte. `times` limita quantas tentativas recebem a gravação.
  */
 function injectDuringRekey(write: () => Promise<unknown>, times: number) {
@@ -64,18 +63,18 @@ const variants: [string, (b: Session, k: number) => Promise<unknown>][] = [
   ['ajustes', (b, k) => b.updateSettings({ retentionDays: 100 + k })],
 ];
 
-describe('changePin: gravação concorrente durante a troca', () => {
+describe('M local novo (recifragem): gravação concorrente durante a operação', () => {
   it.each(variants)('uma gravação (%s) no meio: a tentativa seguinte passa e recifra o dado novo', async (_name, write) => {
     const { db, a, b } = await twoSessions();
     await a.receive(input('OLD1'));
     await a.saveContact('', '1', [{ phone: PHONE }]);
     let k = 0;
     const count = injectDuringRekey(() => write(b, ++k), 1);
-    await expect(a.changePin(NEW_PIN)).resolves.toEqual({ droppedContacts: 0 });
+    await expect(a.renewLocalMaster(PIN)).resolves.toEqual({ droppedContacts: 0, dropped: [] });
     vi.restoreAllMocks();
     expect(count()).toBe(1);
 
-    const again = await reopen(db, NEW_PIN);
+    const again = await reopen(db, PIN);
     if (_name === 'contato') expect((await again.listContacts()).map((c) => c.unit).sort()).toEqual(['1', '101']);
     if (_name === 'encomenda') expect(again.list().map((p) => p.code).sort()).toEqual(['NEW1', 'OLD1']);
     if (_name === 'ajustes') expect(again.settings.retentionDays).toBe(101);
@@ -86,10 +85,10 @@ describe('changePin: gravação concorrente durante a troca', () => {
     const { db, a, b } = await twoSessions();
     const p = await a.receive(input('SIG1'));
     const count = injectDuringRekey(() => b.deliver([p.id], 'João', PNG), 1);
-    await a.changePin(NEW_PIN);
+    await a.renewLocalMaster(PIN);
     vi.restoreAllMocks();
     expect(count()).toBe(1);
-    const again = await reopen(db, NEW_PIN);
+    const again = await reopen(db, PIN);
     const sigId = again.get(p.id)!.signatureId!;
     expect((await again.loadSignature(sigId)).size).toBe(PNG.byteLength);
   }, 30_000);
@@ -100,13 +99,12 @@ describe('changePin: gravação concorrente durante a troca', () => {
     const header = await readVaultHeader(db);
     let k = 0;
     const count = injectDuringRekey(() => b.saveContact('', String(200 + ++k), [{ phone: PHONE }]), 5);
-    await expect(a.changePin(NEW_PIN)).rejects.toThrow('Os dados mudaram durante a troca de PIN. Tente de novo.');
+    await expect(a.renewLocalMaster(PIN)).rejects.toThrow('Os dados mudaram durante a operação. Tente de novo.');
     vi.restoreAllMocks();
     expect(count()).toBe(2);
     expect(await readVaultHeader(db)).toEqual(header);
     const again = await reopen(db, PIN);
     expect(again.list()).toHaveLength(1);
-    await expect(openVault(NEW_PIN, header!)).rejects.toBeDefined();
     await a.receive(input('KEEP2')); // a sessão segue com a chave antiga
   }, 30_000);
 });

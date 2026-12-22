@@ -15,23 +15,31 @@ export interface LockoutState {
   lockedUntil: number;
 }
 
+/** Marca de que a migração do cofre não roda sozinha: há registros corrompidos. Sem dado pessoal. */
+export interface MigrationBlocked {
+  reason: 'corrupt';
+  count: number;
+}
+
 export interface PortariaSchema extends DBSchema {
   meta: {
-    key: 'vault' | 'lockout' | 'settings';
-    value: VaultHeader | LockoutState | StoredRecord;
+    key: 'vault' | 'lockout' | 'settings' | 'migrationBlocked' | 'sync-config';
+    value: VaultHeader | LockoutState | StoredRecord | MigrationBlocked;
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
   contacts: { key: string; value: StoredRecord };
+  /** Estado de sincronização `{rid -> {rev, dirty}}`. Criado vazio (sem sync ainda). */
+  sync: { key: string; value: { rev: number; dirty: boolean } };
 }
 
 export type Db = IDBPDatabase<PortariaSchema>;
 
 export const DB_NAME = 'portaria-encomendas';
 
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
-/** Abre (e migra, por versão, sem tocar nos dados) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
+/** Abre (e migra o esquema, por versão, sem tocar nos registros) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
 export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => void } = {}): Promise<Db> {
   return openDB<PortariaSchema>(name, DB_VERSION, {
     upgrade(db, oldVersion) {
@@ -42,6 +50,10 @@ export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => v
       }
       if (oldVersion < 2) {
         db.createObjectStore('contacts', { keyPath: 'id' });
+      }
+      if (oldVersion < 3) {
+        db.createObjectStore('sync');
+        // Cofre v1 existente: a migração para o v2 roda no próximo desbloqueio (cabeçalho com version 1). O upgrade não toca nos registros.
       }
     },
     blocked() {
@@ -68,8 +80,9 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
  * A trava não é reentrante; pegá-la aqui de novo travaria a própria aba.
  */
 export async function wipe(db: Db): Promise<void> {
-  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts'], (tx, add) => {
+  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'sync'], (tx, add) => {
     add(tx.objectStore('meta').clear());
+    add(tx.objectStore('sync').clear());
     add(tx.objectStore('packages').clear());
     add(tx.objectStore('signatures').clear());
     add(tx.objectStore('contacts').clear());
