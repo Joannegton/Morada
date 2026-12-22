@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { needsBackupReminder } from '../../domain/backupReminder';
 import { formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
@@ -11,6 +11,7 @@ import {
   viewPending,
   type PendingOrder,
 } from '../../domain/pending-view';
+import { formatShiftSummary, summarizeShift } from '../../domain/summary';
 import { DuplicatesCard } from '../components/DuplicatesCard';
 import { NoticeSheet } from '../components/NoticeSheet';
 import { useNotify, useSessionVersion } from '../common';
@@ -18,14 +19,16 @@ import type { PickupTarget } from './Pickup';
 
 export function Pending({
   session,
+  shiftStart,
   onPickup,
   onGoSettings,
 }: {
   session: Session;
+  shiftStart: number;
   onPickup: (t: PickupTarget) => void;
   onGoSettings: () => void;
 }) {
-  useSessionVersion(session);
+  const version = useSessionVersion(session);
   const notify = useNotify();
   const now = new Date();
   const allGroups = groupPendingByUnit(session.list());
@@ -55,6 +58,19 @@ export function Pending({
       notify('Não foi possível copiar.', 'error');
     }
   };
+  const operator = session.operator;
+  // O resumo só recalcula quando a sessão, o porteiro ou o início do turno mudam.
+  const shift = useMemo(() => summarizeShift(session.list(), operator, shiftStart, Date.now()), [session, version, operator, shiftStart]);
+  const copyShift = async () => {
+    try {
+      const at = Date.now();
+      const fresh = summarizeShift(session.list(), operator, shiftStart, at);
+      await navigator.clipboard.writeText(formatShiftSummary(fresh, operator, shiftStart, at));
+      notify('Resumo do turno copiado.');
+    } catch {
+      notify('Não foi possível copiar.', 'error');
+    }
+  };
   const stalledCount = allGroups.filter((g) => oldestDays(g, now) >= STALLED_DAYS).length;
 
   return (
@@ -68,9 +84,21 @@ export function Pending({
         </div>
       )}
       <DuplicatesCard session={session} />
+      <section class="card stack" aria-labelledby="shift-title">
+        <h2 id="shift-title">Seu turno</h2>
+        <p>
+          Recebidas: <strong>{shift.received}</strong> · Entregues: <strong>{shift.delivered}</strong>
+        </p>
+        <p>
+          Na portaria agora: <strong>{shift.waitingNow}</strong> · Encomendas paradas {STALLED_DAYS}+: <strong>{shift.stalledNow}</strong>
+        </p>
+        <button type="button" class="btn" onClick={copyShift}>
+          Copiar resumo do turno
+        </button>
+      </section>
       <div class="card row row--between">
         <p role="status">
-          <strong>{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}
+          <strong data-testid="pending-total">{total}</strong> {total === 1 ? 'encomenda' : 'encomendas'} em <strong>{groups.length}</strong>{' '}
           {groups.length === 1 ? 'apartamento' : 'apartamentos'}
         </p>
         <button type="button" class="btn" onClick={copyNotice} disabled={allGroups.length === 0}>

@@ -36,7 +36,7 @@ test('ID-044: buscar apto, ordenar e filtrar paradas em "Na portaria"', async ({
   const busca = page.getByLabel('Buscar apto');
   await busca.fill('10');
   await expect(linhas).toHaveCount(3);
-  await expect(page.locator('.card strong').first()).toHaveText('3');
+  await expect(page.getByTestId('pending-total')).toHaveText('3');
   await expect(linhas.nth(0)).toContainText('Apto 101');
   await expect(linhas.nth(2)).toContainText('Apto 110');
 

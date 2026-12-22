@@ -1,4 +1,5 @@
 import type { PackageRecord } from './types';
+import { STALLED_DAYS } from './pending-view';
 
 export interface PeriodSummary {
   received: number;
@@ -58,4 +59,62 @@ export function formatDuration(ms: number): string {
   if (days > 0) return `${days} ${days === 1 ? 'dia' : 'dias'}${hours ? ` ${hours} h` : ''}`;
   if (hours > 0) return mins ? `${hours} h ${mins} min` : `${hours} h`;
   return `${mins} min`;
+}
+
+export interface ShiftSummary {
+  received: number;
+  delivered: number;
+  /** Estado atual: aguardando retirada. */
+  waitingNow: number;
+  /** Estado atual: aguardando há STALLED_DAYS dias ou mais. */
+  stalledNow: number;
+}
+
+/**
+ * Não existe id de porteiro: a trilha guarda só o nome digitado. Por isso a comparação ignora
+ * espaços nas pontas e maiúsculas, e eventos do mesmo nome vindos de outro aparelho (sync) também contam.
+ */
+function sameOperator(a: string, b: string): boolean {
+  const norm = (v: string) => v.trim().toLocaleLowerCase('pt-BR');
+  return norm(a) === norm(b);
+}
+
+/**
+ * Resumo do turno de um porteiro: conta os eventos da trilha feitos por ele (`by`)
+ * a partir de `since` (inclusive). "Na portaria" e "paradas" olham todas as encomendas aguardando.
+ */
+export function summarizeShift(packages: PackageRecord[], operator: string, since: number, now: number): ShiftSummary {
+  const s: ShiftSummary = { received: 0, delivered: 0, waitingNow: 0, stalledNow: 0 };
+  for (const p of packages) {
+    if (p.status === 'aguardando') {
+      s.waitingNow++;
+      if (now - new Date(p.receivedAt).getTime() >= STALLED_DAYS * DAY_MS) s.stalledNow++;
+    }
+    for (const e of p.events) {
+      if (!sameOperator(e.by, operator)) continue;
+      if (new Date(e.at).getTime() < since) continue;
+      if (e.action === 'recebido') s.received++;
+      else if (e.action === 'entregue') s.delivered++;
+    }
+  }
+  return s;
+}
+
+const TIME: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+const DAY: Intl.DateTimeFormatOptions = { day: '2-digit', month: '2-digit' };
+
+/** Texto para a passagem de turno: só porteiro, horário e números (sem apto, morador nem código). */
+export function formatShiftSummary(s: ShiftSummary, operator: string, since: number, now: number): string {
+  const a = new Date(since);
+  const b = new Date(now);
+  const sameDay = a.toLocaleDateString('pt-BR') === b.toLocaleDateString('pt-BR');
+  const t = (d: Date) => d.toLocaleTimeString('pt-BR', TIME);
+  const d = (x: Date) => x.toLocaleDateString('pt-BR', DAY);
+  const when = sameDay ? `${t(a)}–${t(b)} (${d(a)})` : `${d(a)} ${t(a)} – ${d(b)} ${t(b)}`;
+  return (
+    `Turno de ${operator}, ${when}: ` +
+    `${s.received} ${s.received === 1 ? 'recebida' : 'recebidas'}, ` +
+    `${s.delivered} ${s.delivered === 1 ? 'entregue' : 'entregues'}. ` +
+    `Na portaria agora: ${s.waitingNow}. Paradas há ${STALLED_DAYS}+ dias: ${s.stalledNow} ${s.stalledNow === 1 ? 'encomenda' : 'encomendas'}.`
+  );
 }
