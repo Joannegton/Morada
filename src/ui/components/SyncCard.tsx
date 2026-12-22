@@ -7,6 +7,7 @@ import { readRemovedNotice } from '../../db/sync-store';
 import type { RemovedNotice } from '../../domain/sync-config';
 import { removedText, statusText } from '../../domain/sync-status';
 import { AsyncButton, useNotify, useSessionVersion } from '../common';
+import { AddDevice, useCondoLabel } from './AddDevice';
 import { ConfirmWithPin } from './ConfirmWithPin';
 
 function formatTime(iso: string): string {
@@ -24,6 +25,7 @@ export function SyncCard({ session, db, sync }: { session: Session; db: Db; sync
   const [offerLocalOnly, setOfferLocalOnly] = useState(false);
   const [removed, setRemoved] = useState<RemovedNotice | null>(null);
   const enabled = session.syncEnabled;
+  const condoLabel = useCondoLabel(sync, enabled);
   const status = sync.engine.status();
 
   useEffect(() => {
@@ -89,6 +91,7 @@ export function SyncCard({ session, db, sync }: { session: Session; db: Db; sync
       <p data-testid="sync-status">
         <strong>{statusText({ ...status, state: suspension ? 'suspended' : status.state === 'off' ? 'idle' : status.state })}</strong>
       </p>
+      {condoLabel && <p class="muted" data-testid="condo-label">Condomínio {condoLabel}</p>}
       {status.lastSyncAt && <p class="muted">Última sincronização: {formatTime(status.lastSyncAt)}</p>}
       {status.resending !== undefined && status.resending > 0 && <p class="warning">O servidor foi restaurado; reenviando {status.resending} registros.</p>}
       {(status.refused ?? 0) > 0 && <p class="warning">O servidor recusou {status.refused} registro(s) (cota ou tamanho). Eles ficam só neste aparelho.</p>}
@@ -126,6 +129,7 @@ export function SyncCard({ session, db, sync }: { session: Session; db: Db; sync
       <AsyncButton class="btn" onClick={async () => void (await sync.engine.syncNow({ manual: true }))}>
         Sincronizar agora
       </AsyncButton>
+      {!suspension && <AddDevice session={session} sync={sync} />}
       <details>
         <summary>Sair da sincronização</summary>
         <div class="stack">

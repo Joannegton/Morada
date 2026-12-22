@@ -5,7 +5,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 ## A fazer
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
-- [ ] **ID-042 e2e instáveis sob carga** (manutenção) — `resumo.spec.ts`, `lista-aptos.spec.ts` e `historico-busca.spec.ts` falham ocasionalmente quando a máquina está ocupada (vários agentes rodando) e passam isolados. Investigar esperas implícitas/relógio e tornar determinísticos. Esforço: P
+- [ ] **ID-042 e2e instáveis sob carga** (manutenção) — `resumo.spec.ts`, `lista-aptos.spec.ts` e `historico-busca.spec.ts` falham ocasionalmente quando a máquina está ocupada (vários agentes rodando) e passam isolados. Investigar esperas implícitas/relógio e tornar determinísticos. Esforço: P **Prioridade:** já atinge `mesmo-apto`, `lista-aptos`, `historico-busca` e `resumo` em quase toda rodada completa do e2e (observado no ID-037).
 
   *Aceite:*
   - código de uso único;
@@ -20,22 +20,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-037 App: pareamento em duas etapas** (G). Inclui:
-  - entregar o e2e real com dois contextos de navegador (pendência do ID-036);
-  - **nota do ID-035:** o transporte (`src/db/sync-transport.ts`) hoje só aceita 200 e 204 como sucesso; precisa aceitar também 201/202 nas rotas de pareamento e cadastro;
-  - QR, claim, código de 6 dígitos (HMAC de `Kc`); o porteiro digita em A o código mostrado em B;
-  - **texto contra engenharia social em A** ("Digite só o código que aparece no aparelho novo que está na sua mão. Ninguém da administração pede este código por telefone ou mensagem.");
-  - Confirmar envia `{code, deviceId, tokenHash}`; Não fui eu;
-  - mensagem de QR já usado em B;
-  - conferência de `condoId`/`apiOrigin`, PIN 8+, rótulo com AAD, aparelho vazio.
-
-  *Aceite:*
-  - e2e com dois contextos;
-  - código errado não confirma;
-  - `tokenHash` trocado pelo servidor → código diferente, sem confirmar;
-  - **a UI nunca chama `/confirm` sem a conferência local do código, nem depois de timeout ou nova tentativa** (teste com transporte falso que falha e repete: o `confirm` só sai com o código conferido para o mesmo `deviceId`/`tokenHash`);
-  - QR usado, expirado ou de outro host é tratado;
-  - gerador fora do bundle inicial.
 - [ ] **ID-038 App: juntar dados ao parear** (M). Recifra para o M do condomínio, envia e sinaliza duplicatas. Também usado para reparear depois de restaurar backup, sair ou rotacionar.
   *Aceite:*
   - união de dois aparelhos;
@@ -100,6 +84,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)
 - [x] **ID-036 App: motor de sincronização + ativação** — branch feature/id-036-motor-sync (e2e com dois navegadores fica no ID-037)
 - [x] **ID-035 App: origem da API, CSP e transporte** — branch feature/id-035-app-transporte
 - [x] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** — branch feature/id-034-servidor-pareamento

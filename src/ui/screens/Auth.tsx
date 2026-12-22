@@ -4,12 +4,14 @@ import { countUnsentChanges, MAX_BACKUP_BYTES, parseBackup, restoreBackup, type 
 import { wipeAll, type Db } from '../../db/database';
 import { attemptPin, lockedUntil, resetLockout } from '../../db/pin';
 import { initializeVault } from '../../db/session';
+import { buildSyncOrigin } from '../../db/sync-transport';
 import { validateNewPin, WrongPinError, type VaultKeys } from '../../crypto/vault';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
 import { AsyncButton, formatDateTime, pinErrorText, useCountdown } from '../common';
 import { PinField } from '../components/PinField';
+import { Join } from './Join';
 
 /** `pin` só vem do desbloqueio por PIN digitado (troca do M local pendente depois de sair da sincronização). */
 type OnKey = (key: VaultKeys, pin?: string) => Promise<void>;
@@ -18,8 +20,10 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   const [pin, setPin] = useState('');
   const [pin2, setPin2] = useState('');
   const [restoring, setRestoring] = useState(false);
+  const [joining, setJoining] = useState(false);
 
   if (restoring) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} />;
+  if (joining) return <Join db={db} onKey={onKey} onCancel={() => setJoining(false)} />;
 
   const create = async () => {
     const problem = validateNewPin(pin);
@@ -47,6 +51,11 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
       <button type="button" class="btn btn--ghost" onClick={() => setRestoring(true)}>
         Já tenho um backup
       </button>
+      {buildSyncOrigin() && (
+        <button type="button" class="btn btn--ghost" onClick={() => setJoining(true)}>
+          Entrar num condomínio
+        </button>
+      )}
     </main>
   );
 }

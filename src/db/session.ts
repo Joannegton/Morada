@@ -7,6 +7,7 @@ import {
   encryptJson,
   keyOpensHeader,
   rewrapMaster,
+  unwrapMasterBytes,
   sameVaultHeader,
   validateNewPin,
   WrongPinError,
@@ -47,7 +48,7 @@ import { isAuditExpired, isPackageExpired, canPurgeSignatureLocally, signaturesL
 import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normalize';
 import { auditKey, markDirty, openInfo, readMetaGroup, readSyncConfig, ridHexOf, sealInfo, type SyncTouch, type TouchSpec } from './sync-store';
 import type { SyncHost } from './sync-host';
-import { attemptPin, lockedUntil, type PinAttempt } from './pin';
+import { attemptPin, attemptWith, lockedUntil, type PinAttempt } from './pin';
 
 export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
 
@@ -599,6 +600,26 @@ export class Session {
   }
 
   /**
+   * M em bytes para o pareamento (A cifra no blob e zera em seguida). Confere o PIN (conta no bloqueio progressivo).
+   * Só no cofre v2 com chave de ids; fora disso não há M do condomínio para entregar.
+   */
+  async masterForPairing(pin: string): Promise<Uint8Array<ArrayBuffer>> {
+    if (!pin) throw new WrongPinError();
+    if (this.header.version !== 2 || !this.ridKey) throw new UserError('Atualize o cofre antes de adicionar um aparelho.');
+    // Uma derivação só: o desembrulho de M é a própria conferência do PIN, com o bloqueio progressivo de sempre.
+    const r = await attemptWith(
+      this.db,
+      pin,
+      (p, h) => (h.version === 2 ? unwrapMasterBytes(h, p) : Promise.reject(new UserError('Atualize o cofre antes de adicionar um aparelho.'))),
+      Date.now,
+      this.coord,
+    );
+    if (r.ok) return r.value;
+    if (r.reason === 'wrong') throw new WrongPinError();
+    throw new UserError('Muitas tentativas. Aguarde.');
+  }
+
+  /**
    * "M local novo": gera um M novo e recifra tudo com ele (documento, 3.3 e 3.8/N14). Pede o PIN porque o
    * M novo é embrulhado por ele. Sem `dropUnreadable`, registros corrompidos abortam a operação
    * (UnreadableRecordsError) e nada é gravado. Telefones ilegíveis são sempre descartados e contados.
@@ -693,6 +714,14 @@ export class Session {
 
   // ---------- sincronização ----------
 
+  private readonly disposeHooks = new Set<() => void>();
+
+  /** Registra algo a disparar (sem esperar) quando a sessão for encerrada, antes de abortar as requisições. Devolve o cancelar. */
+  onDispose(fn: () => void): () => void {
+    this.disposeHooks.add(fn);
+    return () => void this.disposeHooks.delete(fn);
+  }
+
   /** A sessão já foi encerrada (bloqueio, troca de cofre). O motor para de usar chaves e de gravar. */
   get isDisposed(): boolean {
     return this.disposed;
@@ -772,6 +801,15 @@ export class Session {
 
   /** Marca a sessão como encerrada: tarefas que ainda não começaram são rejeitadas; a em andamento termina. */
   dispose(): void {
+    // Antes do abortAll: quem precisa avisar o servidor (ex.: cancelar um pareamento aberto) dispara agora, sem esperar.
+    for (const fn of [...this.disposeHooks]) {
+      try {
+        fn();
+      } catch {
+        // gancho quebrado não impede o bloqueio
+      }
+    }
+    this.disposeHooks.clear();
     abortSyncRequests(); // bloquear derruba qualquer requisição de sincronização em andamento
     this.disposed = true;
     this.cache.clear();

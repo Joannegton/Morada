@@ -105,6 +105,7 @@ async function push(ctx: Ctx, auth: AuthDevice, journal: Journal, quotaRecords: 
     const condo = rows[0];
     if (!condo) throw new HttpError(401, 'unauthorized');
     assertKeyId(condo, keyId);
+    await tx.query('UPDATE devices SET synced = true WHERE id = $1 AND NOT synced', [auth.deviceId]);
 
     // Um só SELECT para todos os rids do lote (sem N+1). Só metadados: o blob é lido, no máximo, em conflito.
     const wanted = items.flatMap((it) => (it.valid ? [it.rid.toString('hex')] : []));
@@ -221,6 +222,7 @@ async function pull(ctx: Ctx, auth: AuthDevice, journal: Journal): Promise<void>
   const condo = rows[0];
   if (!condo) throw new HttpError(401, 'unauthorized');
   assertKeyId(condo, keyId);
+  await ctx.db.query('UPDATE devices SET synced = true WHERE id = $1 AND NOT synced', [auth.deviceId]);
   // Tombstones até gc_rev podem ter sido apagados: quem parou antes disso perdeu exclusões e precisa do resync
   // completo (`full=1`, que baixa o estado inteiro e dispensa os tombstones apagados).
   if (!full && since < Number(condo.gc_rev)) throw resyncRequired(condo.epoch, condo.rev);

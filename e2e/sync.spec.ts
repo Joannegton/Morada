@@ -1,68 +1,23 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { openEnvelope, sealEnvelope } from '../src/crypto/envelope';
 import { fromHex, hmacRid, toHex } from '../src/crypto/keys';
 import { openVault, type VaultHeaderV2 } from '../src/crypto/vault';
 import { createFakeSyncServer, type FakeSyncServer } from '../tests/helpers/fake-sync-server';
+import { criarContaEAjustes, ligaServidor, ORIGIN, PIN, receber } from './sync-helpers';
 
 /**
  * Sincronização de ponta a ponta, contra o build com VITE_SYNC_ORIGIN (projeto `sync`).
  * O servidor é o falso de tests/helpers (em Node), ligado ao navegador por `context.route`.
  * O segundo aparelho é um par em Node que usa as MESMAS chaves do condomínio (derivadas do PIN e do cabeçalho do
- * cofre, como o pareamento fará na ID-037) e fala com o servidor pelo mesmo contrato: cifra e decifra envelopes
+ * cofre; o pareamento de verdade, com dois navegadores, está em pareamento.spec.ts) e fala com o servidor pelo mesmo contrato: cifra e decifra envelopes
  * de verdade com o código de produção (src/crypto).
  */
 
 // PBKDF2 de 600 mil iterações (criar PIN, ativar) com a máquina ocupada pelos outros projetos: prazo largo.
 test.setTimeout(180_000);
 
-const ORIGIN = 'https://sync.e2e.test';
-const PIN = '48291573';
 const b64 = (b: Uint8Array): string => Buffer.from(b).toString('base64');
 const b64url = (b: Uint8Array): string => Buffer.from(b).toString('base64url');
-
-const CORS = {
-  'access-control-allow-origin': '*',
-  'access-control-expose-headers': 'X-Epoch, X-Head, X-Jseq, Retry-After',
-};
-
-/** `rede.offline = true` derruba a API (o `setOffline` do Playwright não afeta respostas dadas por `route`). */
-async function ligaServidor(context: BrowserContext, server: FakeSyncServer): Promise<{ offline: boolean }> {
-  const rede = { offline: false };
-  await context.route(`${ORIGIN}/**`, async (route) => {
-    if (rede.offline) return route.abort('connectionfailed');
-    const req = route.request();
-    if (req.method() === 'OPTIONS') {
-      return route.fulfill({
-        status: 204,
-        headers: { ...CORS, 'access-control-allow-methods': 'GET, POST, PUT, DELETE', 'access-control-allow-headers': 'authorization, content-type, x-key-id', 'access-control-max-age': '600' },
-      });
-    }
-    const url = new URL(req.url());
-    const out = await server.handle({ method: req.method(), path: url.pathname, query: url.searchParams, headers: req.headers(), body: req.postData() });
-    await route.fulfill({ status: out.status, headers: { ...out.headers, ...CORS }, body: out.body });
-  });
-  return rede;
-}
-
-async function criarContaEAjustes(page: Page): Promise<void> {
-  await page.goto('/');
-  await page.getByPlaceholder('Novo PIN').fill(PIN);
-  await page.getByPlaceholder('Repita o PIN').fill(PIN);
-  await page.getByRole('button', { name: 'Começar' }).click();
-  await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
-  await page.locator('main.auth input').fill('Porteiro A');
-  await page.getByRole('button', { name: 'Continuar' }).click();
-}
-
-async function receber(page: Page, codigo: string, apto: string): Promise<void> {
-  await page.getByRole('button', { name: 'Receber', exact: true }).click();
-  await page.getByText('Etiqueta não lê? Digite o código').click();
-  await page.getByPlaceholder('Código da etiqueta').fill(codigo);
-  await page.getByRole('button', { name: 'Usar' }).click();
-  await page.getByLabel('Apartamento').fill(apto);
-  await page.getByRole('button', { name: 'Salvar' }).click();
-  await expect(page.getByText('Recebidas hoje:')).toBeVisible();
-}
 
 /** O Playwright não leva ArrayBuffer aninhado: os blobs vão como Uint8Array e voltam a ArrayBuffer aqui. */
 type RawBlob = { iv: Uint8Array; data: Uint8Array };

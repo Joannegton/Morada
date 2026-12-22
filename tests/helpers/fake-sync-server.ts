@@ -2,7 +2,7 @@
  * Servidor de sincronização falso, em memória, para Vitest (como `fetchImpl`) e para o Playwright (`page.route`,
  * via `handleSyncRequest`). Só usa Web Crypto, `btoa`/`atob` e `Response`: roda em Node e no navegador.
  * Segue o contrato de docs/arquitetura-sync.md: enroll (201), reenroll, push/pull com rev, epoch, 410, key_mismatch,
- * 401/403 e `jseq`. Os botões (`restore`, `revoke`, `failNext`...) provocam as situações difíceis.
+ * 401/403, `jseq` e o pareamento em duas etapas (claim, confirm, reject, result). Os botões (`restore`, `revoke`, `failNext`...) provocam as situações difíceis.
  */
 
 export interface FakeRequest {
@@ -30,7 +30,22 @@ interface Dev {
   revoked?: { reason: string; on: string };
   gone?: boolean;
   label?: string;
+  /** Reivindicou um pareamento e ainda não foi confirmado por A: só acessa `/result`. */
+  pending?: boolean;
 }
+
+interface Pairing {
+  creator: string;
+  authHash: string;
+  blob: string;
+  expiresAt: number;
+  claimed?: { devId: string; tokenHash: Uint8Array };
+  confirmed: boolean;
+  failures: number;
+}
+
+/** Como o servidor falso mente no pareamento (ataque do servidor): ver `tamperPairing`. */
+export type PairingTamper = 'tokenHash' | 'deviceId' | 'result-keyId' | 'result-condoId';
 
 const hex = (b: Uint8Array): string => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 
@@ -44,6 +59,7 @@ function b64Decode(text: string): Uint8Array | null {
     return null;
   }
 }
+const b64std = (b: Uint8Array): string => btoa(String.fromCharCode(...b));
 const b64url = (b: Uint8Array): string => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const sha256Hex = async (b: Uint8Array): Promise<string> => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', b as BufferSource)));
 
@@ -92,7 +108,17 @@ export interface FakeSyncServer {
   /** Respostas 401 falsas por N requisições (sem remover o aparelho). */
   forceUnauthorized(times: number): void;
   deviceLabel(deviceId: string): string | undefined;
+  /** Aparelhos aceitos (nem revogados, nem removidos, nem pendentes de pareamento). */
   activeDevices(): number;
+  /** Aparelhos que reivindicaram um pareamento e ainda não foram confirmados. */
+  pendingDevices(): number;
+  /** O servidor passa a informar dados trocados no pareamento (null desliga). */
+  tamperPairing(mode: PairingTamper | null): void;
+  /** Todos os pareamentos vencem agora. */
+  expirePairings(): void;
+  pairingCount(): number;
+  /** Os pareamentos somem do servidor (limpeza ou remoção): consultas e rejeições dão 404. */
+  dropPairings(): void;
 }
 
 export interface Snapshot {
@@ -121,6 +147,8 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
   let loseNext = false;
   let flipEpoch = false;
   let pageSize = 1000;
+  const pairings = new Map<string, Pairing>();
+  let pairingTamper: PairingTamper | null = null;
   const enrolled = new Map<string, { code: string; keyId: string; condoId: string; deviceId: string }>();
 
   const json = (status: number, body: unknown, extra: Record<string, string> = {}): FakeResponse => ({
@@ -133,7 +161,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
   const stateHeaders = (): Record<string, string> => ({ 'x-epoch': condo?.epoch ?? uuid(), 'x-head': String(head), 'x-jseq': String(jseq) });
   const today = (): string => new Date().toISOString().slice(0, 10);
 
-  async function authenticate(req: FakeRequest): Promise<{ dev: Dev } | { fail: FakeResponse }> {
+  async function authenticate(req: FakeRequest, allowPending = false): Promise<{ dev: Dev } | { fail: FakeResponse }> {
     const m = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '');
     const token = m ? b64Decode(m[1]!) : null;
     if (!token || !condo) return { fail: err(401, 'unauthorized') };
@@ -144,6 +172,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       return { fail: err(401, 'unauthorized') };
     }
     if (dev.revoked) return { fail: err(403, 'revoked', { reason: dev.revoked.reason, on: dev.revoked.on }, stateHeaders()) };
+    if (dev.pending && !allowPending) return { fail: err(403, 'pending', {}, stateHeaders()) };
     if (failures > 0) {
       failures--;
       return { fail: err(503, 'unavailable') };
@@ -168,8 +197,8 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
     }
   }
 
-  async function newDevice(tokenHash: Uint8Array): Promise<Dev> {
-    const dev: Dev = { id: uuid() };
+  async function newDevice(tokenHash: Uint8Array, pending = false): Promise<Dev> {
+    const dev: Dev = { id: uuid(), ...(pending && { pending: true }) };
     devices.set(hex(tokenHash), dev);
     jseq++;
     return dev;
@@ -219,11 +248,91 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       return json(201, { deviceId: dev.id, epoch: condo.epoch });
     }
 
-    const a = await authenticate(req);
+    // Claim de B: sem token (a prova é o segredo S, via `auth`).
+    const claim = /^\/v1\/pairings\/([0-9a-f-]{36})\/claim$/.exec(path);
+    if (req.method === 'POST' && claim) {
+      const b = parseBody(req);
+      const auth = typeof b?.auth === 'string' ? b64Decode(b.auth) : null;
+      const tokenHash = typeof b?.tokenHash === 'string' ? b64Decode(b.tokenHash) : null;
+      if (auth?.length !== 32 || tokenHash?.length !== 32) return err(400, 'bad_request');
+      const p = pairings.get(claim[1]!);
+      const creator = p ? [...devices.values()].find((d) => d.id === p.creator) : undefined;
+      const valid = !!p && !p.claimed && Date.now() < p.expiresAt && p.failures < 5 && !creator?.revoked && !creator?.gone && (await sha256Hex(auth)) === p.authHash;
+      if (!p || !valid) {
+        if (p) p.failures++;
+        return err(404, 'not_found');
+      }
+      const dev = await newDevice(tokenHash, true);
+      p.claimed = { devId: dev.id, tokenHash };
+      return json(200, { deviceId: dev.id });
+    }
+
+    const a = await authenticate(req, /^\/v1\/pairings\/[0-9a-f-]{36}\/result$/.test(path));
     if ('fail' in a) return a.fail;
     const { dev } = a;
     if (flipEpoch && (path === '/v1/sync/pull' || path === '/v1/sync/push')) condo!.epoch = uuid();
     const sh = stateHeaders();
+
+    if (path === '/v1/pairings' && req.method === 'POST') {
+      const b = parseBody(req);
+      const authHash = typeof b?.authHash === 'string' ? b64Decode(b.authHash) : null;
+      const blob = typeof b?.blob === 'string' ? b64Decode(b.blob) : null;
+      if (!b || typeof b.pairingId !== 'string' || !/^[0-9a-f-]{36}$/.test(b.pairingId) || authHash?.length !== 32 || !blob || blob.length > 512) return err(400, 'bad_request', {}, sh);
+      if ([...pairings.values()].filter((p) => p.expiresAt > Date.now()).length >= 3) return err(429, 'rate_limited', {}, { ...sh, 'retry-after': '60' });
+      if (pairings.has(b.pairingId)) return err(400, 'bad_request', {}, sh); // id repetido
+      const expiresAt = Date.now() + 5 * 60_000;
+      pairings.set(b.pairingId, { creator: dev.id, authHash: hex(authHash), blob: b.blob as string, expiresAt, confirmed: false, failures: 0 });
+      return json(201, { expiresAt: new Date(expiresAt).toISOString(), epoch: condo!.epoch, head, jseq }, sh);
+    }
+
+    const pr = /^\/v1\/pairings\/([0-9a-f-]{36})(?:\/(confirm|reject|result))?$/.exec(path);
+    if (pr) {
+      const p = pairings.get(pr[1]!);
+      const action = pr[2];
+      const live = !!p && Date.now() < p.expiresAt;
+      const body = (extra: Record<string, unknown>) => ({ ...extra, epoch: condo!.epoch, head, jseq });
+      if (!action && req.method === 'GET') {
+        if (!p || p.creator !== dev.id) return err(404, 'not_found', {}, sh);
+        if (p.confirmed) return json(200, body({ status: 'confirmed' }), sh);
+        if (!live) return json(200, body({ status: 'expired' }), sh);
+        if (!p.claimed) return json(200, body({ status: 'waiting' }), sh);
+        const hash = new Uint8Array(p.claimed.tokenHash);
+        if (pairingTamper === 'tokenHash') hash[0] = hash[0]! ^ 0xff;
+        const deviceId = pairingTamper === 'deviceId' ? uuid() : p.claimed.devId;
+        return json(200, body({ status: 'claimed', deviceId, tokenHash: b64std(hash) }), sh);
+      }
+      if (action === 'confirm' && req.method === 'POST') {
+        const b = parseBody(req);
+        const tokenHash = typeof b?.tokenHash === 'string' ? b64Decode(b.tokenHash) : null;
+        if (!b || typeof b.code !== 'string' || !/^\d{6}$/.test(b.code) || typeof b.deviceId !== 'string' || tokenHash?.length !== 32) return err(400, 'bad_request', {}, sh);
+        const target = p?.claimed && [...devices.values()].find((d) => d.id === p.claimed!.devId);
+        if (!p || p.creator !== dev.id || p.confirmed || !live || !p.claimed || p.claimed.devId !== b.deviceId || hex(p.claimed.tokenHash) !== hex(tokenHash) || !target || !target.pending || target.revoked) {
+          return err(404, 'not_found', {}, sh);
+        }
+        p.confirmed = true;
+        target.pending = false;
+        jseq++;
+        return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
+      }
+      if (action === 'reject' && req.method === 'POST') {
+        if (!p || p.creator !== dev.id || p.confirmed) return err(404, 'not_found', {}, sh);
+        const target = p.claimed && [...devices.values()].find((d) => d.id === p.claimed!.devId);
+        if (target && target.pending) target.revoked = { reason: 'pairing-rejected', on: today() };
+        pairings.delete(pr[1]!);
+        jseq++;
+        return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
+      }
+      if (action === 'result' && req.method === 'GET') {
+        if (!p || p.claimed?.devId !== dev.id) return err(404, 'not_found', {}, sh);
+        if (p.confirmed) {
+          const keyId = new Uint8Array(b64Decode(condo!.keyId)!);
+          if (pairingTamper === 'result-keyId') keyId[0] = keyId[0]! ^ 0xff;
+          return json(200, body({ blob: p.blob, condoId: pairingTamper === 'result-condoId' ? uuid() : condo!.id, keyId: b64std(keyId) }), sh);
+        }
+        return live ? json(202, body({ status: 'waiting' }), sh) : err(404, 'not_found', {}, sh);
+      }
+      return err(404, 'not_found', {}, sh);
+    }
 
     if (path === '/v1/devices/me' && req.method === 'PUT') {
       const b = parseBody(req);
@@ -370,7 +479,14 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
     rejectPushItems: (n) => void (rejectItems = n),
     forceUnauthorized: (n) => void (unauthorized = n),
     deviceLabel: (id) => [...devices.values()].find((d) => d.id === id)?.label,
-    activeDevices: () => [...devices.values()].filter((d) => !d.revoked && !d.gone).length,
+    activeDevices: () => [...devices.values()].filter((d) => !d.revoked && !d.gone && !d.pending).length,
+    pendingDevices: () => [...devices.values()].filter((d) => !d.revoked && !d.gone && d.pending).length,
+    tamperPairing: (mode) => void (pairingTamper = mode),
+    expirePairings() {
+      for (const p of pairings.values()) p.expiresAt = Date.now() - 1;
+    },
+    pairingCount: () => pairings.size,
+    dropPairings: () => pairings.clear(),
   };
 }
 

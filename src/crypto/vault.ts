@@ -194,13 +194,52 @@ async function sealNewMaster(
 ): Promise<{ header: VaultHeaderV2; keys: Required<VaultKeys> }> {
   const m = randomBytes(MASTER_BYTES);
   try {
-    const wrapped = await encryptBytes(kek, m, masterAad(salt));
-    const master = await crypto.subtle.importKey('raw', m, 'HKDF', false, ['deriveKey', 'deriveBits']);
-    const keys = await deriveUseKeys(master);
-    const verifier = await encryptBytes(keys.data, encoder.encode(VERIFIER_TEXT), VERIFIER_AAD);
-    return { header: { version: 2, salt, iterations, wrapped, keyId: keys.keyId, verifier }, keys };
+    return await sealMaster(m, kek, salt, iterations);
   } finally {
     m.fill(0);
+  }
+}
+
+/** Embrulha o M dado (não o zera: é de quem chamou) e deriva as chaves de uso. */
+async function sealMaster(
+  m: Bytes,
+  kek: CryptoKey,
+  salt: Bytes,
+  iterations: number,
+): Promise<{ header: VaultHeaderV2; keys: Required<VaultKeys> }> {
+  const wrapped = await encryptBytes(kek, m, masterAad(salt));
+  const master = await crypto.subtle.importKey('raw', m, 'HKDF', false, ['deriveKey', 'deriveBits']);
+  const keys = await deriveUseKeys(master);
+  const verifier = await encryptBytes(keys.data, encoder.encode(VERIFIER_TEXT), VERIFIER_AAD);
+  return { header: { version: 2, salt, iterations, wrapped, keyId: keys.keyId, verifier }, keys };
+}
+
+/**
+ * Cofre v2 que adota o M de um condomínio (aparelho novo pareado, ID-037): PIN novo, salt novo, M dado.
+ * Quem chama zera `m` depois.
+ */
+export async function createVaultFromMaster(pin: string, m: Bytes): Promise<{ header: VaultHeaderV2; keys: Required<VaultKeys> }> {
+  if (m.length !== MASTER_BYTES) throw new Error('M precisa de 32 bytes');
+  const salt = randomBytes(SALT_BYTES);
+  return sealMaster(m, await deriveKek(pin, salt, KDF_ITERATIONS, ['encrypt']), salt, KDF_ITERATIONS);
+}
+
+/** keyId (16 bytes) que um M produziria, sem criar cofre. Para conferir o M recebido no pareamento. */
+export async function keyIdOfMaster(m: Bytes): Promise<Bytes> {
+  const master = await crypto.subtle.importKey('raw', m, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits(hkdf(INFO_KEY_ID), master, KEY_ID_BYTES * 8));
+}
+
+/**
+ * M em bytes para o pareamento, do lado que autoriza (A). Confere o PIN ao desembrulhar (WrongPinError se errado).
+ * Quem chama zera o resultado assim que cifrar o blob.
+ */
+export async function unwrapMasterBytes(header: VaultHeaderV2, pin: string): Promise<Bytes> {
+  const kek = await deriveKek(pin, header.salt, header.iterations, ['decrypt']);
+  try {
+    return await decryptBytes(kek, header.wrapped, masterAad(header.salt));
+  } catch {
+    throw new WrongPinError();
   }
 }
 
@@ -271,7 +310,7 @@ export async function rewrapMaster(header: VaultHeaderV2, currentPin: string, ne
   }
 }
 
-function sameBytes(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+export function sameBytes(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;

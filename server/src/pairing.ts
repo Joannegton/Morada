@@ -11,15 +11,23 @@ export const MAX_ACTIVE_PAIRINGS = 3;
 export const PAIRING_FAILURES_MAX = 5;
 export const PAIRING_CLAIMS_PER_HOUR = 10;
 /**
- * Carência de 1 h: o pareamento confirmado que B nunca retirou some (e o aparelho é revogado) 1 h depois de vencer;
- * o já entregue pode ser buscado de novo pelo mesmo aparelho por 1 h depois da primeira entrega, e então some.
+ * Carências: o pareamento confirmado que B nunca retirou some (e o aparelho é revogado) 1 h depois de vencer. O já
+ * entregue pode ser buscado de novo pelo mesmo aparelho por 10 min depois da primeira entrega, e então some: quem
+ * vazar o QR (que contém S) só consegue abrir o blob enquanto ele existir.
  */
 const GRACE = '1 hour';
+const DELIVERY_GRACE = '10 minutes';
 
 const due = (a = ''): string =>
   `((NOT ${a}confirmed AND ${a}expires_at < now())
     OR (${a}confirmed AND ${a}delivered_at IS NULL AND ${a}expires_at < now() - interval '${GRACE}')
-    OR (${a}delivered_at < now() - interval '${GRACE}'))`;
+    OR (${a}delivered_at < now() - interval '${DELIVERY_GRACE}'))`;
+
+/** Apaga o blob (M embrulhado) do que venceu ou passou da carência. O resto da linha some na limpeza. */
+const dropExpiredBlobs = (db: { query: Db['query'] }, id?: string): Promise<unknown> =>
+  id === undefined
+    ? db.query(`UPDATE pairings SET blob = NULL WHERE blob IS NOT NULL AND ${due()}`)
+    : db.query(`UPDATE pairings SET blob = NULL WHERE id = $1 AND blob IS NOT NULL AND ${due()}`, [id]);
 
 function pairingId(ctx: Ctx): string {
   const id = ctx.params.id;
@@ -120,6 +128,7 @@ export function pairingRoutes(authed: AuthedFn, journal: Journal, opts: { claims
             if (!valid) {
               // Sem lançar: o aumento de `failures` precisa ser gravado.
               await tx.query('UPDATE pairings SET failures = failures + 1 WHERE id = $1', [id]);
+              await dropExpiredBlobs(tx, id); // só a própria linha; o apagamento global é do job de limpeza
               return null;
             }
             const newId = await insertPendingDevice(tx, { condoId, tokenHash });
@@ -220,7 +229,8 @@ export function pairingRoutes(authed: AuthedFn, journal: Journal, opts: { claims
           const done = await ctx.db.query<{ blob: Uint8Array; condo_id: string; epoch: string; key_id: Uint8Array; head: string }>(
             `UPDATE pairings p SET delivered_at = coalesce(p.delivered_at, now()) FROM condos c
               WHERE p.id = $1 AND p.claimed_device = $2 AND p.confirmed AND c.id = p.condo_id
-                AND (p.delivered_at IS NULL OR p.delivered_at > now() - interval '${GRACE}')
+                AND p.blob IS NOT NULL
+                AND (p.delivered_at IS NULL OR p.delivered_at > now() - interval '${DELIVERY_GRACE}')
               RETURNING p.blob, p.condo_id, c.epoch, c.key_id, c.rev::text AS head`,
             [id, auth.deviceId],
           );
@@ -234,6 +244,7 @@ export function pairingRoutes(authed: AuthedFn, journal: Journal, opts: { claims
             });
             return;
           }
+          await dropExpiredBlobs(ctx.db, id);
           const w = await ctx.db.query('SELECT 1 FROM pairings WHERE id = $1 AND claimed_device = $2 AND NOT confirmed AND expires_at > now()', [id, auth.deviceId]);
           if (w.rows.length === 0) throw new HttpError(404, 'not_found');
           reply(ctx, journal, auth, 202, { status: 'waiting' });
@@ -257,6 +268,8 @@ const describe = (err: unknown): string => {
  * condomínio é logada (só nome e código) e não impede os outros. Devolve quantos pareamentos foram apagados.
  */
 export async function sweepPairings(db: Db, journal: Journal, log: (line: string) => void = () => {}): Promise<number> {
+  await dropExpiredBlobs(db);
+  // Aparelho entregue que nunca sincronizou, passada a carência: o resultado se perdeu ou B desistiu. Revoga também.
   const pending = await db.query<{ condo_id: string }>(`SELECT DISTINCT condo_id FROM pairings WHERE ${due()}`);
   let total = 0;
   for (const { condo_id } of pending.rows) {
@@ -265,7 +278,7 @@ export async function sweepPairings(db: Db, journal: Journal, log: (line: string
         await lockCondo(tx, condo_id);
         const devs = await tx.query<{ id: string; token_hash: Uint8Array }>(
           `SELECT d.id, d.token_hash FROM devices d JOIN pairings p ON p.claimed_device = d.id
-            WHERE p.condo_id = $1 AND ${due('p.')} AND p.delivered_at IS NULL AND d.revoked_on IS NULL
+            WHERE p.condo_id = $1 AND ${due('p.')} AND (p.delivered_at IS NULL OR NOT d.synced) AND d.revoked_on IS NULL
             FOR UPDATE OF d`,
           [condo_id],
         );

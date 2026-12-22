@@ -222,3 +222,8 @@ dialog.sheet-modal p { margin: 0; }
 .notice__undo { min-height: 48px; min-width: 88px; }
 /* Lembrete de backup (ID-004) */
 .backup-reminder { border-color: var(--warn-text); }
+
+/* Pareamento de aparelhos (ID-037) */
+.qr { width: min(100%, 20rem); height: auto; align-self: center; image-rendering: pixelated; background: #fff; border-radius: 8px; }
+.qr-text { display: block; word-break: break-all; font-size: 0.75rem; user-select: all; }
+.join-code { font-size: 2.4rem; font-weight: 700; letter-spacing: 0.12em; text-align: center; margin: 4px 0; }
