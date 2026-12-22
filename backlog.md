@@ -84,6 +84,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)
 - [x] **ID-036 App: motor de sincronização + ativação** — branch feature/id-036-motor-sync (e2e com dois navegadores fica no ID-037)
 - [x] **ID-035 App: origem da API, CSP e transporte** — branch feature/id-035-app-transporte
 - [x] **ID-034 Servidor: pareamento, recuperação, rotação e recadastro** — branch feature/id-034-servidor-pareamento
