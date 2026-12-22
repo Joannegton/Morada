@@ -117,6 +117,21 @@ export async function readMetaGroup(db: Db, prefix: 'audit' | 'quarantine' | 'pr
  * entradas, configuração e auditoria. Quarentenas (`quarantine:*`) e versões anteriores (`prev:*`) ficam: são cópias
  * de dados que este aparelho recebeu e que o usuário ainda pode querer recuperar.
  */
+/** Marcas de "fora do condomínio" que uma ativação ou entrada apaga (aviso de remoção, troca de M pendente, ativação interrompida). */
+export function clearSyncMarkers(tx: WriteTx, add: (op: Promise<unknown>) => void): void {
+  const meta = tx.objectStore('meta');
+  add(meta.delete('sync-removed'));
+  add(meta.delete('master-renewal'));
+  add(meta.delete('pending-activation'));
+}
+
+/** Quarentenas e versões anteriores recebidas de um condomínio (saem ao entrar em OUTRO condomínio; o backup as leva). */
+export function clearSyncAux(tx: WriteTx, add: (op: Promise<unknown>) => void): void {
+  const meta = tx.objectStore('meta');
+  add(meta.delete(prefixRange('quarantine')));
+  add(meta.delete(prefixRange('prev')));
+}
+
 export function clearSyncData(tx: WriteTx, add: (op: Promise<unknown>) => void): void {
   const meta = tx.objectStore('meta');
   add(tx.objectStore('sync').clear());

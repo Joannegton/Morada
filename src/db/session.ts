@@ -1,6 +1,7 @@
 import { SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError } from '../errors';
 import {
   createVault,
+  createVaultFromMaster,
   decryptBytes,
   decryptJson,
   encryptBytes,
@@ -38,7 +39,7 @@ import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
 import { exportBackup, exportUnreadableCopy } from './backup';
 import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
-import { decryptContactsLenient, rekeyAll, scan, scanUnreadable, type RekeyResult, type UnreadableRecord } from './rekey';
+import { decryptContactsLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
 import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import { parseAuditBody } from '../domain/sync-envelope';
@@ -46,7 +47,8 @@ import { abortSyncRequests } from './sync-transport';
 import { sha256, toHex } from '../crypto/keys';
 import { isAuditExpired, isPackageExpired, canPurgeSignatureLocally, signaturesLeftOrphan, type LocalPackages } from '../domain/sync-rules';
 import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normalize';
-import { auditKey, markDirty, openInfo, readMetaGroup, readSyncConfig, ridHexOf, sealInfo, type SyncTouch, type TouchSpec } from './sync-store';
+import { auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, markDirty, openInfo, readMetaGroup, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
+import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
 import { attemptPin, attemptWith, lockedUntil, type PinAttempt } from './pin';
 
@@ -632,6 +634,67 @@ export class Session {
   }
 
   /**
+   * Entrar num condomínio que já existe levando os dados deste aparelho (ID-038; também para voltar depois de
+   * restaurar backup, sair ou rotação de chave). FASE 1, só leitura: nada local é marcado nem enviado.
+   * Ordem, parando no primeiro problema sem gravar nada:
+   * 1. confere o PIN (8 ou mais dígitos), o cofre v2 e que nenhum registro está corrompido;
+   * 2. dentro da MESMA seção exclusiva: backup v3 entregue a `saveBackup` (que não pode usar esta sessão) e, em seguida,
+   *    recifragem de TUDO para o M do condomínio. A transação do cabeçalho novo grava também a `sync-config` (com
+   *    `joinReview`: o motor só lê) e a limpeza da antiga;
+   * 3. `beforeCommit` (síncrono, dentro da transação) é a última chance de cancelar ou vencer o prazo.
+   * Recusa se houver sincronização ativa de OUTRO condomínio (saia antes). Ao trocar de condomínio, quarentenas e versões
+   * anteriores do antigo saem (o backup já as levou). Os ajustes do condomínio voltam à versão sentinela, para os do
+   * condomínio vencerem. `master` não é zerado aqui.
+   */
+  async joinCondoWithData(
+    pin: string,
+    master: Bytes,
+    cfg: SyncConfig,
+    opts: { saveBackup: (backup: Blob) => Promise<void>; beforeCommit?: () => void },
+  ): Promise<void> {
+    const problem = syncPinProblem(pin);
+    if (problem) throw new UserError(`${problem} Troque o PIN em Ajustes e tente de novo.`);
+    if (this.header.version !== 2 || !this.canSync) throw new UserError('Atualize o cofre antes de entrar num condomínio.');
+    if (this.unreadableCount > 0 || (await this.migrationBlock())) throw new UserError('Repare os registros corrompidos antes de entrar num condomínio.');
+    await this.verifyPin(pin);
+    const expected = this.header;
+    // PBKDF2 (lento) antes da trava.
+    const backupKey = await createBackupKey(pin);
+    const next = await createVaultFromMaster(pin, master);
+    const sealedCfg = await sealSyncConfig(next.keys.data, cfg);
+    await this.exclusive(async () => {
+      const current = await readSyncConfig(this.db, this.key);
+      if (current && !current.suspension) {
+        throw new UserError('Este aparelho já sincroniza com um condomínio. Saia da sincronização antes de entrar de novo.');
+      }
+      const otherCondo = current !== null && current.condoId !== cfg.condoId;
+      const backup = await exportBackup(this.db, this.key, backupKey, { expected }); // recusa o que não restauraria
+      await opts.saveBackup(backup);
+      await this.rekey(
+        next,
+        false,
+        (tx, add) => {
+          clearSyncData(tx, add); // configuração e entradas do condomínio antigo, se houver
+          clearSyncMarkers(tx, add);
+          if (otherCondo) clearSyncAux(tx, add);
+          add(tx.objectStore('meta').put(sealedCfg, 'sync-config'));
+        },
+        {
+          mapSettings: (st) => {
+            const { condoDeviceId: _d, ...rest } = st;
+            void _d;
+            // O backup obrigatório já foi entregue (`saveBackup` terminou antes desta recifragem).
+            return { ...rest, condoUpdatedAt: JOIN_SETTINGS_AT, lastBackupAt: new Date().toISOString() };
+          },
+          dropAux: otherCondo,
+          ...(opts.beforeCommit && { beforeCommit: opts.beforeCommit }),
+        },
+      );
+    });
+    this.syncOn = true;
+  }
+
+  /**
    * Reparar (N13): exige o PIN e descarta os registros ilegíveis. No cofre v1 isso também conclui a migração
    * (M novo); no v2 só apaga os ilegíveis (sem M novo, sem recifrar o resto). Encomenda cuja assinatura foi
    * apagada mantém o status e ganha o evento "assinatura perdida (reparo)"; ajustes ilegíveis voltam ao padrão.
@@ -685,7 +748,12 @@ export class Session {
   }
 
   /** Dentro da fila: recifra tudo com o cofre `next` e troca a chave desta sessão só depois do commit. */
-  private async rekey(next: Awaited<ReturnType<typeof createVault>> | undefined, dropUnreadable: boolean): Promise<RekeyResult> {
+  private async rekey(
+    next: Awaited<ReturnType<typeof createVault>> | undefined,
+    dropUnreadable: boolean,
+    extra?: RekeyArgs['extra'],
+    more: Pick<RekeyArgs, 'mapSettings' | 'dropAux' | 'beforeCommit'> = {},
+  ): Promise<RekeyResult> {
     const result = await rekeyAll({
       db: this.db,
       oldKey: this.key,
@@ -693,6 +761,8 @@ export class Session {
       next,
       dropUnreadable,
       onHeaderMismatch: () => this.invalidate(),
+      ...(extra && { extra }),
+      ...more,
     });
     if (next) {
       this.key = next.keys.data;

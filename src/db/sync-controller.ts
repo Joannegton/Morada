@@ -8,6 +8,7 @@ import { startSyncScheduler } from './sync-schedule';
 import { activateSync, leaveSync, leaveSyncLocalOnly, reenrollSync, type RenewalResult, type SetupDeps } from './sync-setup';
 import { buildSyncOrigin, getSyncTransport } from './sync-transport';
 import type { ActivationReport } from './sync-local';
+import { approveJoin, readJoinReview, type JoinReviewInfo } from './sync-join-review';
 
 /**
  * Cola do app: motor + ações de ligar/sair/recadastrar para uma sessão. Só existe em build com `VITE_SYNC_ORIGIN`;
@@ -23,6 +24,12 @@ export interface SyncController {
   condoLabel(): Promise<string | null>;
   /** Adicionar aparelho: cria o pareamento (confere o PIN) e devolve o QR e os passos seguintes. */
   pair(pin: string): Promise<PairingHost>;
+  /** Depois da fase 1 da entrada com dados (ID-038): avisa as outras abas e faz o primeiro sync, que só lê. */
+  afterJoin(): void;
+  /** Entrada com dados em revisão (fase 2), ou null. */
+  joinReview(): Promise<JoinReviewInfo | null>;
+  /** "Enviar meus dados": marca o que é daqui para enviar e sincroniza. */
+  approveJoin(expected?: JoinReviewInfo['outgoing']): Promise<ActivationReport>;
   leave(pin: string): Promise<{ renewal: RenewalResult }>;
   /** Sair sem avisar o servidor (fora do ar). */
   leaveLocalOnly(pin: string): Promise<{ renewal: RenewalResult }>;
@@ -53,6 +60,17 @@ export function createSyncController(session: Session): SyncController | null {
       void engine.syncNow({ manual: true });
     },
     pair: (pin) => startPairing(session, deps, { pin }),
+    joinReview: () => readJoinReview(session),
+    async approveJoin(expected) {
+      const r = await approveJoin(session, new Date(), expected);
+      announce();
+      void engine.syncNow({ manual: true });
+      return r;
+    },
+    afterJoin() {
+      announce();
+      void engine.syncNow({ manual: true });
+    },
     async condoLabel() {
       const cfg = await session.runSync((h) => readSyncConfig(h.db, h.dataKey));
       return cfg ? condoShortId(cfg.condoId) : null;

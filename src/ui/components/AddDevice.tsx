@@ -57,7 +57,7 @@ export function AddDevice({ session, sync }: { session: Session; sync: SyncContr
   return (
     <div class="stack" data-testid="add-device">
       <h4>Adicionar aparelho</h4>
-      <p class="muted">Mostra um QR para o aparelho novo ler. Vale 5 minutos. O aparelho novo precisa estar vazio.</p>
+      <p class="muted">Mostra um QR para o aparelho novo ler. Vale 5 minutos. Se o aparelho novo já tiver dados, eles são juntados aos do condomínio.</p>
       {label && <p class="muted">Condomínio {label}</p>}
       <ConfirmWithPin
         session={session}
