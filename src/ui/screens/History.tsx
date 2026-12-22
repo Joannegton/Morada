@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { hasConflictingClosures } from '../../domain/merge';
 import { EVENT_LABEL } from '../../domain/event-label';
-import { filterHistory, listBlocks } from '../../domain/history-filter';
+import { PERIOD_LABEL, filterHistory, listBlocks, type HistoryPeriod } from '../../domain/history-filter';
 import { normalizeUnit, sameUnit, unitLabel } from '../../domain/packages';
 import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
@@ -15,6 +15,9 @@ export function History({ session }: { session: Session }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<PackageStatus | ''>('');
   const [block, setBlock] = useState('');
+  const [period, setPeriod] = useState<HistoryPeriod>('tudo');
+  const [page, setPage] = useState({ key: '', limit: PAGE });
+  const [focusId, setFocusId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [announce, setAnnounce] = useState('');
   const searchInput = useRef<HTMLInputElement>(null);
@@ -22,17 +25,41 @@ export function History({ session }: { session: Session }) {
   // Evita refazer a lista e o filtro em renders que não mudam dados nem critérios.
   const all = useMemo(() => session.list(), [session, version]);
   const blocks = useMemo(() => listBlocks(all), [all]);
-  const results = useMemo(() => filterHistory(all, { query, status, block }), [all, query, status, block]);
+  // "Hoje" vale desde a meia-noite local do momento em que a tela abriu ou os dados mudaram. Aceitável: com a tela
+  // aberta exatamente na virada da meia-noite e sem nenhuma mudança de dados, "Hoje" segue no dia anterior até a próxima.
+  const now = useMemo(() => new Date(), [version]);
+  const results = useMemo(
+    () => filterHistory(all, { query, status, block, period }, now),
+    [all, query, status, block, period, now],
+  );
+
+  // Mudou a busca ou um filtro: volta para os primeiros itens (derivado da chave, sem render extra).
+  const key = JSON.stringify([query, status, block, period]);
+  const limit = page.key === key ? page.limit : PAGE;
 
   // Anúncio com debounce: não fala a cada tecla e nunca mexe no foco.
   const total = results.length;
+  const shown = Math.min(limit, total);
   useEffect(() => {
     const t = setTimeout(() => {
       const found = total === 0 ? 'Nenhuma encomenda encontrada.' : `${total} ${total === 1 ? 'encomenda encontrada' : 'encomendas encontradas'}.`;
-      setAnnounce(total > PAGE ? `${found} Mostrando ${PAGE} de ${total}.` : found);
+      setAnnounce(total > shown ? `${found} Mostrando ${shown} de ${total}.` : found);
     }, 400);
     return () => clearTimeout(t);
-  }, [total]);
+  }, [total, shown]);
+
+  const showMore = () => {
+    const firstNew = results[shown]?.id;
+    setPage({ key, limit: shown + PAGE });
+    if (firstNew) setFocusId(firstNew);
+  };
+
+  // Depois do render com os itens novos, o foco vai para o primeiro deles.
+  useEffect(() => {
+    if (!focusId) return;
+    document.querySelector<HTMLElement>(`[data-package-id="${CSS.escape(focusId)}"]`)?.focus();
+    setFocusId(null);
+  }, [focusId, shown]);
 
   const opened = openId ? session.get(openId) : undefined;
   if (opened) {
@@ -83,12 +110,19 @@ export function History({ session }: { session: Session }) {
             </option>
           ))}
         </select>
+        <select aria-label="Período" value={period} onChange={(e) => setPeriod(e.currentTarget.value as HistoryPeriod)}>
+          {Object.entries(PERIOD_LABEL).map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
       </div>
       <p class="sr-only" role="status">
         {announce}
       </p>
       <ul class="list">
-        {results.slice(0, PAGE).map((p) => (
+        {results.slice(0, shown).map((p) => (
           <li key={p.id}>
             <button type="button" class="list__button" data-package-id={p.id} onClick={() => setOpenId(p.id)}>
               <span>
@@ -104,10 +138,15 @@ export function History({ session }: { session: Session }) {
           </li>
         ))}
       </ul>
-      {results.length > PAGE && (
-        <p class="muted center">
-          Mostrando {PAGE} de {results.length}. Refine a busca.
-        </p>
+      {total > shown && (
+        <div class="stack center">
+          <p class="muted">
+            Mostrando {shown} de {total}.
+          </p>
+          <button type="button" class="btn" onClick={showMore}>
+            Mostrar mais {PAGE}
+          </button>
+        </div>
       )}
       {results.length === 0 && (
         <p class="muted center" aria-hidden="true">

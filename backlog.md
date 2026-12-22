@@ -3,6 +3,14 @@
 Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar ou marcar itens com `[precisa de decisão]` para o pipeline pular.
 
 ## A fazer
+- [ ] **ID-052 Histórico: desempenho do filtro** — pontos levantados na revisão do ID-051:
+  - virtualizar ou paginar o DOM;
+  - índice de texto normalizado pré-computado por registro;
+  - debounce da busca;
+  - ordenação única (`session.list` × `filterHistory`);
+  - período por busca binária sobre a lista já ordenada;
+  - teste de desempenho com 20 mil registros;
+  - semeadura dos testes por backup restaurado (ver `e2e/historico-periodo.spec.ts`).
 - [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 <!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
 
@@ -21,6 +29,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - `jseq` cresce a cada evento.
 
 ## Feito
+- [x] **ID-051 Histórico: filtro por período e Mostrar mais** — branch feature/id-051-historico-periodo
 - [x] **ID-050 Histórico: trilha legível e foco acessível** — branch feature/id-050-historico-acessivel
 - [x] **ID-048 Corrigir apartamento confere a lista de aptos** — branch feature/id-048-corrigir-apto
 - [x] **ID-040 App: rotação da chave do condomínio** — branch feature/id-040-rotacao-chave (duas fases: R′ aparece antes do envio e a cada desbloqueio; M′ só vale depois do 200; cancelar consulta o servidor)
