@@ -2,6 +2,7 @@ import { UserError } from '../../errors';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { parseLabel } from '../../domain/label';
+import { decidePickupScan } from '../../domain/pickup-scan';
 import { daysWaiting, unitKey, unitLabel } from '../../domain/packages';
 import { CARRIER_LABEL } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
@@ -11,6 +12,14 @@ import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../co
 export interface PickupTarget {
   block: string;
   unit: string;
+}
+
+interface Banner {
+  n: number;
+  kind: 'ok' | 'warn';
+  text: string;
+  /** Apto da etiqueta, quando é de outro apto (para o botão "Abrir"). */
+  other?: PickupTarget;
 }
 
 export function Pickup({ session, initial }: { session: Session; initial: PickupTarget | null }) {
@@ -23,6 +32,11 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [name, setName] = useState('');
   const [hasInk, setHasInk] = useState(false);
+  // Conferência só em memória: some ao trocar de apto, entregar ou sair da tela.
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  // Resultado da última leitura (faixa sobre a câmera + aviso fora dela); `n` novo faz o leitor de tela anunciar de novo.
+  const [banner, setBanner] = useState<Banner | null>(null);
+  const bannerSeq = useRef(0);
   const padRef = useRef<SignaturePadApi | null>(null);
 
   const pending = useMemo(() => {
@@ -34,27 +48,62 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
   // Ao trocar de apartamento, todas as encomendas dele vêm marcadas.
   useEffect(() => {
     setSelected(new Set(pending.map((p) => p.id)));
+    setChecked(new Set());
   }, [target]);
+
+  // A faixa some sozinha depois de 5 s.
+  useEffect(() => {
+    if (!banner) return;
+    const t = setTimeout(() => setBanner(null), 5000);
+    return () => clearTimeout(t);
+  }, [banner]);
+
+  const show = (kind: Banner['kind'], text: string, other?: PickupTarget) =>
+    setBanner({ n: ++bannerSeq.current, kind, text, other });
 
   const choose = (t: PickupTarget) => {
     setTarget(t);
     setBlock(t.block);
     setUnit(t.unit);
     setName('');
+    setBanner(null);
     padRef.current?.clear();
   };
 
   const onScan = (text: string) => {
     const label = parseLabel(text);
-    const found = label && session.findPendingByCode(label.code);
-    if (!found) {
-      feedback('warn');
-      notify('Essa encomenda não está aguardando retirada.', 'warn');
-      return;
+    const found = label ? session.findPendingByCode(label.code) : undefined;
+    const action = decidePickupScan({ target, name, hasSignature: hasInk, checkedCount: checked.size }, found);
+    switch (action.kind) {
+      case 'not-pending':
+        feedback('warn');
+        setBanner(null);
+        notify('Essa encomenda não está aguardando retirada.', 'warn');
+        return;
+      case 'confirm': {
+        if (checked.has(action.id)) {
+          feedback('warn');
+          notify('Já conferido', 'warn');
+          return;
+        }
+        feedback('ok');
+        setChecked(new Set(checked).add(action.id));
+        const code = pending.find((p) => p.id === action.id)?.code ?? '';
+        show('ok', `${code} conferido · ${checked.size + 1} de ${pending.length}`);
+        return;
+      }
+      case 'other-unit': {
+        feedback('warn');
+        const other = { block: action.block, unit: action.unit };
+        show('warn', `Esta etiqueta é do ${unitLabel(other)}, não deste apto. Separe o pacote.`, other);
+        return;
+      }
+      case 'open':
+        feedback('ok');
+        choose({ block: action.block, unit: action.unit });
+        notify(`Abri ${unitLabel(action)}`);
+        return;
     }
-    feedback('ok');
-    setScanning(false);
-    choose({ block: found.block, unit: found.unit });
   };
 
   const confirm = async () => {
@@ -66,6 +115,7 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
     setTarget(null);
     setUnit('');
     setName('');
+    setBanner(null);
   };
 
   const toggle = (id: string) => {
@@ -95,14 +145,45 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
         <button class="btn btn--primary">Buscar</button>
       </form>
 
-      <button type="button" class="btn btn--ghost" onClick={() => setScanning(!scanning)}>
-        {scanning ? 'Fechar câmera' : 'Ou ler a etiqueta do pacote'}
+      <button type="button" class={target ? 'btn' : 'btn btn--ghost'} onClick={() => {
+          setScanning(!scanning);
+          setBanner(null);
+        }}
+      >
+        {scanning ? 'Fechar câmera' : target ? 'Conferir com a câmera' : 'Ou ler a etiqueta do pacote'}
       </button>
-      {scanning && <Scanner onScan={onScan} />}
+      {scanning && (
+        <Scanner
+          onScan={onScan}
+          flash={banner && { kind: banner.kind, n: banner.n }}
+          overlay={
+            banner && (
+              <p class={`scanner__banner scanner__banner--${banner.kind}`} aria-hidden="true">
+                {banner.kind === 'ok' ? '✓ ' : ''}
+                {banner.text}
+              </p>
+            )
+          }
+        />
+      )}
+      {scanning && banner?.other && (
+        <div key={banner.n} class="warning row" role="alert">
+          <span class="field--grow">{banner.text}</span>
+          <button type="button" class="btn btn--small" onClick={() => banner.other && choose(banner.other)}>
+            Abrir {unitLabel(banner.other)}
+          </button>
+        </div>
+      )}
 
       {target && (
         <div class="card">
           <h2>{unitLabel(target)}</h2>
+          {checked.size > 0 && (
+            <p class="muted" role="status">
+              Conferidos {checked.size} de {pending.length}
+              {checked.size === pending.length && ' · tudo conferido'}
+            </p>
+          )}
           {pending.length === 0 ? (
             <p class="muted">Nenhuma encomenda aguardando para este apartamento.</p>
           ) : (
@@ -114,6 +195,7 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
                       <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggle(p.id)} />
                       <span>
                         <strong>{p.code}</strong> <span class="tag">{CARRIER_LABEL[p.carrier]}</span>
+                        {checked.has(p.id) && <span class="tag tag--ok">✓ Conferido</span>}
                         <br />
                         <small class="muted">
                           {p.recipientName && `${p.recipientName} · `}chegou {formatDateTime(p.receivedAt)}
@@ -136,7 +218,11 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
                 onClick={confirm}
                 disabled={selected.size === 0 || !name.trim() || !hasInk}
               >
-                Confirmar retirada ({selected.size})
+                Confirmar retirada (
+                {checked.size > 0 && checked.size < pending.length
+                  ? `${checked.size} de ${pending.length} conferidos`
+                  : selected.size}
+                )
               </AsyncButton>
             </>
           )}
