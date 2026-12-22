@@ -61,6 +61,12 @@ export interface Settings {
   lastBackupAt?: string;
   /** Aptos válidos do condomínio, como "BLOCO|APTO" (só números, nenhum dado de morador). Ausente = sem lista. */
   unitList?: string[];
+  /**
+   * Identidade da versão dos ajustes do condomínio (retenção, trava, lista de aptos) para a sincronização:
+   * quando foi editada e por qual aparelho (ausente = este aparelho). Sem sincronização, não é usada.
+   */
+  condoUpdatedAt?: string;
+  condoDeviceId?: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {

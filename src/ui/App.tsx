@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { shouldLockAfterBackground, shouldLockForInactivity } from '../domain/autolock';
-import { browserCoordinator } from '../db/coordination';
+import { browserCoordinator, type VaultChange } from '../db/coordination';
 import { readVaultHeader, watchClose, type Db } from '../db/database';
 import { migrateVault } from '../db/migration';
 import { Session } from '../db/session';
+import { createSyncController } from '../db/sync-controller';
+import { applyPendingRenewal } from '../db/sync-setup';
+import { resumeSyncRequests } from '../db/sync-transport';
 import type { VaultKeys } from '../crypto/vault';
 import { VaultChangedError } from '../errors';
 import { ToastProvider, useNotify } from './common';
@@ -48,13 +51,17 @@ function Root({ db }: { db: Db }) {
     reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
   }, [reset]);
 
-  const onKey = async (key: VaultKeys) => {
+  const onKey = async (key: VaultKeys, pin?: string) => {
     // Migração transparente do cofre v1 para o v2 no primeiro desbloqueio depois da atualização.
     const migration = await migrateVault(db, key);
     if (migration.status === 'migrated' && migration.droppedContacts > 0) {
       notify(`${migration.droppedContacts} telefones ilegíveis foram descartados.`, 'error');
     }
+    resumeSyncRequests(); // o bloqueio anterior fechou o transporte; a sessão nova reabre
     const session = await Session.open(db, migration.keys);
+    if (pin !== undefined && (await applyPendingRenewal(session, pin)) === 'blocked') {
+      notify('Troca de chave pendente: repare os registros corrompidos em Ajustes.', 'error');
+    }
     if (session.unreadableCount > 0) {
       notify(`Há ${session.unreadableCount} registros corrompidos. Veja em Ajustes.`, 'error');
     }
@@ -77,8 +84,13 @@ function Root({ db }: { db: Db }) {
 
   // Outra janela trocou o PIN, restaurou ou apagou: com sessão aberta, bloqueia antes de gravar de novo;
   // na tela de PIN/setup só relê o estado (apagado -> setup, criado -> PIN).
-  const changedElsewhere = useCallback(() => {
+  const changedElsewhere = useCallback((change?: VaultChange) => {
     const current = phaseRef.current;
+    if (change === 'data-changed') {
+      // O motor de outra aba gravou dados: só recarrega, sem bloquear.
+      if (current.name === 'operator' || current.name === 'ready') current.session.refresh().catch(() => undefined);
+      return;
+    }
     if (current.name === 'operator' || current.name === 'ready') {
       lock();
       notify('O app foi alterado em outra janela. Entre de novo.', 'error');
@@ -176,6 +188,8 @@ function Main({
 }) {
   const [tab, setTab] = useState<Tab>('receber');
   const [pickupTarget, setPickupTarget] = useState<PickupTarget | null>(null);
+  const sync = useMemo(() => createSyncController(session), [session]);
+  useEffect(() => sync?.start(), [sync]);
 
   return (
     <div class="app">
@@ -200,7 +214,7 @@ function Main({
         )}
         {tab === 'historico' && <History session={session} />}
         {tab === 'ajustes' && (
-          <Settings session={session} db={db} onLock={onLock} onWiped={onLock} onChangeOperator={onChangeOperator} />
+          <Settings session={session} db={db} sync={sync} onLock={onLock} onWiped={onLock} onChangeOperator={onChangeOperator} />
         )}
       </main>
       <nav class="tabbar">

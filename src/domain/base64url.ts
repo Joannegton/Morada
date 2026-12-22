@@ -16,7 +16,7 @@ export function toBase64Url(bytes: Uint8Array): string {
 }
 
 /** Leitura estrita: só devolve bytes se o texto for exatamente a forma canônica (sem preenchimento, sem bits sobrando). */
-export function fromBase64Url(text: string): Uint8Array | null {
+export function fromBase64Url(text: string): Uint8Array<ArrayBuffer> | null {
   if (typeof text !== 'string' || text.length % 4 === 1) return null;
   const out: number[] = [];
   let acc = 0;
@@ -34,4 +34,24 @@ export function fromBase64Url(text: string): Uint8Array | null {
   }
   if (acc !== 0) return null;
   return Uint8Array.from(out);
+}
+
+/** base64 padrão (com `=`), como o servidor envia e recebe os blobs. */
+export function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/** Inverso de `toBase64`; null se não for base64 padrão válido. */
+export function fromBase64(text: string): Uint8Array<ArrayBuffer> | null {
+  if (typeof text !== 'string' || text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return null;
+  try {
+    const bin = atob(text);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
 }

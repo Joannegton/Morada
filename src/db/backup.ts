@@ -1,4 +1,5 @@
 import { UserError, VaultChangedError } from '../errors';
+import { UUID_RE } from '../domain/uuid';
 import { openBackupKey, WRAPPED_BACKUP_KEY_BYTES, type BackupKeyHeader } from '../crypto/backup-key';
 import {
   createVault,
@@ -138,7 +139,6 @@ function de(r: unknown, maxData?: number): StoredRecord {
   return { id, iv: ivBytes, data: dataBytes.buffer };
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Contato: id UUID minúsculo e tamanho limitado (tag GCM de 16 bytes + ao menos 1 byte). */
 function deContact(r: unknown): StoredRecord {

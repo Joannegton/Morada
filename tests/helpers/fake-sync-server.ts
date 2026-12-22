@@ -1,0 +1,378 @@
+/**
+ * Servidor de sincronização falso, em memória, para Vitest (como `fetchImpl`) e para o Playwright (`page.route`,
+ * via `handleSyncRequest`). Só usa Web Crypto, `btoa`/`atob` e `Response`: roda em Node e no navegador.
+ * Segue o contrato de docs/arquitetura-sync.md: enroll (201), reenroll, push/pull com rev, epoch, 410, key_mismatch,
+ * 401/403 e `jseq`. Os botões (`restore`, `revoke`, `failNext`...) provocam as situações difíceis.
+ */
+
+export interface FakeRequest {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  headers: Record<string, string>;
+  body: string | null;
+}
+
+export interface FakeResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+interface Rec {
+  rev: number;
+  blob: string;
+  deleted: boolean;
+}
+
+interface Dev {
+  id: string;
+  revoked?: { reason: string; on: string };
+  gone?: boolean;
+  label?: string;
+}
+
+const hex = (b: Uint8Array): string => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+function b64Decode(text: string): Uint8Array | null {
+  if (typeof text !== 'string' || !/^[A-Za-z0-9_+/-]+={0,2}$/.test(text)) return null;
+  const std = text.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = std + '='.repeat((4 - (std.length % 4)) % 4);
+  try {
+    return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+const b64url = (b: Uint8Array): string => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const sha256Hex = async (b: Uint8Array): Promise<string> => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', b as BufferSource)));
+
+export interface FakeSyncServer {
+  origin: string;
+  fetch: typeof fetch;
+  handle(req: FakeRequest): Promise<FakeResponse>;
+  /** Todas as requisições recebidas (método e caminho), para provar "nenhuma requisição". */
+  requests: { method: string; path: string }[];
+  addEnrollCode(code: string): void;
+  addReenrollCode(code: string): void;
+  /** Registra um aparelho já aprovado e devolve o token (para montar o segundo aparelho nos testes). */
+  addDevice(): Promise<{ deviceId: string; token: string }>;
+  condoId(): string | null;
+  epoch(): string;
+  head(): number;
+  jseq(): number;
+  keyId(): string | null;
+  records(): Map<string, Rec>;
+  /** Servidor restaurado: epoch novo, aparelhos revogados com `reason=restore`, registros e diário voltam ao retrato. */
+  restore(snapshot?: Snapshot): void;
+  snapshot(): Snapshot;
+  revoke(deviceId: string, reason?: string): void;
+  forget(deviceId: string): void;
+  setJseq(n: number): void;
+  /** Próximas N respostas autenticadas são 503. */
+  failNext(n: number): void;
+  /** Próximo pull devolve 410 `resync_required`. */
+  forceResync(): void;
+  /** Próxima(s) resposta(s) autenticada(s): `key_mismatch`. `newEpoch` troca o epoch junto (rotação). */
+  forceKeyMismatch(opts?: { newEpoch?: boolean; times?: number }): void;
+  /** Epoch novo sem revogar ninguém (backup restaurado com aparelhos ainda válidos); `wipe` esvazia os registros. */
+  changeEpoch(opts?: { wipe?: boolean }): void;
+  /** Próximos N itens de push voltam `rejected`. */
+  rejectPushItems(n: number): void;
+  /** Grava direto um registro (como se outro aparelho o tivesse enviado) e devolve a rev. */
+  inject(rid: string, blobB64: string, deleted?: boolean): number;
+  /** Limita as páginas do pull (força `hasMore`). */
+  setPageSize(n: number): void;
+  /** Cada pull e push responde com um epoch novo (servidor instável). */
+  flipEpochOnPull(on: boolean): void;
+  /** A próxima requisição é processada, mas a resposta se perde (a rede cai antes de chegar). */
+  loseNextResponse(): void;
+  /** Servidor atrás do cursor, mesmo epoch (disco restaurado): registros e head voltam a zero. */
+  rewind(): void;
+  /** Respostas 401 falsas por N requisições (sem remover o aparelho). */
+  forceUnauthorized(times: number): void;
+  deviceLabel(deviceId: string): string | undefined;
+  activeDevices(): number;
+}
+
+export interface Snapshot {
+  records: [string, Rec][];
+  head: number;
+  jseq: number;
+}
+
+let counter = 0;
+const uuid = (): string => crypto.randomUUID();
+
+export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServer {
+  let condo: { id: string; keyId: string; epoch: string } | null = null;
+  let head = 0;
+  let jseq = 0;
+  let records = new Map<string, Rec>();
+  const devices = new Map<string, Dev>(); // chave: hash do token em hex
+  const enrollCodes = new Set<string>();
+  const reenrollCodes = new Set<string>();
+  const requests: { method: string; path: string }[] = [];
+  let failures = 0;
+  let resync = false;
+  let mismatch: { newEpoch: boolean; times: number } | null = null;
+  let unauthorized = 0;
+  let rejectItems = 0;
+  let loseNext = false;
+  let flipEpoch = false;
+  let pageSize = 1000;
+  const enrolled = new Map<string, { code: string; keyId: string; condoId: string; deviceId: string }>();
+
+  const json = (status: number, body: unknown, extra: Record<string, string> = {}): FakeResponse => ({
+    status,
+    headers: { 'content-type': 'application/json', ...extra },
+    body: JSON.stringify(body),
+  });
+  const err = (status: number, error: string, more: Record<string, unknown> = {}, extra: Record<string, string> = {}): FakeResponse =>
+    json(status, { error, ...more }, extra);
+  const stateHeaders = (): Record<string, string> => ({ 'x-epoch': condo?.epoch ?? uuid(), 'x-head': String(head), 'x-jseq': String(jseq) });
+  const today = (): string => new Date().toISOString().slice(0, 10);
+
+  async function authenticate(req: FakeRequest): Promise<{ dev: Dev } | { fail: FakeResponse }> {
+    const m = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '');
+    const token = m ? b64Decode(m[1]!) : null;
+    if (!token || !condo) return { fail: err(401, 'unauthorized') };
+    const dev = devices.get(await sha256Hex(token));
+    if (!dev || dev.gone) return { fail: err(401, 'unauthorized') };
+    if (unauthorized > 0) {
+      unauthorized--;
+      return { fail: err(401, 'unauthorized') };
+    }
+    if (dev.revoked) return { fail: err(403, 'revoked', { reason: dev.revoked.reason, on: dev.revoked.on }, stateHeaders()) };
+    if (failures > 0) {
+      failures--;
+      return { fail: err(503, 'unavailable') };
+    }
+    const sent = req.headers['x-key-id'];
+    if (mismatch && mismatch.times > 0) {
+      mismatch.times--;
+      if (mismatch.newEpoch) condo.epoch = uuid();
+      return { fail: err(409, 'key_mismatch', { epoch: condo.epoch, head }, stateHeaders()) };
+    }
+    const sentBytes = sent ? b64Decode(sent) : null;
+    if (sent && (!sentBytes || b64url(sentBytes) !== condo.keyId)) return { fail: err(409, 'key_mismatch', { epoch: condo.epoch, head }, stateHeaders()) };
+    return { dev };
+  }
+
+  function parseBody(req: FakeRequest): Record<string, unknown> | null {
+    try {
+      const v = JSON.parse(req.body ?? '') as unknown;
+      return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function newDevice(tokenHash: Uint8Array): Promise<Dev> {
+    const dev: Dev = { id: uuid() };
+    devices.set(hex(tokenHash), dev);
+    jseq++;
+    return dev;
+  }
+
+  async function handle(req: FakeRequest): Promise<FakeResponse> {
+    requests.push({ method: req.method, path: req.path });
+    const path = req.path;
+
+    if (req.method === 'POST' && path === '/v1/condos') {
+      const b = parseBody(req);
+      const keyId = typeof b?.keyId === 'string' ? b64Decode(b.keyId) : null;
+      const tokenHash = typeof b?.tokenHash === 'string' ? b64Decode(b.tokenHash) : null;
+      if (!b || typeof b.enrollCode !== 'string' || keyId?.length !== 16 || tokenHash?.length !== 32) return err(400, 'bad_request');
+      // Repetição idempotente (como o servidor real): mesmo tokenHash + keyId + código já consumido do criador.
+      const prior = enrolled.get(hex(tokenHash));
+      if (prior && prior.code === b.enrollCode && prior.keyId === b64url(keyId) && condo?.id === prior.condoId) {
+        return json(201, { condoId: prior.condoId, deviceId: prior.deviceId, epoch: condo.epoch });
+      }
+      if (!enrollCodes.delete(b.enrollCode)) return err(404, 'not_found');
+      condo = { id: uuid(), keyId: b64url(keyId), epoch: uuid() };
+      records = new Map();
+      devices.clear();
+      head = 0;
+      jseq = 0;
+      const dev = await newDevice(tokenHash);
+      enrolled.set(hex(tokenHash), { code: b.enrollCode, keyId: b64url(keyId), condoId: condo.id, deviceId: dev.id });
+      return json(201, { condoId: condo.id, deviceId: dev.id, epoch: condo.epoch });
+    }
+
+    const re = /^\/v1\/condos\/([0-9a-f-]{36})\/reenroll$/.exec(path);
+    if (req.method === 'POST' && re) {
+      const b = parseBody(req);
+      const keyId = typeof b?.keyId === 'string' ? b64Decode(b.keyId) : null;
+      const tokenHash = typeof b?.tokenHash === 'string' ? b64Decode(b.tokenHash) : null;
+      if (!b || typeof b.code !== 'string' || keyId?.length !== 16 || tokenHash?.length !== 32) return err(400, 'bad_request');
+      if (!condo || condo.id !== re[1] || !reenrollCodes.has(b.code)) return err(404, 'not_found');
+      if ([...devices.values()].some((d) => !d.revoked && !d.gone)) return err(409, 'devices_active');
+      reenrollCodes.delete(b.code);
+      if (b64url(keyId) !== condo.keyId) {
+        records = new Map();
+        head = 0;
+        condo.keyId = b64url(keyId);
+        condo.epoch = uuid();
+      }
+      const dev = await newDevice(tokenHash);
+      return json(201, { deviceId: dev.id, epoch: condo.epoch });
+    }
+
+    const a = await authenticate(req);
+    if ('fail' in a) return a.fail;
+    const { dev } = a;
+    if (flipEpoch && (path === '/v1/sync/pull' || path === '/v1/sync/push')) condo!.epoch = uuid();
+    const sh = stateHeaders();
+
+    if (path === '/v1/devices/me' && req.method === 'PUT') {
+      const b = parseBody(req);
+      if (!b || typeof b.label !== 'string' || !b64Decode(b.label)) return err(400, 'bad_request', {}, sh);
+      dev.label = b.label;
+      return { status: 204, headers: sh, body: '' };
+    }
+    if (path === '/v1/devices/me' && req.method === 'DELETE') {
+      dev.gone = true;
+      jseq++;
+      return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
+    }
+
+    if (path === '/v1/sync/pull' && req.method === 'GET') {
+      if (resync) {
+        resync = false;
+        return err(410, 'resync_required', { epoch: condo!.epoch, head }, sh);
+      }
+      const since = Number(req.query.get('since') ?? '0');
+      const limit = Math.min(Number(req.query.get('limit') ?? '500'), 1000, pageSize);
+      const all = [...records.entries()].filter(([, r]) => r.rev > since).sort((x, y) => x[1].rev - y[1].rev);
+      const page = all.slice(0, limit);
+      const hasMore = all.length > page.length;
+      // Como o servidor real: `next` é a última rev entregue (ou o próprio since, em página vazia).
+      const next = page.length > 0 ? page[page.length - 1]![1].rev : since;
+      const changes = page.map(([rid, r]) => ({ rid, rev: r.rev, blob: r.blob, deleted: r.deleted }));
+      return json(200, { changes, next, hasMore, epoch: condo!.epoch, head, jseq }, sh);
+    }
+
+    if (path === '/v1/sync/push' && req.method === 'POST') {
+      const b = parseBody(req);
+      if (!b || !Array.isArray(b.changes) || b.changes.length < 1 || b.changes.length > 100) return err(400, 'bad_request', {}, sh);
+      const results: unknown[] = [];
+      for (const raw of b.changes as Record<string, unknown>[]) {
+        const rid = String(raw.rid);
+        const baseRev = raw.baseRev;
+        const blob = raw.blob;
+        const deleted = raw.deleted === true;
+        const bytes = typeof blob === 'string' ? b64Decode(blob) : null;
+        if (!/^[0-9a-f]{32}$/.test(rid) || typeof baseRev !== 'number' || !Number.isInteger(baseRev) || baseRev < 0 || !bytes || (deleted && bytes.length !== 284) || (!deleted && bytes.length === 284)) {
+          results.push({ rid, status: 'rejected', reason: 'invalid' });
+          continue;
+        }
+        if (rejectItems > 0) {
+          rejectItems--;
+          results.push({ rid, status: 'rejected', reason: 'invalid' });
+          continue;
+        }
+        const cur = records.get(rid);
+        if (cur ? cur.rev !== baseRev : baseRev > 0) {
+          results.push({ rid, status: 'conflict', current: cur ? { rev: cur.rev, blob: cur.blob, deleted: cur.deleted } : null });
+          continue;
+        }
+        head++;
+        jseq++;
+        records.set(rid, { rev: head, blob: blob as string, deleted });
+        results.push({ rid, status: 'ok', rev: head });
+      }
+      return json(200, { results, epoch: condo!.epoch, head, jseq }, stateHeaders());
+    }
+
+    return err(404, 'not_found', {}, sh);
+  }
+
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url);
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((v, k) => (headers[k.toLowerCase()] = v));
+    const out = await handle({
+      method: (init?.method ?? 'GET').toUpperCase(),
+      path: url.pathname,
+      query: url.searchParams,
+      headers,
+      body: typeof init?.body === 'string' ? init.body : null,
+    });
+    if (loseNext) {
+      loseNext = false;
+      throw new TypeError('network error');
+    }
+    return new Response(out.status === 204 ? null : out.body, { status: out.status, headers: out.headers });
+  };
+
+  return {
+    origin,
+    fetch: fakeFetch,
+    handle,
+    requests,
+    addEnrollCode: (c) => void enrollCodes.add(c),
+    addReenrollCode: (c) => void reenrollCodes.add(c),
+    async addDevice() {
+      const raw = crypto.getRandomValues(new Uint8Array(32));
+      const dev = await newDevice(new Uint8Array(await crypto.subtle.digest('SHA-256', raw as BufferSource)));
+      return { deviceId: dev.id, token: b64url(raw) };
+    },
+    condoId: () => condo?.id ?? null,
+    epoch: () => condo?.epoch ?? '',
+    head: () => head,
+    jseq: () => jseq,
+    keyId: () => condo?.keyId ?? null,
+    records: () => records,
+    snapshot: () => ({ records: [...records.entries()].map(([k, v]) => [k, { ...v }] as [string, Rec]), head, jseq }),
+    restore(s) {
+      if (!condo) return;
+      condo.epoch = uuid();
+      if (s) {
+        records = new Map(s.records.map(([k, v]) => [k, { ...v }]));
+        head = s.head;
+        jseq = s.jseq;
+      }
+      for (const d of devices.values()) if (!d.gone) d.revoked = { reason: 'restore', on: today() };
+    },
+    revoke(id, reason = 'revoked') {
+      for (const d of devices.values()) if (d.id === id) d.revoked = { reason, on: today() };
+      jseq++;
+    },
+    forget(id) {
+      for (const d of devices.values()) if (d.id === id) d.gone = true;
+    },
+    setJseq: (n) => void (jseq = n),
+    failNext: (n) => void (failures = n),
+    forceResync: () => void (resync = true),
+    forceKeyMismatch: (o = {}) => void (mismatch = { newEpoch: o.newEpoch === true, times: o.times ?? 1 }),
+    changeEpoch(o = {}) {
+      if (!condo) return;
+      condo.epoch = uuid();
+      if (o.wipe) {
+        records = new Map();
+        head = 0;
+      }
+    },
+    inject(rid, blobB64, deleted = false) {
+      head++;
+      jseq++;
+      records.set(rid, { rev: head, blob: blobB64, deleted });
+      return head;
+    },
+    setPageSize: (n) => void (pageSize = n),
+    flipEpochOnPull: (on) => void (flipEpoch = on),
+    loseNextResponse: () => void (loseNext = true),
+    rewind() {
+      records = new Map();
+      head = 0;
+    },
+    rejectPushItems: (n) => void (rejectItems = n),
+    forceUnauthorized: (n) => void (unauthorized = n),
+    deviceLabel: (id) => [...devices.values()].find((d) => d.id === id)?.label,
+    activeDevices: () => [...devices.values()].filter((d) => !d.revoked && !d.gone).length,
+  };
+}
+
+/** Texto único por chamada (bancos diferentes por teste). */
+export const uniqueName = (prefix: string): string => `${prefix}-${++counter}`;

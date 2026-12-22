@@ -135,7 +135,10 @@ export function parsePullResponse(body: unknown, since: number): PullResponse | 
     out.push({ rid: c.rid, rev: c.rev, blob: c.blob, deleted: c.deleted });
   }
   // `next` nunca fica antes da última rev entregue nem passa do head; com mais páginas, o cursor avança.
-  if (next < last || next > head) return null;
+  // Exceção: servidor atrás do cursor (backup restaurado). O servidor real devolve página vazia com `next` = since e
+  // `head` < since. O motor trata como resync.
+  const behind = changes.length === 0 && !hasMore && head < since && next === since;
+  if (!behind && (next < last || next > head)) return null;
   if (hasMore && next <= since) return null;
   return { changes: out, next, hasMore, epoch, head, jseq };
 }

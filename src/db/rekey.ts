@@ -217,6 +217,23 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     for (const g of s.signatures) signatures.push({ id: g.id, ...(await encryptBytes(newKey, g.bytes, sigContext(g.id))) });
     for (const c of s.contacts) contacts.push(await seal(newKey, c.id, contactContext(c.id), c));
   }
+  // Quarentenas e versões anteriores da sincronização (`meta['quarantine:*'|'prev:*']`) sobrevivem à troca de M:
+  // o contexto de cada uma é a própria chave. As ilegíveis são descartadas.
+  const aux: { key: string; rec: StoredRecord }[] = [];
+  if (!inPlace) {
+    for (const p of ['quarantine', 'prev']) {
+      const range = IDBKeyRange.bound(`${p}:`, `${p};`);
+      const keys = (await a.db.getAllKeys('meta', range)) as string[];
+      const vals = (await a.db.getAll('meta', range)) as StoredRecord[];
+      for (const [i, k] of keys.entries()) {
+        try {
+          aux.push({ key: k, rec: await seal(newKey, vals[i]!.id, k, await decryptJson<unknown>(a.oldKey, vals[i]!, k)) });
+        } catch {
+          // ilegível: não é regravada (fica de fora da lista) e a chave antiga some na troca
+        }
+      }
+    }
+  }
   const settingsLost = s.unreadable.some((u) => u.store === 'settings');
   const settings = s.settings ?? { ...DEFAULT_SETTINGS };
   const sealedSettings =
@@ -239,6 +256,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
       const meta = tx.objectStore('meta');
       if (a.next) add(meta.put(a.next.header, 'vault'));
       if (sealedSettings) add(meta.put(sealedSettings, 'settings'));
+      for (const x of aux) add(meta.put(x.rec, x.key as never));
       add(meta.delete('migrationBlocked'));
       packages.forEach((p, i) => {
         if (!inPlace || entries[i]!.changed) add(tx.objectStore('packages').put(p.stored));

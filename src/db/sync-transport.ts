@@ -71,10 +71,12 @@ export interface ApiRequest {
   body?: unknown;
   token?: string;
   keyId?: string;
+  /** Status de sucesso aceitos (padrão 200 e 204). O 201 só vale onde a rota o define (criar condomínio, recadastro). */
+  accept?: readonly (200 | 201 | 204)[];
 }
 
 export interface ApiResponse {
-  status: 200 | 204;
+  status: 200 | 201 | 204;
   /** Corpo JSON já parseado, mas ainda não validado no formato da rota. `null` no 204. */
   body: unknown;
   /** `X-Jseq` da resposta, se veio e é válido. */
@@ -278,7 +280,8 @@ export function createSyncTransport(options: SyncTransportOptions): SyncTranspor
       tick();
       if (res.redirected || res.type === 'opaqueredirect' || (res.url !== '' && new URL(res.url).origin !== origin)) throw new SyncTransientError();
 
-      const ok = res.status === 200 || res.status === 204;
+      const accepted = req.accept ?? [200, 204];
+      const ok = (accepted as readonly number[]).includes(res.status);
       let text: string;
       try {
         text = await readBody(res, ok ? maxBytes : MAX_ERROR_BODY_BYTES, signal, tick, abortErr);
@@ -307,7 +310,7 @@ export function createSyncTransport(options: SyncTransportOptions): SyncTranspor
         if (!isJson(res)) throw new SyncTransientError();
         const body = parseJson(text);
         if (body === undefined) throw new SyncTransientError();
-        result = { status: 200, body, jseq, epoch: epochHeader, head };
+        result = { status: res.status as 200 | 201, body, jseq, epoch: epochHeader, head };
       }
       // Última conferência: um bloqueio durante o processamento também descarta o resultado.
       if (stale()) throw new SyncAbortedError();
@@ -322,7 +325,10 @@ export function createSyncTransport(options: SyncTransportOptions): SyncTranspor
   /** `X-Jseq` e `jseq` do corpo, se os dois vierem, precisam concordar. */
   function jseqOf(res: ApiResponse, bodyJseq: number | null): number | null {
     if (bodyJseq !== null && res.jseq !== null && bodyJseq !== res.jseq) throw new SyncTransientError();
-    return res.jseq ?? bodyJseq;
+    const out = res.jseq ?? bodyJseq;
+    // Toda resposta autenticada de sync traz o `jseq` (R3): sem ele não dá para vigiar o diário, e a resposta não vale.
+    if (out === null) throw new SyncTransientError();
+    return out;
   }
 
   return {
