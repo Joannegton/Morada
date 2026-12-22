@@ -71,12 +71,20 @@ export interface ApiRequest {
   body?: unknown;
   token?: string;
   keyId?: string;
-  /** Status de sucesso aceitos (padrão 200 e 204). O 201 só vale onde a rota o define (criar condomínio, recadastro). */
-  accept?: readonly (200 | 201 | 204)[];
+  /**
+   * Status de sucesso aceitos (padrão 200 e 204). O 201 só vale onde a rota o define (criar condomínio, recadastro,
+   * criar pareamento); o 202 só em `GET /v1/pairings/:id/result` (ainda aguardando a confirmação).
+   */
+  accept?: readonly (200 | 201 | 202 | 204)[];
+  /**
+   * Pedido que sobrevive ao `abortAll` (e usa `keepalive`): só para avisar o servidor de que algo foi cancelado no instante
+   * do bloqueio ("Não fui eu" ao bloquear). Já nasce recusado se o transporte estiver fechado.
+   */
+  detached?: boolean;
 }
 
 export interface ApiResponse {
-  status: 200 | 201 | 204;
+  status: 200 | 201 | 202 | 204;
   /** Corpo JSON já parseado, mas ainda não validado no formato da rota. `null` no 204. */
   body: unknown;
   /** `X-Jseq` da resposta, se veio e é válido. */
@@ -243,11 +251,12 @@ export function createSyncTransport(options: SyncTransportOptions): SyncTranspor
     if (closed) throw new SyncAbortedError();
     const gen = generation;
     const controller = new AbortController();
-    inFlight.add(controller);
+    const detached = req.detached === true;
+    if (!detached) inFlight.add(controller);
     let timedOut = false;
     // Só o abortAll (bloqueio) é abort "de verdade"; estouro de tempo é falha transitória.
     const abortErr = (): Error => (timedOut ? new SyncTransientError() : new SyncAbortedError());
-    const stale = (): boolean => gen !== generation;
+    const stale = (): boolean => !detached && gen !== generation;
     const expire = (): void => {
       timedOut = true;
       controller.abort();
@@ -270,10 +279,11 @@ export function createSyncTransport(options: SyncTransportOptions): SyncTranspor
           credentials: 'omit',
           cache: 'no-store',
           referrerPolicy: 'no-referrer',
+          ...(detached && { keepalive: true }),
           signal,
         });
       } catch {
-        throw stale() || (signal.aborted && !timedOut) ? new SyncAbortedError() : new SyncTransientError();
+        throw stale() || (signal.aborted && !timedOut && !detached) ? new SyncAbortedError() : new SyncTransientError();
       }
       if (stale()) throw new SyncAbortedError();
       if (signal.aborted) throw abortErr();
@@ -310,7 +320,7 @@ export function createSyncTransport(options: SyncTransportOptions): SyncTranspor
         if (!isJson(res)) throw new SyncTransientError();
         const body = parseJson(text);
         if (body === undefined) throw new SyncTransientError();
-        result = { status: res.status as 200 | 201, body, jseq, epoch: epochHeader, head };
+        result = { status: res.status as 200 | 201 | 202, body, jseq, epoch: epochHeader, head };
       }
       // Última conferência: um bloqueio durante o processamento também descarta o resultado.
       if (stale()) throw new SyncAbortedError();

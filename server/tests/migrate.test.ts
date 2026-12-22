@@ -25,14 +25,14 @@ async function tables(db: ReturnType<typeof createPgliteDb>): Promise<string[]> 
 test('migrations reais aplicam o esquema completo da seção 4.1', async () => {
   const db = createPgliteDb();
   try {
-    assert.deepEqual(await runMigrations(db, REAL_DIR), [1, 2, 3, 4]);
+    assert.deepEqual(await runMigrations(db, REAL_DIR), [1, 2, 3, 4, 5]);
     assert.deepEqual(await tables(db), ['cli_codes', 'condos', 'devices', 'pairings', 'records', 'schema_migrations', 'security_events']);
     const idx = await db.query('SELECT 1 FROM pg_indexes WHERE indexname = $1', ['records_by_rev']);
     assert.equal(idx.rows.length, 1);
     const gc = await db.query('SELECT 1 FROM pg_indexes WHERE indexname = $1', ['records_gc']);
     assert.equal(gc.rows.length, 1);
     const v = await db.query<{ version: number }>('SELECT version FROM schema_migrations');
-    assert.deepEqual(v.rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+    assert.deepEqual(v.rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }]);
     // Constraints do desenho valem de fato.
     await assert.rejects(
       db.query("INSERT INTO condos (id, key_id) VALUES (gen_random_uuid(), '\\x00'::bytea)"),
@@ -49,7 +49,7 @@ test('idempotência: rodar de novo não aplica nada', async () => {
     await runMigrations(db, REAL_DIR);
     assert.deepEqual(await runMigrations(db, REAL_DIR), []);
     const v = await db.query('SELECT version FROM schema_migrations');
-    assert.equal(v.rows.length, 4);
+    assert.equal(v.rows.length, 5);
   } finally {
     await db.close();
   }

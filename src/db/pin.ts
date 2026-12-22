@@ -1,5 +1,5 @@
 import { UserError } from '../errors';
-import { openVault, WrongPinError, type VaultKeys } from '../crypto/vault';
+import { openVault, WrongPinError, type VaultHeader, type VaultKeys } from '../crypto/vault';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { lockoutDelayMs, readLockout, readVaultHeader, writeLockout, type Db, type LockoutState } from './database';
 
@@ -27,6 +27,21 @@ export async function attemptPin(
   now: () => number = Date.now,
   coord: TabCoordinator = browserCoordinator(),
 ): Promise<PinAttempt> {
+  const r = await attemptWith(db, pin, openVault, now, coord);
+  return r.ok ? { ok: true, key: r.value } : r;
+}
+
+/**
+ * Mesmo bloqueio progressivo, mas com o que fazer com o PIN à escolha (`open` lança WrongPinError se errado). Serve para
+ * quem precisa do resultado da própria derivação (ex.: M para o pareamento) sem derivar o PBKDF2 duas vezes.
+ */
+export async function attemptWith<T>(
+  db: Db,
+  pin: string,
+  open: (pin: string, header: VaultHeader) => Promise<T>,
+  now: () => number = Date.now,
+  coord: TabCoordinator = browserCoordinator(),
+): Promise<{ ok: true; value: T } | Exclude<PinAttempt, { ok: true }>> {
   // Só a reserva (ler/gravar bloqueio) fica na trava entre abas; o PBKDF2 roda fora dela.
   const reserved = await serialized(db, () => coord.withWriteLock(async () => {
     const state = await readLockout(db);
@@ -45,9 +60,9 @@ export async function attemptPin(
   if (reserved.locked) return { ok: false, reason: 'locked', lockedUntil: reserved.lockedUntil };
 
   try {
-    const key = await openVault(pin, reserved.header);
+    const value = await open(pin, reserved.header);
     await resetLockout(db, coord);
-    return { ok: true, key };
+    return { ok: true, value };
   } catch (e) {
     if (!(e instanceof WrongPinError)) {
       // Falha interna (não é PIN errado): devolve só a falha que esta tentativa reservou.

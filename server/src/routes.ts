@@ -151,7 +151,8 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
         await ctx.db.transaction(async (tx) => {
           await lockCondo(tx, auth.condoId);
           await assertActorActive(tx, auth.deviceId);
-          await tx.query('UPDATE devices SET label_blob = $2 WHERE id = $1', [auth.deviceId, label]);
+          // O rótulo só vem de B depois de abrir o resultado: conta como sinal de vida (`synced`) para a limpeza de pareamentos.
+          await tx.query('UPDATE devices SET label_blob = $2, synced = true WHERE id = $1', [auth.deviceId, label]);
         });
         reply(ctx, journal, auth, 204);
       }),

@@ -100,8 +100,9 @@ test('fluxo completo: claim, status com tokenHash, confirm, result uma única ve
   assert.equal((await env.call('HEAD', `/v1/pairings/${p.id}/result`, { token: c.token })).status, 405, 'sem HEAD');
   const other = await env.addDevice(a.condoId);
   assert.equal((await env.call('GET', `/v1/pairings/${p.id}/result`, { token: other.token })).status, 404, 'só o aparelho reivindicado');
-  await env.db.query(`UPDATE pairings SET delivered_at = now() - interval '61 minutes' WHERE id = $1`, [p.id]);
+  await env.db.query(`UPDATE pairings SET delivered_at = now() - interval '11 minutes' WHERE id = $1`, [p.id]);
   assert.equal((await env.call('GET', `/v1/pairings/${p.id}/result`, { token: c.token })).status, 404, 'carência acabou');
+  await env.db.query('UPDATE devices SET synced = true WHERE id = $1', [c.deviceId]); // B já sincronizou
   assert.ok((await sweepPairings(env.db, env.journal)) >= 1);
   assert.equal((await env.db.query('SELECT 1 FROM pairings WHERE id = $1', [p.id])).rows.length, 0);
   assert.equal((await deviceRow(c.deviceId)).revoked_reason, null, 'B recebeu M: segue ativo');
@@ -401,4 +402,79 @@ test('job de limpeza: sem sobreposição, stop() espera o que está rodando e o 
   assert.equal(scans, 1);
   assert.deepEqual(lines, ['pareamentos vencidos removidos: 1']);
   assert.ok(!lines.join().includes(p.id) && !lines.join().includes(a.token));
+});
+
+// ID-037: o QR vazado só vale enquanto o blob existir.
+const blobOf = async (id: string) =>
+  (await env.db.query<{ blob: Uint8Array | null }>('SELECT blob FROM pairings WHERE id = $1', [id])).rows[0]?.blob;
+
+test('blob vira NULL quando o pareamento vence (claim recusado e limpeza) e some no "Não fui eu"', async () => {
+  const a = await env.enroll();
+  const expired = await createPairing(env, a);
+  assert.ok(await blobOf(expired.id));
+  await env.db.query(`UPDATE pairings SET expires_at = now() - interval '1 minute' WHERE id = $1`, [expired.id]);
+  assert.equal((await claimPairing(env, expired)).res.status, 404);
+  assert.equal(await blobOf(expired.id), null, 'vencido: o blob já não existe, mesmo antes da limpeza');
+
+  const swept = await createPairing(env, a);
+  await env.db.query(`UPDATE pairings SET expires_at = now() - interval '1 minute' WHERE id = $1`, [swept.id]);
+  await sweepPairings(env.db, env.journal);
+  assert.equal(await blobOf(swept.id), undefined, 'limpeza apaga a linha inteira');
+
+  const rejected = await createPairing(env, a);
+  const c = await claimPairing(env, rejected);
+  assert.equal(c.res.status, 200);
+  assert.equal((await env.call('POST', `/v1/pairings/${rejected.id}/reject`, { token: a.token })).status, 204);
+  assert.equal(await blobOf(rejected.id), undefined, 'rejeitado: linha (e blob) apagados');
+  await sweepPairings(env.db, env.journal);
+});
+
+test('carência depois da entrega é de 10 min: depois disso o blob é apagado e o result dá 404', async () => {
+  const a = await env.enroll();
+  const b = await pairDevice(env, a);
+  assert.equal((await env.call('GET', `/v1/pairings/${b.pairingId}/result`, { token: b.token })).status, 200);
+  await env.db.query(`UPDATE pairings SET delivered_at = now() - interval '9 minutes' WHERE id = $1`, [b.pairingId]);
+  assert.equal((await env.call('GET', `/v1/pairings/${b.pairingId}/result`, { token: b.token })).status, 200, 'dentro de 10 min ainda entrega');
+  await env.db.query(`UPDATE pairings SET delivered_at = now() - interval '11 minutes' WHERE id = $1`, [b.pairingId]);
+  assert.equal((await env.call('GET', `/v1/pairings/${b.pairingId}/result`, { token: b.token })).status, 404);
+  assert.equal(await blobOf(b.pairingId), null, 'passada a carência o blob não existe mais');
+});
+
+test('limpeza revoga o aparelho entregue que nunca sincronizou e poupa o que já sincronizou', async () => {
+  const a = await env.enroll();
+  const lost = await pairDevice(env, a); // recebeu o resultado e sumiu
+  const synced = await pairDevice(env, a);
+  for (const d of [lost, synced]) {
+    assert.equal((await env.call('GET', `/v1/pairings/${d.pairingId}/result`, { token: d.token })).status, 200);
+    await env.db.query(`UPDATE pairings SET delivered_at = now() - interval '11 minutes' WHERE id = $1`, [d.pairingId]);
+  }
+  // O segundo faz um pull de verdade (marca `synced`).
+  const keyId = (await env.db.query<{ key_id: Uint8Array }>('SELECT key_id FROM condos WHERE id = $1', [a.condoId])).rows[0]!.key_id;
+  const pull = await env.call('GET', '/v1/sync/pull?since=0', { token: synced.token, headers: { 'x-key-id': Buffer.from(keyId).toString('base64') } });
+  assert.equal(pull.status, 200);
+
+  assert.ok((await sweepPairings(env.db, env.journal)) >= 2);
+  assert.equal((await deviceRow(lost.deviceId)).revoked_reason, 'pairing-expired');
+  assert.equal((await deviceRow(synced.deviceId)).revoked_reason, null);
+  assert.ok(journalLines().some((l) => l.t === 'token-revoked'));
+});
+
+test('claim e result só limpam a própria linha; o apagamento global é da limpeza; o rótulo conta como sinal de vida', async () => {
+  const a = await env.enroll();
+  const one = await createPairing(env, a);
+  const two = await createPairing(env, a);
+  await env.db.query(`UPDATE pairings SET expires_at = now() - interval '1 minute' WHERE id IN ($1, $2)`, [one.id, two.id]);
+  assert.equal((await claimPairing(env, one)).res.status, 404);
+  assert.equal(await blobOf(one.id), null);
+  assert.ok(await blobOf(two.id), 'a outra linha só é limpa pelo job');
+  await sweepPairings(env.db, env.journal);
+  assert.equal(await blobOf(two.id), undefined);
+
+  // Aparelho entregue que só mandou o rótulo (PUT /v1/devices/me) não é revogado pela limpeza.
+  const b = await pairDevice(env, a);
+  assert.equal((await env.call('GET', `/v1/pairings/${b.pairingId}/result`, { token: b.token })).status, 200);
+  assert.equal((await env.call('PUT', '/v1/devices/me', { token: b.token, body: { label: randomBytes(40).toString('base64') } })).status, 204);
+  await env.db.query(`UPDATE pairings SET delivered_at = now() - interval '11 minutes' WHERE id = $1`, [b.pairingId]);
+  await sweepPairings(env.db, env.journal);
+  assert.equal((await deviceRow(b.deviceId)).revoked_reason, null);
 });

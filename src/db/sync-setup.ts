@@ -80,7 +80,7 @@ async function newCredentials(keyId: Uint8Array): Promise<{ token: string; token
 }
 
 /** Rótulo do aparelho, cifrado com a chave de dados (o servidor não lê). Melhor esforço: falha não desfaz nada. */
-async function sendLabel(session: Session, deps: SetupDeps, cfg: SyncConfig): Promise<void> {
+export async function sendLabel(session: { syncKeys(): { data: CryptoKey; keyId: Uint8Array } }, deps: SetupDeps, cfg: SyncConfig): Promise<void> {
   try {
     const keys = session.syncKeys();
     const iv = randomBytes(12);

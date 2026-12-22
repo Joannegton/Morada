@@ -1,5 +1,8 @@
 import { browserCoordinator } from './coordination';
 import type { Session } from './session';
+import { condoShortId } from '../domain/pairing-wire';
+import { readSyncConfig } from './sync-store';
+import { startPairing, type PairingHost } from './sync-pair-host';
 import { createSyncEngine, type SyncEngine } from './sync-engine';
 import { startSyncScheduler } from './sync-schedule';
 import { activateSync, leaveSync, leaveSyncLocalOnly, reenrollSync, type RenewalResult, type SetupDeps } from './sync-setup';
@@ -16,6 +19,10 @@ export interface SyncController {
   start(): () => void;
   activate(code: string, pin: string): Promise<ActivationReport>;
   reenroll(code: string): Promise<void>;
+  /** Identificador curto do condomínio (`AB12-CD34`), para comparar entre aparelhos; null sem sincronização. */
+  condoLabel(): Promise<string | null>;
+  /** Adicionar aparelho: cria o pareamento (confere o PIN) e devolve o QR e os passos seguintes. */
+  pair(pin: string): Promise<PairingHost>;
   leave(pin: string): Promise<{ renewal: RenewalResult }>;
   /** Sair sem avisar o servidor (fora do ar). */
   leaveLocalOnly(pin: string): Promise<{ renewal: RenewalResult }>;
@@ -44,6 +51,11 @@ export function createSyncController(session: Session): SyncController | null {
       await reenrollSync(session, deps, { code });
       announce();
       void engine.syncNow({ manual: true });
+    },
+    pair: (pin) => startPairing(session, deps, { pin }),
+    async condoLabel() {
+      const cfg = await session.runSync((h) => readSyncConfig(h.db, h.dataKey));
+      return cfg ? condoShortId(cfg.condoId) : null;
     },
     async leaveLocalOnly(pin) {
       const r = await leaveSyncLocalOnly(session, { pin });

@@ -455,3 +455,37 @@ describe('201 opt-in (criar condomínio e recadastro)', () => {
     await expect(mk(() => json(body, 200)).request({ method: 'POST', path: '/v1/condos', accept: [201] })).rejects.toBeInstanceOf(SyncTransientError);
   });
 });
+
+describe('transporte: 202 do pareamento', () => {
+  it('202 só vale onde a rota o aceita; sem isso é falha transitória', async () => {
+    const t = mk(() => json({ status: 'waiting' }, 202, { 'X-Epoch': EPOCH }));
+    await expect(t.request({ method: 'GET', path: '/v1/pairings/x/result', token: TOKEN })).rejects.toBeInstanceOf(SyncTransientError);
+    const r = await t.request({ method: 'GET', path: '/v1/pairings/x/result', token: TOKEN, accept: [200, 202] });
+    expect(r.status).toBe(202);
+    expect(r.body).toEqual({ status: 'waiting' });
+  });
+
+  it('201 de criar pareamento e 204 do confirm', async () => {
+    const t = mk((url) => (url.endsWith('/confirm') ? new Response(null, { status: 204 }) : json({ expiresAt: '2030-01-01T00:00:00.000Z' }, 201)));
+    expect((await t.request({ method: 'POST', path: '/v1/pairings', body: {}, token: TOKEN, accept: [201] })).status).toBe(201);
+    expect((await t.request({ method: 'POST', path: '/v1/pairings/x/confirm', body: {}, token: TOKEN, accept: [204] })).status).toBe(204);
+  });
+});
+
+describe('transporte: pedido destacado (detached)', () => {
+  it('sobrevive ao abortAll e usa keepalive; sem isso o abortAll recusa', async () => {
+    let init0: RequestInit | undefined;
+    const t = mk((_u, init) => {
+      init0 = init;
+      return new Response(null, { status: 204 });
+    });
+    const p = t.request({ method: 'POST', path: '/v1/pairings/x/reject', token: TOKEN, accept: [204], detached: true });
+    t.abortAll(); // o bloqueio acontece logo depois de disparar
+    expect((await p).status).toBe(204);
+    expect((init0 as { keepalive?: boolean }).keepalive).toBe(true);
+    const normal = mk(() => new Response(null, { status: 204 }));
+    const q = normal.request({ method: 'POST', path: '/v1/pairings/x/reject', token: TOKEN, accept: [204] });
+    normal.abortAll();
+    await expect(q).rejects.toBeInstanceOf(SyncAbortedError);
+  });
+});
