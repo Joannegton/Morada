@@ -38,6 +38,7 @@ import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecor
 import { decryptContactsLenient, rekeyAll, scan, scanUnreadable, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { abortSyncRequests } from './sync-transport';
 import { attemptPin, lockedUntil, type PinAttempt } from './pin';
 
 export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
@@ -537,6 +538,7 @@ export class Session {
 
   /** Marca a sessão como encerrada: tarefas que ainda não começaram são rejeitadas; a em andamento termina. */
   dispose(): void {
+    abortSyncRequests(); // bloquear derruba qualquer requisição de sincronização em andamento
     this.disposed = true;
     this.cache.clear();
     // Sem encomendas decifradas na memória. Ajustes e operador ficam: a tela ainda pode renderizar

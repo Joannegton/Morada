@@ -714,9 +714,9 @@ São registros com ids diferentes e não há fusão automática.
   - recuo de 5 s a 5 min;
   - resync por epoch, `head` ou 410;
   - contador de suspeitos;
-  - **um `AbortController` por sessão (B9)**: ao bloquear ou descartar a sessão, aborta as requisições em andamento e descarta respostas que chegarem depois. Nenhuma chave fica referenciada por closures pendentes.
+  - **abort por geração (B9)**: o transporte guarda uma geração. `abortAll()` (chamado por `Session.dispose`) avança a geração, cancela o que está em andamento e fecha o transporte: um `request` iniciado depois, ou cuja resposta termine depois, rejeita com `SyncAbortedError` e a resposta é descartada. A sessão seguinte chama `resume()` antes do primeiro request. Nenhuma chave fica referenciada por closures pendentes.
 - `sync-transport.ts`:
-  - `fetch` só para a origem do build, com timeout de 15 s, `credentials:'omit'`, `cache:'no-store'`, `redirect:'error'`, `Authorization` e `X-Key-Id`;
+  - `fetch` só para a origem do build, com timeout de inatividade de 15 s (reiniciado a cada cabeçalho ou pedaço do corpo) e teto total de 120 s, corpo de pedido de até 2 MiB (`SyncPayloadTooLargeError`), `credentials:'omit'`, `cache:'no-store'`, `redirect:'error'`, `Authorization` e `X-Key-Id`;
   - validação estrita das respostas antes de decifrar.
 - `sync-setup.ts`: ativar, parear (os dois lados, em duas etapas), recuperar, revogar, sair (com M local novo, N14) e rotacionar (duas fases, `pending-rotation`, N9).
 - `backup.ts` (A1):
@@ -743,7 +743,7 @@ São registros com ids diferentes e não há fusão automática.
 
 ### 6.5 CSP, CORS, service worker, offline
 
-- **Origem da API no build: `VITE_SYNC_ORIGIN`, validada no `vite.config.ts` (B5).** O build falha se a origem não atender a todas estas regras:
+- **Origem da API no build: `VITE_SYNC_ORIGIN`, validada em `scripts/sync-origin.ts`, chamado pelo `vite.config.ts` (B5).** O build falha se a origem não atender a todas estas regras:
   - `URL` válida com protocolo `https:`;
   - no máximo **200 caracteres** (N16);
   - sem usuário ou senha, caminho diferente de `/`, query ou fragmento;
@@ -764,7 +764,7 @@ São registros com ids diferentes e não há fusão automática.
   - `Referrer-Policy: no-referrer`;
   - `Content-Type: application/json; charset=utf-8`;
   - `Strict-Transport-Security: max-age=31536000; includeSubDomains`, aplicado no Caddy.
-- **Service worker:** sem mudança, porque a API fica em outra origem e o SW já ignora outras origens e métodos diferentes de GET. Não há sincronização em segundo plano.
+- **Service worker:** o SW ignora outras origens, métodos diferentes de GET, caminhos que começam por `/v1/` e pedidos com `Authorization`. Por isso a API também é suportada na mesma origem do PWA. Não há sincronização em segundo plano.
 - **Offline:** o app grava localmente e sincroniza quando o evento `online` dispara, no desbloqueio, 2 s depois de cada gravação e a cada 60 s com a aba visível.
 
 ### 6.6 Servidor (`server/`)
