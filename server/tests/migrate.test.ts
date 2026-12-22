@@ -49,7 +49,7 @@ test('idempotência: rodar de novo não aplica nada', async () => {
     await runMigrations(db, REAL_DIR);
     assert.deepEqual(await runMigrations(db, REAL_DIR), []);
     const v = await db.query('SELECT version FROM schema_migrations');
-    assert.equal(v.rows.length, 6);
+    assert.equal(v.rows.length, 7);
   } finally {
     await db.close();
   }

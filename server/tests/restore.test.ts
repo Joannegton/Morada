@@ -84,6 +84,12 @@ async function pushOne(env: Env, a: Account): Promise<void> {
   assert.equal(r.status, 200);
 }
 
+/** Corpo extra do claim atômico: o código novo (R′) que o app gera antes de consumir o antigo. */
+function nextRecovery() {
+  const n = newRecovery();
+  return { newAuthHash: b64(n.authHash), newBlob: b64(n.blob) };
+}
+
 test('dump anterior a uma revogação + diário: o token continua recusado', async () => {
   const o = await origin();
   const a = await o.env.enroll();
@@ -166,11 +172,11 @@ test('troca do código de recuperação depois do dump: vale o novo, o antigo é
 
   const r = await restoreFrom(dump, journal, 'journal');
   try {
-    const claim = (auth: Buffer) => r.env.call('POST', '/v1/recovery/claim', { body: { auth: b64(auth), tokenHash: newToken().hashB64 } });
+    const claim = (auth: Buffer) => r.env.call('POST', '/v1/recovery/claim', { body: { auth: b64(auth), tokenHash: newToken().hashB64, ...nextRecovery() } });
     assert.equal((await claim(r1.auth)).status, 404);
     const ok = await claim(r2.auth);
     assert.equal(ok.status, 200);
-    assert.equal(ok.json?.blob, b64(r2.blob));
+    assert.equal(typeof ok.json?.deviceId, 'string');
   } finally {
     await r.close();
   }
@@ -372,7 +378,7 @@ test('restauração sem diário: todos revogados com reason=restore, código apa
     assert.deepEqual([denied.status, denied.json?.reason], [403, 'restore']);
 
     // O código de recuperação de antes não vale mais.
-    assert.equal((await r.env.call('POST', '/v1/recovery/claim', { body: { auth: b64(r1.auth), tokenHash: newToken().hashB64 } })).status, 404);
+    assert.equal((await r.env.call('POST', '/v1/recovery/claim', { body: { auth: b64(r1.auth), tokenHash: newToken().hashB64, ...nextRecovery() } })).status, 404);
 
     // Recadastro com chave nova: zero aparelhos ativos, apaga os records.
     const code = await createCondoCode(r.env.db, 'reenroll', a.condoId);

@@ -14,6 +14,12 @@ import { SKIP_REAL_PG as skip, REAL_PG_URL, withRealPg } from './helpers/realpg.
 
 const count = (xs: number[], n: number): number => xs.filter((x) => x === n).length;
 
+/** Corpo extra do claim atômico: o código novo (R′) que o app gera antes de consumir o antigo. */
+function nextRecovery() {
+  const n = newRecovery();
+  return { newAuthHash: b64(n.authHash), newBlob: b64(n.blob) };
+}
+
 test('Postgres real: dois claims simultâneos no mesmo pareamento, só um vence e só há um pendente', { skip }, () =>
   withRealPg(async (db) => {
     const env = await makeEnv({ db, claimsPerHour: 100_000 });
@@ -88,7 +94,7 @@ test('Postgres real: dois usos simultâneos do mesmo código de recuperação, s
       const r = newRecovery();
       await putRecovery(env, a, r);
       const calls = Array.from({ length: 4 }, () =>
-        env.call('POST', '/v1/recovery/claim', { body: { auth: b64(r.auth), tokenHash: newToken().hashB64 } }),
+        env.call('POST', '/v1/recovery/claim', { body: { auth: b64(r.auth), tokenHash: newToken().hashB64, ...nextRecovery() } }),
       );
       const status = (await Promise.all(calls)).map((x) => x.status);
       assert.equal(count(status, 200), 1, String(status));
@@ -213,7 +219,7 @@ test('papel portaria_app executa os fluxos do ID-034 (permissões de tabela sufi
       const x = await env.addDevice(a.condoId);
       const revoked = await env.call('POST', '/v1/recovery/revoke', { body: { auth: b64(rot.next.auth), deviceId: x.deviceId } });
       assert.equal(revoked.status, 204);
-      const used = await env.call('POST', '/v1/recovery/claim', { body: { auth: b64(rot.next.auth), tokenHash: newToken().hashB64 } });
+      const used = await env.call('POST', '/v1/recovery/claim', { body: { auth: b64(rot.next.auth), tokenHash: newToken().hashB64, ...nextRecovery() } });
       assert.equal(used.status, 200);
       await app.query(`UPDATE devices SET revoked_on = current_date, revoked_reason = 'restore' WHERE condo_id = $1 AND revoked_on IS NULL`, [a.condoId]);
       const code = await createCondoCode(app, 'reenroll', a.condoId);
