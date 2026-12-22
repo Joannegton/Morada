@@ -37,6 +37,8 @@ export function App({ db }: { db: Db }) {
 function Root({ db }: { db: Db }) {
   const [phase, setPhase] = useState<Phase>({ name: 'loading' });
   const notify = useNotify();
+  // Turno só em memória (nada é gravado): definido ao escolher o porteiro, recomeça ao recarregar.
+  const [shift, setShift] = useState({ operator: '', start: Date.now() });
 
   // Só o reset mais recente vale: um aviso de outra janela durante o carregamento refaz a leitura.
   const resetVersion = useRef(0);
@@ -115,6 +117,14 @@ function Root({ db }: { db: Db }) {
     [db],
   );
 
+  // O nome do porteiro mudou sem passar pela escolha (restauração, recifragem): recomeça o turno.
+  const openOperator = openSession?.operator;
+  useEffect(() => {
+    if (openOperator !== undefined && phase.name === 'ready' && shift.operator !== openOperator) {
+      setShift({ operator: openOperator, start: Date.now() });
+    }
+  }, [openOperator, phase.name, shift.operator]);
+
   // Auto-lock vale em qualquer fase com sessão aberta (operador e pronto).
   useAutoLock(phase.name === 'operator' || phase.name === 'ready' ? phase.session : null, lock);
 
@@ -150,6 +160,7 @@ function Root({ db }: { db: Db }) {
               throw e;
             }
             const s = phase.session;
+            setShift({ operator: s.operator, start: Date.now() });
             setPhase((p) => (p.name === 'operator' && p.session === s ? { name: 'ready', session: s } : p));
           }}
         />
@@ -159,6 +170,7 @@ function Root({ db }: { db: Db }) {
         <Main
           db={db}
           session={phase.session}
+          shiftStart={shift.operator === phase.session.operator ? shift.start : Date.now()}
           onLock={lock}
           onChangeOperator={() => setPhase({ name: 'operator', session: phase.session })}
         />
@@ -178,11 +190,13 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 function Main({
   db,
   session,
+  shiftStart,
   onLock,
   onChangeOperator,
 }: {
   db: Db;
   session: Session;
+  shiftStart: number;
   onLock: () => void;
   onChangeOperator: () => void;
 }) {
@@ -205,6 +219,7 @@ function Main({
         {tab === 'portaria' && (
           <Pending
             session={session}
+            shiftStart={shiftStart}
             onPickup={(t) => {
               setPickupTarget(t);
               setTab('retirar');

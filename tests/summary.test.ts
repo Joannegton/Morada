@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatDuration, summarize } from '../src/domain/summary';
+import { formatDuration, formatShiftSummary, summarize, summarizeShift } from '../src/domain/summary';
 import type { PackageRecord, PackageStatus } from '../src/domain/types';
 
 const NOW = Date.parse('2026-06-30T12:00:00Z');
@@ -79,5 +79,66 @@ describe('formatDuration', () => {
     expect(formatDuration(59_500)).toBe('1 min');
     expect(formatDuration(29_999)).toBe('menos de 1 min');
     expect(formatDuration(D)).toBe('1 dia');
+  });
+});
+
+describe('summarizeShift', () => {
+  const since = NOW - 2 * H;
+  function withEvents(p: PackageRecord, evs: [string, 'recebido' | 'entregue', number][]): PackageRecord {
+    return { ...p, events: evs.map(([by, action, ago]) => ({ at: new Date(NOW - ago).toISOString(), by, action })) };
+  }
+
+  it('conta só eventos do porteiro desde o início do turno', () => {
+    const list = [
+      withEvents(pkg('entregue', H), [['Ana', 'recebido', H], ['Ana', 'entregue', 30 * 60_000]]),
+      withEvents(pkg('aguardando', H), [['Bia', 'recebido', H]]),
+      withEvents(pkg('entregue', 5 * H), [['Ana', 'recebido', 5 * H], ['Ana', 'entregue', 3 * H]]),
+      withEvents(pkg('aguardando', 8 * D), [['Ana', 'recebido', 8 * D]]),
+    ];
+    const s = summarizeShift(list, 'Ana', since, NOW);
+    expect(s).toEqual({ received: 1, delivered: 1, waitingNow: 2, stalledNow: 1 });
+  });
+
+  it('turno novo zera os números do porteiro', () => {
+    const list = [withEvents(pkg('aguardando', H), [['Ana', 'recebido', H]])];
+    expect(summarizeShift(list, 'Ana', NOW, NOW).received).toBe(0);
+  });
+
+  it('texto sem apto, morador nem código', () => {
+    const p = { ...pkg('aguardando', H), code: 'SECRETO-123', unit: '904', block: 'Z', recipientName: 'Maria Souza' };
+    const s = summarizeShift([withEvents(p, [['Ana', 'recebido', H]])], 'Ana', since, NOW);
+    const text = formatShiftSummary(s, 'Ana', since, NOW);
+    expect(text).toContain('Turno de Ana');
+    expect(text).toContain('1 recebida, 0 entregues. Na portaria agora: 1. Paradas há 7+ dias: 0 encomendas.');
+    for (const bad of ['SECRETO', '904', 'Maria', 'Souza']) expect(text).not.toContain(bad);
+  });
+});
+
+describe('summarizeShift: bordas e formato', () => {
+  const zero = { received: 14, delivered: 9, waitingNow: 31, stalledNow: 4 };
+
+  it('evento exatamente em since conta', () => {
+    const p = { ...pkg('aguardando', H), events: [{ at: new Date(NOW - 2 * H).toISOString(), by: 'Ana', action: 'recebido' as const }] };
+    expect(summarizeShift([p], 'Ana', NOW - 2 * H, NOW).received).toBe(1);
+  });
+
+  it('compara o nome ignorando maiúsculas e espaços nas pontas', () => {
+    const p = { ...pkg('aguardando', H), events: [{ at: new Date(NOW - H).toISOString(), by: 'JOÃO ', action: 'recebido' as const }] };
+    expect(summarizeShift([p], ' joão', NOW - 2 * H, NOW).received).toBe(1);
+  });
+
+  it('mesmo dia: hora 24h e data', () => {
+    const since = new Date(2026, 11, 22, 7, 0).getTime();
+    const now = new Date(2026, 11, 22, 15, 12).getTime();
+    expect(formatShiftSummary(zero, 'Carlos', since, now)).toBe(
+      'Turno de Carlos, 07:00–15:12 (22/12): 14 recebidas, 9 entregues. Na portaria agora: 31. Paradas há 7+ dias: 4 encomendas.',
+    );
+  });
+
+  it('turno que atravessa a meia-noite mostra as duas datas e usa 00 (não 24)', () => {
+    const since = new Date(2026, 11, 21, 22, 0).getTime();
+    const now = new Date(2026, 11, 22, 0, 5).getTime();
+    const text = formatShiftSummary(zero, 'Carlos', since, now);
+    expect(text).toContain('21/12 22:00 – 22/12 00:05');
   });
 });

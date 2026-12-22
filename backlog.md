@@ -51,6 +51,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - os outros aparelhos repareiam sem perder mudanças.
 
 ## Feito
+- [x] **ID-046 Resumo do turno para a passagem** — branch feature/id-046-resumo-turno (card "Seu turno" em Na portaria e cópia do resumo sem apto, nome nem código; início do turno só em memória; conta pelo nome do porteiro, então eventos do mesmo nome vindos do sync também entram)
 - [x] **ID-045 Aviso de retirada para o morador** — branch feature/id-045-aviso-retirada (painel após "Confirmar retirada"; `NoticeActions`/`noticeLinks` recebem o tipo do aviso)
 - [x] **ID-043 Retirada: conferir cada pacote lendo a etiqueta** — branch feature/id-043-conferir-retirada (regra em domain/pickup-scan; conferência só em memória)
 - [x] **ID-044 Na portaria: buscar apto e ver as paradas primeiro** — branch feature/id-044-buscar-paradas (busca, ordem, filtro 7+ dias e cópia da lista de paradas sem nome nem código)
