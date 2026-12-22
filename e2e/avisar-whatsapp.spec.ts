@@ -5,17 +5,23 @@ const HREF_SEM_TEL = 'https://wa.me/?text=H%C3%A1%201%20encomenda%20na%20portari
 
 async function ler(page: Page, codigo: string) {
   await page.getByRole('button', { name: /Receber/ }).click();
+  // Espera a tela de recebimento renderizar antes de olhar se o <details> já está aberto.
   const detalhes = page.getByText('Etiqueta não lê? Digite o código');
-  if (await detalhes.isVisible()) await detalhes.click();
+  await expect(detalhes).toBeVisible();
+  if (!(await page.getByPlaceholder('Código da etiqueta').isVisible())) await detalhes.click();
   await page.getByPlaceholder('Código da etiqueta').fill(codigo);
   await page.getByRole('button', { name: 'Usar' }).click();
 }
 
 async function receber(page: Page, codigo: string, apto: string, bloco: string) {
   await ler(page, codigo);
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
   await page.getByLabel('Apartamento').fill(apto);
   await page.getByLabel('Bloco').fill(bloco);
   await page.getByRole('button', { name: 'Salvar' }).click();
+  // Só segue quando o pacote foi gravado (o painel só aparece depois do save).
+  await expect(page.locator('section.notice')).toContainText(`Apto ${apto}`);
 }
 
 test.beforeEach(async ({ page }) => {

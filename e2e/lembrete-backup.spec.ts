@@ -9,6 +9,8 @@ test('lembrete de backup: aparece, some após baixar e volta após 8 dias', asyn
   await page.getByText('Etiqueta não lê? Digite o código').click();
   await page.getByPlaceholder('Código da etiqueta').fill('LEMB001');
   await page.getByRole('button', { name: 'Usar' }).click();
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill seguinte.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
   await page.getByLabel('Apartamento').fill('302');
   await page.getByLabel('Bloco').fill('A');
   await page.getByRole('button', { name: 'Salvar' }).click();

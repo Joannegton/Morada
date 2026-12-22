@@ -3,10 +3,14 @@ import { criarPinEOperador } from './helpers';
 
 async function ler(page: Page, codigo: string) {
   await page.getByRole('button', { name: /Receber/ }).click();
+  // Espera a tela de recebimento renderizar antes de olhar se o <details> já está aberto.
   const detalhes = page.getByText('Etiqueta não lê? Digite o código');
-  if (await detalhes.isVisible()) await detalhes.click();
+  await expect(detalhes).toBeVisible();
+  if (!(await page.getByPlaceholder('Código da etiqueta').isVisible())) await detalhes.click();
   await page.getByPlaceholder('Código da etiqueta').fill(codigo);
   await page.getByRole('button', { name: 'Usar' }).click();
+  // O app foca o Apartamento 50 ms depois de abrir o formulário; esperar evita o foco roubar o texto do fill seguinte.
+  await expect(page.getByLabel('Apartamento')).toBeFocused();
 }
 
 test('ID-005: Mesmo apto repete o apto no 2º pacote e some após 2 minutos', async ({ page }) => {
