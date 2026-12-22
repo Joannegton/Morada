@@ -1,20 +1,42 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { VaultKeys } from '../../crypto/vault';
 import type { Db } from '../../db/database';
+import type { Session } from '../../db/session';
 import { EXPIRED_TEXT, startJoin, type JoinReceived } from '../../db/sync-join';
 import { buildSyncOrigin, getSyncTransport, resumeSyncRequests } from '../../db/sync-transport';
 import { formatConfirmationCode } from '../../domain/pairing-confirm';
 import { SYNC_PIN_MESSAGE } from '../../domain/sync-pin';
-import { AsyncButton, errorMessage } from '../common';
+import { AsyncButton, downloadBlob, errorMessage, fileStamp } from '../common';
+import type { ComponentChildren } from 'preact';
+import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { PinField } from '../components/PinField';
 import { Scanner } from '../components/Scanner';
 
+export const QR_SOURCE_WARNING = 'Só leia o QR de um aparelho da portaria deste prédio, na sua frente. Nunca de foto, mensagem ou pedido por telefone.';
+export const CODE_WARNING = 'Digite você mesmo no outro aparelho. Não diga este código por telefone ou mensagem.';
+export const LABEL_HINT = 'Confira com o de outro aparelho que você já usa nesta portaria.';
+
+export interface JoinExisting {
+  session: Session;
+  /** Fase 1 concluída: o aparelho já está no condomínio, só lendo. A revisão e o envio ficam em Ajustes. */
+  onDone: () => void;
+}
+
+/** Em Ajustes (aparelho com dados) é uma seção; na tela inicial, a tela cheia. */
+function Shell({ existing, children }: { existing: boolean; children: ComponentChildren }) {
+  return existing ? <section class="screen stack">{children}</section> : <main class="auth">{children}</main>;
+}
+
 /**
- * Aparelho novo (vazio) entrando num condomínio, em três telas: (1) ler ou colar o QR; (2) o código de 6 dígitos para o
- * porteiro digitar no outro aparelho, enquanto espera; (3) o identificador do condomínio, para comparar com o do
- * outro aparelho, e só então o PIN de 8 ou mais dígitos. Nada é gravado até o PIN.
+ * Aparelho entrando num condomínio, em três telas: (1) ler o QR (na tela inicial também dá para colar o texto); (2) o
+ * código de 6 dígitos para o porteiro digitar no outro aparelho, enquanto espera; (3) o identificador do condomínio,
+ * para comparar com o de outro aparelho já conhecido, e só então o PIN de 8 ou mais dígitos. Nada é gravado até o PIN.
+ *
+ * Com `existing` (Ajustes > Entrar num condomínio, ID-038) o aparelho já tem cofre e dados: só câmera (sem colar texto),
+ * a última tela pede o PIN atual, baixa o backup obrigatório e recifra tudo para o condomínio, SÓ LENDO. O envio dos
+ * dados daqui é a revisão em Ajustes.
  */
-export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) => Promise<void>; onCancel: () => void }) {
+export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: VaultKeys) => Promise<void>; onCancel: () => void; existing?: JoinExisting }) {
   const [qr, setQr] = useState('');
   const [camera, setCamera] = useState(false);
   const [error, setError] = useState('');
@@ -23,6 +45,9 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
   const [pin, setPin] = useState('');
   const [pin2, setPin2] = useState('');
   const abort = useRef<AbortController | null>(null);
+  /** Recifrando: não dá para cancelar nem o prazo desistir no meio (o commit confere os dois). */
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   useEffect(() => () => abort.current?.abort(), []);
 
@@ -36,7 +61,7 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
     abort.current = ctl;
     let attempt;
     try {
-      attempt = await startJoin(db, { transport, origin }, { qrText: qr });
+      attempt = await startJoin(db, { transport, origin }, { qrText: qr, withData: existing !== undefined });
     } catch (e) {
       return setError(errorMessage(e));
     }
@@ -70,7 +95,7 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
     setPin2('');
     try {
       await navigator.storage?.persist?.().catch(() => false);
-      await onKey(keys);
+      await onKey?.(keys);
     } catch (e) {
       console.error(e instanceof Error ? e.name : typeof e);
       setReceived(null);
@@ -83,6 +108,7 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
   useEffect(() => {
     if (!received) return;
     const t = setTimeout(() => {
+      if (busyRef.current) return; // o prazo é conferido dentro da operação, antes do commit
       void received.discard();
       abort.current?.abort();
       setReceived(null);
@@ -104,14 +130,60 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
     void r?.discard(); // já confirmado no servidor: sai de lá
   };
 
-  if (received) {
+  if (received && existing) {
+    const { session } = existing;
     return (
-      <main class="auth">
+      <Shell existing>
         <h1>Entrar num condomínio</h1>
         <p>
           Condomínio <strong data-testid="join-condo-label">{received.condoLabel}</strong>
         </p>
-        <p class="warning">Confira se é o mesmo identificador que aparece em Ajustes no aparelho que mostrou o QR. Se for outro, toque em Cancelar.</p>
+        <p class="warning">{LABEL_HINT} Se for outro, toque em Cancelar.</p>
+        <p class="muted">
+          Antes de entrar, o app baixa um backup deste aparelho. Depois de entrar, ele só lê os dados do condomínio. Você confere
+          e só então escolhe enviar os dados daqui.
+        </p>
+        <p class="warning">Os ajustes do condomínio (prazo de retenção, bloqueio automático e lista de aptos) substituem os deste aparelho.</p>
+        <ConfirmWithPin
+          session={session}
+          label="Baixar backup e entrar"
+          ariaLabel="PIN atual para entrar no condomínio"
+          selfChecking
+          buttonClass="btn btn--primary"
+          hint={(p) => (p.length > 0 && p.length < 8 ? SYNC_PIN_MESSAGE + ' Cancele e troque o PIN em Ajustes.' : null)}
+          onConfirmed={async (pin) => {
+            const ctl = abort.current ?? new AbortController();
+            busyRef.current = true;
+            setBusy(true);
+            try {
+              await received.joinWithData(session, {
+                pin,
+                signal: ctl.signal,
+                // Só baixa: dentro da seção exclusiva da sessão não dá para gravar ajustes.
+                saveBackup: async (backup) => downloadBlob(backup, `backup-portaria_${fileStamp()}.json`),
+              });
+            } finally {
+              busyRef.current = false;
+              setBusy(false);
+            }
+            existing.onDone();
+          }}
+        />
+        <button type="button" class="btn" onClick={cancel} disabled={busy}>
+          Cancelar
+        </button>
+      </Shell>
+    );
+  }
+
+  if (received) {
+    return (
+      <Shell existing={false}>
+        <h1>Entrar num condomínio</h1>
+        <p>
+          Condomínio <strong data-testid="join-condo-label">{received.condoLabel}</strong>
+        </p>
+        <p class="warning">{LABEL_HINT} Se for outro, toque em Cancelar.</p>
         <form class="stack" onSubmit={(e) => e.preventDefault()}>
           <p class="muted">{SYNC_PIN_MESSAGE} Este PIN vale só neste aparelho.</p>
           <PinField value={pin} onInput={setPin} placeholder="Novo PIN" isNew autoFocus />
@@ -128,32 +200,34 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
         <button type="button" class="btn" onClick={cancel}>
           Cancelar
         </button>
-      </main>
+      </Shell>
     );
   }
 
   if (code !== null) {
     return (
-      <main class="auth">
+      <Shell existing={existing !== undefined}>
         <h1>Entrar num condomínio</h1>
         <p>No aparelho que mostrou o QR, digite este código:</p>
         <p class="join-code" data-testid="join-code">
           {formatConfirmationCode(code)}
         </p>
+        <p class="warning">{CODE_WARNING}</p>
         <p class="muted" data-testid="join-status">
           Aguardando a confirmação… O QR vale 5 minutos.
         </p>
         <button type="button" class="btn" onClick={cancel}>
           Cancelar
         </button>
-      </main>
+      </Shell>
     );
   }
 
   return (
-    <main class="auth">
+    <Shell existing={existing !== undefined}>
       <h1>Entrar num condomínio</h1>
       <p>Num aparelho que já sincroniza, abra Ajustes e toque em Adicionar aparelho. Depois leia o QR aqui.</p>
+      <p class="warning">{QR_SOURCE_WARNING}</p>
       <form class="stack" onSubmit={(e) => e.preventDefault()}>
         {camera ? (
           <>
@@ -172,18 +246,22 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
             Ler o QR com a câmera
           </button>
         )}
-        <input
-          type="text"
-          value={qr}
-          maxLength={256}
-          autoComplete="off"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellcheck={false}
-          placeholder="ou cole o texto do QR"
-          aria-label="Texto do QR"
-          onInput={(e) => setQr(e.currentTarget.value)}
-        />
+        {existing ? (
+          qr && <p class="muted">QR lido. Toque em Continuar.</p>
+        ) : (
+          <input
+            type="text"
+            value={qr}
+            maxLength={256}
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellcheck={false}
+            placeholder="ou cole o texto do QR"
+            aria-label="Texto do QR"
+            onInput={(e) => setQr(e.currentTarget.value)}
+            />
+        )}
         {error && (
           <p class="error" role="alert">
             {error}
@@ -196,6 +274,6 @@ export function Join({ db, onKey, onCancel }: { db: Db; onKey: (key: VaultKeys) 
       <button type="button" class="btn btn--ghost" onClick={onCancel}>
         Voltar
       </button>
-    </main>
+    </Shell>
   );
 }

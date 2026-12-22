@@ -201,4 +201,11 @@ describe('findPendingDuplicates', () => {
     expect(g[0]!.packages.map((p) => p.id)).toEqual([a.id, b.id]);
     expect(findPendingDuplicates([a, d])).toEqual([]);
   });
+
+  it('aptos diferentes: não sugere qual cancelar', () => {
+    const a = pkg(1, { receivedAt: ago(2), unit: '101' }), b = pkg(2, { receivedAt: ago(1), unit: '102' });
+    const [g] = findPendingDuplicates([a, b]);
+    expect(g).toMatchObject({ sameUnit: false, suggestedCancelId: null });
+    expect(findPendingDuplicates([pkg(1), pkg(2)])[0]).toMatchObject({ sameUnit: true });
+  });
 });

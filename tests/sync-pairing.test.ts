@@ -372,7 +372,7 @@ describe('QR e aparelho de B', () => {
     const full = await emptyDevice(server);
     await initializeVault(full.db, SYNC_PIN, C); // já tem cofre
     const before = server.requests.length;
-    await expect(startJoin(full.db, full.deps, { qrText: host.qr })).rejects.toThrow(/aparelho vazio/);
+    await expect(startJoin(full.db, full.deps, { qrText: host.qr })).rejects.toThrow(/já tem dados/);
     expect(server.requests.length).toBe(before);
 
     const b = await emptyDevice(server);

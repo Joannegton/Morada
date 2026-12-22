@@ -29,6 +29,7 @@ import type { SyncHost } from './sync-host';
 import {
   auditKey,
   clearSyncData,
+  clearSyncMarkers,
   fingerprint,
   openInfo,
   prevKey,
@@ -306,13 +307,14 @@ export async function applyChanges(
       retentionSeen = d.retentionSeen;
       autoLockSeen = d.autoLockSeen;
       if (d.op === 'put' && d.value) {
-        const { unitList: _drop, ...rest } = settings;
-        void _drop;
+        const { unitList: localList, ...rest } = settings;
+        // Na entrada com dados, condomínio sem lista de aptos não apaga a lista deste aparelho.
+        const unitList = d.value.unitList ?? (cfg0.joinKeepUnitList ? localList : undefined);
         const next: Settings = {
           ...rest,
           retentionDays: d.value.retentionDays,
           autoLockMinutes: d.value.autoLockMinutes,
-          ...(d.value.unitList && { unitList: d.value.unitList }),
+          ...(unitList && { unitList }),
           condoUpdatedAt: d.value.updatedAt,
           ...(d.value.deviceId !== own && { condoDeviceId: d.value.deviceId }),
         };
@@ -480,9 +482,7 @@ export async function activateLocal(h: SyncHost, cfg: SyncConfig, now: Date): Pr
     for (const r of putContacts) add(tx.objectStore('contacts').put(r));
     const meta = tx.objectStore('meta');
     if (sealedSettings) add(meta.put(sealedSettings, 'settings'));
-    add(meta.delete('sync-removed'));
-    add(meta.delete('master-renewal'));
-    add(meta.delete('pending-activation'));
+    clearSyncMarkers(tx, add);
     add(meta.put(sealedCfg, 'sync-config'));
     const sync = tx.objectStore('sync');
     add(sync.clear());
@@ -491,6 +491,21 @@ export async function activateLocal(h: SyncHost, cfg: SyncConfig, now: Date): Pr
   h.setSyncEnabled(true);
   await h.afterApply();
   return { packages: count, skipped };
+}
+
+// ---------- revisão da entrada com dados (ID-038) ----------
+
+export interface JoinOutgoing {
+  packages: number;
+  signatures: number;
+  phones: number;
+}
+
+/** O que este aparelho enviaria na aprovação (tudo o que há aqui agora). Só lê. */
+export async function previewOutgoing(h: SyncHost): Promise<JoinOutgoing> {
+  let phones = 0;
+  for (const c of pickLatestPerUnit(await h.contacts())) phones += c.entries.length;
+  return { packages: (await h.packages()).length, signatures: (await h.db.getAllKeys('signatures')).length, phones };
 }
 
 // ---------- limpeza ----------

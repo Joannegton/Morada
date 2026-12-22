@@ -19,11 +19,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-038 App: juntar dados ao parear** (M). Recifra para o M do condomínio, envia e sinaliza duplicatas. Também usado para reparear depois de restaurar backup, sair ou rotacionar.
-  *Aceite:*
-  - união de dois aparelhos;
-  - duplicatas sinalizadas;
-  - LWW nos contatos.
 - [ ] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** (M). Inclui:
   - gerar, trocar (pede o código atual) e imprimir;
   - entrar com o código (consome e obriga a gerar outro);
@@ -56,6 +51,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - os outros aparelhos repareiam sem perder mudanças.
 
 ## Feito
+- [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
 - [x] **ID-041 Operação e documentação** — branch feature/id-041-operacao (Caddy, backup, `restore.sh` + `restore-journal`, guia de operação, README e CLAUDE.md)
 - [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)
 - [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)

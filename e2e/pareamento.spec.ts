@@ -1,6 +1,6 @@
-import { devices, expect, test, type Browser, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createFakeSyncServer, type FakeSyncServer } from '../tests/helpers/fake-sync-server';
-import { criarContaEAjustes, ligaServidor, ORIGIN, PIN, receber } from './sync-helpers';
+import { colarQr, criarContaEAjustes, gerarQr, ligaServidor, novoAparelho, ORIGIN, PIN, receber } from './sync-helpers';
 
 /**
  * Pareamento em duas etapas de ponta a ponta (ID-037): DOIS contextos de navegador (dois aparelhos, cada um com o seu
@@ -21,37 +21,6 @@ async function prepararA(page: Page, server: FakeSyncServer, codigo: string, apt
   await card.getByRole('button', { name: 'Ativar sincronização' }).click();
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
   return card;
-}
-
-/** A gera o QR (PIN) e devolve o texto dele. */
-async function gerarQr(card: Locator): Promise<string> {
-  await card.getByLabel('PIN para adicionar um aparelho').fill(PIN);
-  await card.getByRole('button', { name: 'Adicionar aparelho' }).click();
-  const img = card.getByRole('img', { name: 'QR para adicionar um aparelho' });
-  await expect(img).toBeVisible({ timeout: 60_000 });
-  const box = await img.boundingBox();
-  expect(box!.width).toBeGreaterThan(150);
-  // O segredo só aparece em texto depois de um toque explícito, e com o aviso.
-  await expect(card.getByText('Não envie nem fotografe este QR. Quem tiver o QR pode entrar no condomínio.')).toBeVisible();
-  await expect(card.getByTestId('pair-qr-text')).toHaveCount(0);
-  await card.getByText('Sem câmera? Mostrar o texto do QR').click();
-  const texto = (await card.getByTestId('pair-qr-text').textContent()) ?? '';
-  expect(texto).toMatch(/^pe-pair:1:sync\.e2e\.test:[0-9a-f-]{36}:[A-Za-z0-9_-]{43}$/);
-  return texto;
-}
-
-async function novoAparelho(browser: Browser, baseURL: string, server: FakeSyncServer): Promise<Page> {
-  const ctx = await browser.newContext({ ...devices['Pixel 7'], baseURL, serviceWorkers: 'block' });
-  await ligaServidor(ctx, server);
-  const page = await ctx.newPage();
-  await page.goto('/');
-  return page;
-}
-
-/** B cola o QR e toca em Continuar (o PIN só vem depois da confirmação). */
-async function colarQr(page: Page, qr: string): Promise<void> {
-  await page.getByLabel('Texto do QR').fill(qr);
-  await page.getByRole('button', { name: 'Continuar', exact: true }).click();
 }
 
 const confirmacoes = (server: FakeSyncServer) => server.requests.filter((r) => r.method === 'POST' && /\/confirm$/.test(r.path)).length;
@@ -123,10 +92,12 @@ test('código errado não confirma; Não fui eu recusa B; QR usado e de outro ho
   await b.getByRole('button', { name: 'Entrar num condomínio' }).click();
 
   // QR de outro servidor: recusado sem falar com o servidor.
-  const antes = server.requests.length;
+  // Conta só os claims: o sync agendado de A pode fazer pull nesse meio-tempo.
+  const claims = () => server.requests.filter((r) => r.method === 'POST' && /\/claim$/.test(r.path)).length;
+  const antes = claims();
   await colarQr(b, qr.replace('sync.e2e.test', 'outro.servidor.test'));
   await expect(b.getByRole('alert')).toContainText('outro servidor');
-  expect(server.requests.length).toBe(antes);
+  expect(claims()).toBe(antes);
 
   await colarQr(b, qr);
   const codigo = ((await b.getByTestId('join-code').textContent({ timeout: 60_000 })) ?? '').replace(/\D/g, '');

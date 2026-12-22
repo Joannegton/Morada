@@ -16,6 +16,7 @@ import { settleGrace } from '../domain/sync-apply';
 import type { SyncItem } from '../domain/sync-envelope';
 import { backoffMs, decideAuth, planBatches, retriesAutomatically, type SyncStatus } from '../domain/sync-status';
 import type { PullChange } from '../domain/sync-wire';
+import { unitLabel } from '../domain/packages';
 import { withSyncLock } from './coordination';
 import type { Session } from './session';
 import type { SyncHost } from './sync-host';
@@ -41,6 +42,8 @@ export interface SyncEngineOptions {
   now?: () => Date;
   /** Avisa as outras abas que os dados mudaram (elas só recarregam). */
   announce?: () => void;
+  /** Tetos da prévia da entrada com dados (testes baixam os limites). Padrão: 200 mil encomendas e 10 mil páginas. */
+  reviewLimits?: { packages?: number; pages?: number };
 }
 
 export interface SyncEngine {
@@ -242,6 +245,59 @@ export function createSyncEngine(session: Session, options: SyncEngineOptions): 
     else setStatus({ resending: 0 });
   }
 
+  // ---------- revisão da entrada com dados (ID-038) ----------
+
+  /**
+   * Pull SÓ para a prévia: decifra e valida cada página em memória, acumula as contagens e grava apenas o resumo (cifrado,
+   * na configuração). Nada do condomínio entra no cofre e o cursor não avança: quem aprova refaz o pull completo.
+   */
+  async function reviewPull(): Promise<void> {
+    const cfg = await step(async (_h, c) => c);
+    if (!cfg.joinReview) return;
+    const pkgs = new Set<string>();
+    const units = new Set<string>();
+    let retentionDays = 0;
+    let hasUnitList = false;
+    let since = 0;
+    const maxPkgs = options.reviewLimits?.packages ?? 200_000;
+    const maxPages = options.reviewLimits?.pages ?? 10_000;
+    let complete = false;
+    let capped = false;
+    for (let page = 0; page < maxPages; page++) {
+      alive();
+      const res = await transport.pull(credsOf(cfg), { since, limit: PULL_LIMIT, full: true });
+      alive();
+      if (res.jseq !== null && res.jseq < cfg.jseq) return suspend('jseq');
+      for (const d of await decode(cfg, res.changes as PullChange[])) {
+        const it = d.item;
+        if (it?.kind === 'pkg') {
+          if (pkgs.size >= maxPkgs && !pkgs.has(it.id)) {
+            capped = true;
+            continue;
+          }
+          pkgs.add(it.id);
+          units.add(unitLabel(it.body));
+        } else if (it?.kind === 'condo-settings') {
+          retentionDays = it.body.retentionDays;
+          hasUnitList = (it.body.unitList?.length ?? 0) > 0;
+        }
+      }
+      if (capped) break;
+      if (!res.hasMore) {
+        complete = true;
+        break;
+      }
+      since = res.next;
+    }
+    const sorted = [...units].sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+    const shown = sorted.slice(0, 12).concat(sorted.length > 12 ? [`e mais ${sorted.length - 12}`] : []);
+    await step(async (h, c) => {
+      assertSameRequest(cfg, c);
+      if (!c.joinReview) return;
+      await writeCfg(h, c, { joinReview: { retentionDays: c.joinReview.retentionDays, preview: { packages: pkgs.size, units: shown, retentionDays: retentionDays || c.joinReview.retentionDays, hasUnitList, ...(!complete && { incomplete: true as const }) } } });
+    });
+  }
+
   // ---------- push ----------
 
   async function pushBatch(batch: PendingPush[], flags: { conflicts: boolean; changedLocal: boolean }): Promise<void> {
@@ -346,7 +402,8 @@ export function createSyncEngine(session: Session, options: SyncEngineOptions): 
     setStatus({ state: 'syncing', resending: 0 });
     await step((h, c) => settleGraceLocal(h, c, now(), (l) => settleGrace(l, c.retentionReductionSeen, c.autoLockIncreaseSeen, now())));
     let changed = false;
-    for (let resyncs = 0; ; resyncs++) {
+    // Entrada com dados em revisão: só a prévia em memória; nada é aplicado, reconciliado nem enviado.
+    for (let resyncs = 0; cfg.joinReview === undefined; resyncs++) {
       const state = { resyncRids: null as Set<string> | null, epoch: null as string | null, swaps: 0 };
       try {
         changed = (await pullAll(state)) || changed;
@@ -362,9 +419,11 @@ export function createSyncEngine(session: Session, options: SyncEngineOptions): 
         throw e;
       }
     }
+    if (cfg.joinReview) await reviewPull();
     await step(async (h, c) => {
       await pruneTombMemory(h, now());
-      await writeCfg(h, c, { lastSyncAt: now().toISOString() });
+      // A flag da aprovação só some depois de um ciclo que começou SEM revisão (que aplicou o pull de verdade).
+      await writeCfg(h, c, { lastSyncAt: now().toISOString() }, cfg.joinReview ? [] : ['joinKeepUnitList']);
     });
     if (changed) options.announce?.();
   }

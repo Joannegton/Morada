@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Page } from '@playwright/test';
+import { devices, expect, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { FakeSyncServer } from '../tests/helpers/fake-sync-server';
 
 /** Peças comuns dos e2e com sincronização (servidor falso ligado por `context.route`, criar conta, receber). */
@@ -50,4 +50,36 @@ export async function receber(page: Page, codigo: string, apto: string): Promise
   await page.getByLabel('Apartamento').fill(apto);
   await page.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.locator('section.notice')).toContainText(`Apto ${apto}`);
+}
+
+/** A gera o QR de pareamento (PIN) e devolve o texto dele. */
+export async function gerarQr(card: Locator): Promise<string> {
+  await card.getByLabel('PIN para adicionar um aparelho').fill(PIN);
+  await card.getByRole('button', { name: 'Adicionar aparelho' }).click();
+  const img = card.getByRole('img', { name: 'QR para adicionar um aparelho' });
+  await expect(img).toBeVisible({ timeout: 60_000 });
+  const box = await img.boundingBox();
+  expect(box!.width).toBeGreaterThan(150);
+  // O segredo só aparece em texto depois de um toque explícito, e com o aviso.
+  await expect(card.getByText('Não envie nem fotografe este QR. Quem tiver o QR pode entrar no condomínio.')).toBeVisible();
+  await expect(card.getByTestId('pair-qr-text')).toHaveCount(0);
+  await card.getByText('Sem câmera? Mostrar o texto do QR').click();
+  const texto = (await card.getByTestId('pair-qr-text').textContent()) ?? '';
+  expect(texto).toMatch(/^pe-pair:1:sync\.e2e\.test:[0-9a-f-]{36}:[A-Za-z0-9_-]{43}$/);
+  return texto;
+}
+
+/** Contexto novo (outro aparelho, com IndexedDB próprio) ligado ao mesmo servidor falso. */
+export async function novoAparelho(browser: Browser, baseURL: string, server: FakeSyncServer, opts: { abrir?: boolean } = {}): Promise<Page> {
+  const ctx = await browser.newContext({ ...devices['Pixel 7'], baseURL, serviceWorkers: 'block' });
+  await ligaServidor(ctx, server);
+  const page = await ctx.newPage();
+  if (opts.abrir !== false) await page.goto('/');
+  return page;
+}
+
+/** B cola o QR e toca em Continuar (o PIN só vem depois da confirmação). */
+export async function colarQr(page: Page, qr: string): Promise<void> {
+  await page.getByLabel('Texto do QR').fill(qr);
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click();
 }
