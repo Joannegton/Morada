@@ -51,6 +51,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - os outros aparelhos repareiam sem perder mudanças.
 
 ## Feito
+- [x] **ID-045 Aviso de retirada para o morador** — branch feature/id-045-aviso-retirada (painel após "Confirmar retirada"; `NoticeActions`/`noticeLinks` recebem o tipo do aviso)
 - [x] **ID-043 Retirada: conferir cada pacote lendo a etiqueta** — branch feature/id-043-conferir-retirada (regra em domain/pickup-scan; conferência só em memória)
 - [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
 - [x] **ID-041 Operação e documentação** — branch feature/id-041-operacao (Caddy, backup, `restore.sh` + `restore-journal`, guia de operação, README e CLAUDE.md)

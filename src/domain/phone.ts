@@ -57,15 +57,32 @@ function requirePhone(phone: string): string {
   return phone;
 }
 
-/** Texto do aviso: sem nome e sem código de rastreio. */
-export function noticeText(count: number, block: string, unit: string): string {
+/** Chegada não precisa de horário; retirada exige o momento da retirada. */
+export type NoticeOpts = { kind: 'arrival' } | { kind: 'pickup'; when: Date };
+
+const two = (n: number) => String(n).padStart(2, '0');
+
+/**
+ * Texto do aviso: sem nome (de quem retirou ou da etiqueta) e sem código de rastreio.
+ * Retirada leva a data/hora (`when`, obrigatório): "retirada(s) em dd/mm às hh:mm".
+ */
+export function noticeText(
+  count: number,
+  block: string,
+  unit: string,
+  opts: NoticeOpts = { kind: 'arrival' },
+): string {
   if (!Number.isInteger(count) || count < 1) throw new UserError('Quantidade de encomendas inválida.');
   const u = normalizeUnit(unit);
   if (!u) throw new UserError('Informe o apartamento.');
   const b = normalizeBlock(block);
   const where = b ? `Bl. ${b} · Apto ${u}` : `Apto ${u}`;
   const what = count === 1 ? '1 encomenda' : `${count} encomendas`;
-  return `Há ${what} na portaria para o ${where}.`;
+  if (opts.kind === 'arrival') return `Há ${what} na portaria para o ${where}.`;
+  const done = count === 1 ? 'retirada' : 'retiradas';
+  const w = opts.when;
+  const at = `${two(w.getDate())}/${two(w.getMonth() + 1)} às ${two(w.getHours())}:${two(w.getMinutes())}`;
+  return `Portaria: ${what} do ${where} ${done} em ${at}.`;
 }
 
 /** Link do WhatsApp. `phone` deve ser o já normalizado (só dígitos, sem 55). */
