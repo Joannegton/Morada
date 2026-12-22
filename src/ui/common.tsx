@@ -181,3 +181,16 @@ export function useContacts(session: Session) {
   }, [reload]);
   return { list, reload, loading, unreadable, failed };
 }
+
+/**
+ * Move o foco depois que o elemento renderiza, mas só se o porteiro não tocou em outro
+ * campo nesse meio-tempo (senão o texto digitado no Bloco cairia no Apartamento).
+ */
+export function focusLater(target: () => HTMLElement | null, ms: number): void {
+  const before = document.activeElement;
+  setTimeout(() => {
+    const now = document.activeElement;
+    if (now !== before && now !== null && now !== document.body) return;
+    target()?.focus();
+  }, ms);
+}
