@@ -4,7 +4,7 @@ App web (PWA) para a portaria registrar encomendas lendo o código da etiqueta, 
 
 - **Receber:** aponta a câmera para a etiqueta → digita o apto → salva. Uns 3 a 5 segundos por pacote.
 - **Retirar:** busca o apto (ou lê a etiqueta) → nome de quem retira → assinatura com o dedo → confirma.
-- **Na portaria:** encomendas pendentes por apartamento, alerta de paradas há 7+ dias e botão **Copiar lista geral** para o grupo do condomínio (só apto e quantidade, sem nomes) e botão **Avisar** por apartamento (WhatsApp no telefone cadastrado, copiar ou compartilhar).
+- **Na portaria:** encomendas pendentes por apartamento, busca por apto/bloco, ordem "Por apto" ou "Mais antigas primeiro", filtro "Só paradas há 7+ dias", alerta de paradas há 7+ dias, botão **Copiar lista de paradas** para o síndico (apto, quantidade e dias, sem nome nem código; sempre a lista completa, ignora a busca) e botão **Copiar lista geral** para o grupo do condomínio (só apto e quantidade, sem nomes) e botão **Avisar** por apartamento (WhatsApp no telefone cadastrado, copiar ou compartilhar).
 - **Histórico:** busca por código, apto ou nome. Mostra a assinatura e a trilha de auditoria. Permite corrigir apto, marcar como devolvida ou cancelar com motivo.
 - **Ajustes:** planilha CSV (abre no Excel/Sheets), backup criptografado, telefones dos apartamentos (opcional), troca de PIN, retenção e bloqueio automático.
 
