@@ -52,34 +52,79 @@ export function listBlocks(packages: Pick<PackageRecord, 'block'>[]): string[] {
   );
 }
 
-/** Filtra e devolve da mais recente para a mais antiga (por receivedAt). `now` existe para teste. */
-export function filterHistory(packages: PackageRecord[], filter: HistoryFilter, now: Date = new Date()): PackageRecord[] {
+/** Registro com o texto já normalizado e a data já convertida, para a busca não refazer isso a cada tecla. */
+export interface IndexedPackage {
+  pkg: PackageRecord;
+  /** receivedAt em ms; data inválida vale -Infinity (a mais antiga). */
+  time: number;
+  code: string;
+  name: string;
+  picked: string;
+}
+
+/** Registros indexados, já ordenados do mais recente para o mais antigo. */
+export type HistoryIndex = readonly IndexedPackage[];
+
+function receivedTime(p: PackageRecord): number {
+  const t = Date.parse(p.receivedAt);
+  return Number.isNaN(t) ? -Infinity : t;
+}
+
+/** Ordena uma vez (receivedAt desc; empate por id) e normaliza o texto uma vez. Custo O(n log n), pago só quando os dados mudam. */
+export function buildHistoryIndex(packages: readonly PackageRecord[]): HistoryIndex {
+  const items: IndexedPackage[] = packages.map((pkg) => ({
+    pkg,
+    time: receivedTime(pkg),
+    code: foldText(pkg.code),
+    name: foldText(pkg.recipientName),
+    picked: foldText(pkg.pickedUpBy ?? ''),
+  }));
+  return items.sort((a, b) => {
+    if (a.time === b.time) return a.pkg.id.localeCompare(b.pkg.id);
+    return a.time < b.time ? 1 : -1;
+  });
+}
+
+/** Quantos itens do índice (ordenado desc) têm time >= since. Busca binária. */
+export function countSince(index: HistoryIndex, since: number): number {
+  let lo = 0;
+  let hi = index.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((index[mid]?.time ?? -Infinity) >= since) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Mesmo resultado do filtro ingênuo (oráculo em tests/helpers), usando só o índice. Não reordena: o índice já está na ordem final. */
+export function filterIndexed(index: HistoryIndex, filter: HistoryFilter, now: Date = new Date()): PackageRecord[] {
   const since = periodStart(filter.period ?? 'tudo', now);
   const q = foldText(filter.query);
   const qUnit = normalizeUnit(q);
   const qBlockUnit = parseBlockUnit(q);
-  const kept = packages.filter((p) => {
-    if (since !== null && !(Date.parse(p.receivedAt) >= since)) return false;
-    if (filter.status && p.status !== filter.status) return false;
-    if (filter.block && p.block !== filter.block) return false;
-    if (!q) return true;
-    if (qBlockUnit && p.block === qBlockUnit.block && p.unit === qBlockUnit.unit) return true;
-    return (
-      foldText(p.code).includes(q) ||
-      (qUnit !== '' && p.unit === qUnit) ||
-      foldText(p.recipientName).includes(q) ||
-      foldText(p.pickedUpBy ?? '').includes(q)
-    );
-  });
-  // Data inválida conta como a mais antiga; empate desempata por id, para a ordem ser estável e previsível.
-  const time = (p: PackageRecord): number => {
-    const t = Date.parse(p.receivedAt);
-    return Number.isNaN(t) ? -Infinity : t;
-  };
-  return kept.sort((a, b) => {
-    const ta = time(a);
-    const tb = time(b);
-    if (ta === tb) return a.id.localeCompare(b.id);
-    return ta < tb ? 1 : -1;
-  });
+  const candidates = since === null ? index : index.slice(0, countSince(index, since));
+  const out: PackageRecord[] = [];
+  for (const it of candidates) {
+    const p = it.pkg;
+    if (filter.status && p.status !== filter.status) continue;
+    if (filter.block && p.block !== filter.block) continue;
+    if (
+      q &&
+      !(qBlockUnit && p.block === qBlockUnit.block && p.unit === qBlockUnit.unit) &&
+      !(it.code.includes(q) || (qUnit !== '' && p.unit === qUnit) || it.name.includes(q) || it.picked.includes(q))
+    ) {
+      continue;
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+/** Teto de itens no DOM: acima disso, o porteiro refina a busca. */
+export const MAX_RENDERED = 500;
+
+/** Quantos itens mostrar: o pedido, limitado pelo teto e pelo total. */
+export function visibleCount(limit: number, total: number, max: number = MAX_RENDERED): number {
+  return Math.max(0, Math.min(limit, max, total));
 }

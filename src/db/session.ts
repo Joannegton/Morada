@@ -183,6 +183,11 @@ export class Session {
     return this.currentSettings;
   }
 
+  /** Todos os registros, sem ordenar (quem precisa de ordem própria, como o Histórico, ordena sozinho). */
+  all(): PackageRecord[] {
+    return [...this.packages.values()];
+  }
+
   list(): PackageRecord[] {
     return [...this.packages.values()].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   }
