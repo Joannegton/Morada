@@ -1,58 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
-import { createBackupKey } from '../src/crypto/backup-key';
-import { encryptJson } from '../src/crypto/vault';
-import type { PackageRecord } from '../src/domain/types';
-import { criarPinEOperador, informarOperador, PIN } from './helpers';
-
-const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64');
-
-/**
- * Backup v3 cifrado com `total` encomendas, gerado em node com os mesmos módulos do app (formato de src/db/backup.ts).
- * LOTE001 é a mais antiga e LOTE{total} a mais recente. Semear por restauração evita criar 101 registros pela tela.
- */
-async function gerarBackup(total: number): Promise<string> {
-  const { header, key } = await createBackupKey(PIN);
-  const base = Date.now() - total * 60_000;
-  const ids: string[] = [];
-  const packages = [];
-  for (let i = 1; i <= total; i++) {
-    const id = crypto.randomUUID();
-    const at = new Date(base + i * 60_000).toISOString();
-    const pkg: PackageRecord = {
-      id,
-      code: `LOTE${String(i).padStart(3, '0')}`,
-      carrier: 'outra',
-      block: 'A',
-      unit: String(100 + i),
-      recipientName: '',
-      status: 'aguardando',
-      receivedAt: at,
-      receivedBy: 'Seed',
-      events: [{ at, by: 'Seed', action: 'recebido' }],
-    };
-    const blob = await encryptJson(key, pkg, `backup:v3:pkg:${id}`);
-    ids.push(id);
-    packages.push({ id, iv: b64(blob.iv), data: b64(new Uint8Array(blob.data)) });
-  }
-  const createdAt = new Date().toISOString();
-  const manifest = await encryptJson(
-    key,
-    { createdAt, settings: false, packages: [...ids].sort(), signatures: [], contacts: [] },
-    'backup:v3:manifest',
-  );
-  return JSON.stringify({
-    format: 'portaria-encomendas-backup',
-    version: 3,
-    createdAt,
-    backupKey: { salt: b64(header.salt), iterations: header.iterations, wrapped: { iv: b64(header.wrapped.iv), data: b64(new Uint8Array(header.wrapped.data)) } },
-    manifest: { iv: b64(manifest.iv), data: b64(new Uint8Array(manifest.data)) },
-    settings: null,
-    packages,
-    signatures: [],
-    contacts: [],
-  });
-}
+import { criarPinEOperador } from './helpers';
+import { semearPorBackup, loteSintetico } from './seed-backup';
 
 async function receber(page: Page, codigo: string, apto: string) {
   await page.getByRole('button', { name: /Receber/ }).click();
@@ -90,16 +38,7 @@ test('histórico: período, ordem e padrão "Tudo"', async ({ page }) => {
 });
 
 test('histórico: Mostrar mais 100 leva o foco ao primeiro item novo', async ({ page }, testInfo) => {
-  const arquivo = testInfo.outputPath('backup-101.json');
-  writeFileSync(arquivo, await gerarBackup(101));
-
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Já tenho um backup' }).click();
-  await page.locator('input[type="file"]').setInputFiles(arquivo);
-  await page.getByPlaceholder('PIN do backup').fill(PIN);
-  await page.getByRole('button', { name: 'Restaurar', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 60_000 });
-  await informarOperador(page);
+  await semearPorBackup(page, loteSintetico(101), testInfo.outputPath('backup-101.json'));
   await page.getByRole('button', { name: /Histórico/ }).click();
 
   const itens = page.locator('.list__button');
