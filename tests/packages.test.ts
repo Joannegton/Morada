@@ -8,6 +8,7 @@ import {
   markClosed,
   markDelivered,
   normalizeUnit,
+  sameUnit,
 } from '../src/domain/packages';
 import { csvCell, toCsv } from '../src/domain/csv';
 
@@ -75,5 +76,13 @@ describe('CSV', () => {
     const csv = toCsv([createPackage({ ...base, recipientName: '=1+1' }, 'Ana', now, 'id1')]);
     expect(csv.startsWith('﻿Código;')).toBe(true);
     expect(csv).toContain("'=1+1");
+  });
+});
+
+describe('sameUnit', () => {
+  it('compara depois de normalizar', () => {
+    expect(sameUnit({ block: 'a', unit: '0102' }, { block: 'A', unit: '102' })).toBe(true);
+    expect(sameUnit({ block: 'A', unit: '102' }, { block: 'B', unit: '102' })).toBe(false);
+    expect(sameUnit({ block: '', unit: '102' }, { block: 'A', unit: '102' })).toBe(false);
   });
 });

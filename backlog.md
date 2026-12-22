@@ -21,6 +21,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - `jseq` cresce a cada evento.
 
 ## Feito
+- [x] **ID-048 Corrigir apartamento confere a lista de aptos** — branch feature/id-048-corrigir-apto
 - [x] **ID-040 App: rotação da chave do condomínio** — branch feature/id-040-rotacao-chave (duas fases: R′ aparece antes do envio e a cada desbloqueio; M′ só vale depois do 200; cancelar consulta o servidor)
 - [x] **ID-047 Devolver em lote as encomendas paradas** — branch feature/id-047-devolver-lote (no filtro "Só paradas", seleção por encomenda ou apto, motivo de até 80 caracteres, confirmação com contagem e gravação única com `Session.closeMany`)
 - [x] **ID-046 Resumo do turno para a passagem** — branch feature/id-046-resumo-turno (card "Seu turno" em Na portaria e cópia do resumo sem apto, nome nem código; início do turno só em memória; conta pelo nome do porteiro, então eventos do mesmo nome vindos do sync também entram)

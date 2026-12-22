@@ -1,12 +1,23 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { hasConflictingClosures } from '../../domain/merge';
 import { filterHistory, listBlocks } from '../../domain/history-filter';
-import { unitLabel } from '../../domain/packages';
+import { normalizeUnit, sameUnit, unitLabel } from '../../domain/packages';
+import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
 import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../common';
 
 const PAGE = 100;
+
+/** Move o foco depois do render, sem roubar de outro campo que o porteiro já tocou. */
+function focusLater(target: () => HTMLElement | null, ms: number): void {
+  const before = document.activeElement;
+  setTimeout(() => {
+    const now = document.activeElement;
+    if (now !== before && now !== null && now !== document.body) return;
+    target()?.focus();
+  }, ms);
+}
 
 export function History({ session }: { session: Session }) {
   const version = useSessionVersion(session);
@@ -85,6 +96,9 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
   const [unit, setUnit] = useState(pkg.unit);
   const [block, setBlock] = useState(pkg.block);
   const [reason, setReason] = useState('');
+  const [askOutside, setAskOutside] = useState(false);
+  const fixButton = useRef<HTMLButtonElement>(null);
+  const unitInput = useRef<HTMLInputElement>(null);
 
   // A assinatura só é decifrada quando alguém abre o detalhe, e a URL é liberada ao sair.
   useEffect(() => {
@@ -105,11 +119,31 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
     };
   }, [pkg.signatureId]);
 
-  const apply = async () => {
+  const list = session.settings.unitList;
+  const sameAsCurrent = sameUnit({ block, unit }, pkg);
+  const outside = action === 'mover' && isOutsideList(list, block, unit);
+
+  const commit = async () => {
     if (action === 'mover') await session.moveToUnit(pkg.id, block, unit);
     else if (action) await session.close(pkg.id, action, reason);
     notify('Alteração registrada.');
+    setAskOutside(false);
     setAction(null);
+  };
+
+  const fixUnit = () => {
+    setAskOutside(false);
+    focusLater(() => unitInput.current, 50);
+  };
+
+  /** Com lista preenchida, apto fora dela pede confirmação antes de gravar. */
+  const apply = async () => {
+    if (outside && !askOutside) {
+      setAskOutside(true);
+      focusLater(() => fixButton.current, 0);
+      return;
+    }
+    await commit();
   };
 
   return (
@@ -181,11 +215,29 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
                 <div class="row">
                   <label class="field field--grow">
                     Apartamento
-                    <input value={unit} onInput={(e) => setUnit(e.currentTarget.value)} inputMode="numeric" maxLength={10} />
+                    <input
+                      ref={unitInput}
+                      value={unit}
+                      onInput={(e) => {
+                        setUnit(e.currentTarget.value);
+                        setAskOutside(false);
+                      }}
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={10}
+                    />
                   </label>
                   <label class="field field--small">
                     Bloco
-                    <input value={block} onInput={(e) => setBlock(e.currentTarget.value)} maxLength={10} />
+                    <input
+                      value={block}
+                      onInput={(e) => {
+                        setBlock(e.currentTarget.value);
+                        setAskOutside(false);
+                      }}
+                      autoComplete="off"
+                      maxLength={10}
+                    />
                   </label>
                 </div>
               ) : (
@@ -194,19 +246,35 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
                   <input value={reason} onInput={(e) => setReason(e.currentTarget.value)} maxLength={200} />
                 </label>
               )}
-              <div class="row">
-                <button type="button" class="btn btn--ghost" onClick={() => setAction(null)}>
-                  Voltar
-                </button>
-                <AsyncButton
-                  type="submit"
-                  class="btn btn--primary field--grow"
-                  onClick={apply}
-                  disabled={action === 'mover' ? !unit.trim() : !reason.trim()}
-                >
-                  Confirmar
-                </AsyncButton>
-              </div>
+              {askOutside && outside ? (
+                <div class="stack" role="alert" data-testid="apto-fora">
+                  <p>
+                    <strong>Apto fora da lista. Confirmar mesmo assim?</strong>
+                  </p>
+                  <div class="row">
+                    <button ref={fixButton} type="button" class="btn btn--ghost" onClick={fixUnit}>
+                      Corrigir
+                    </button>
+                    <AsyncButton type="button" class="btn btn--primary field--grow" onClick={commit}>
+                      Confirmar
+                    </AsyncButton>
+                  </div>
+                </div>
+              ) : (
+                <div class="row">
+                  <button type="button" class="btn btn--ghost" onClick={() => setAction(null)}>
+                    Voltar
+                  </button>
+                  <AsyncButton
+                    type="submit"
+                    class="btn btn--primary field--grow"
+                    onClick={apply}
+                    disabled={action === 'mover' ? !normalizeUnit(unit) || sameAsCurrent : !reason.trim()}
+                  >
+                    Confirmar
+                  </AsyncButton>
+                </div>
+              )}
             </form>
           )}
         </div>

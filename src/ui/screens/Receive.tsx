@@ -3,7 +3,7 @@ import { DuplicatePackageError, type Session } from '../../db/session';
 import { normalizeManualCode, parseLabel, type ParsedLabel } from '../../domain/label';
 import { normalizeBlock, normalizeUnit, unitLabel } from '../../domain/packages';
 import { canUndoReceipt, isRecentReceipt, UNDO_WINDOW_MS } from '../../domain/same-unit';
-import { isUnitInList } from '../../domain/unit-list';
+import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, type Carrier } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { NoticeActions } from '../components/NoticeActions';
@@ -112,7 +112,7 @@ export function Receive({ session }: { session: Session }) {
   };
 
   const list = session.settings.unitList;
-  const outside = !!list && list.length > 0 && !isUnitInList(list, block, unit);
+  const outside = isOutsideList(list, block, unit);
 
   /** Com lista preenchida, apto fora dela pede confirmação antes de gravar. */
   const trySave = async () => {
