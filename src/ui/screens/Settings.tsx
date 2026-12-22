@@ -14,6 +14,7 @@ import { SyncCard } from '../components/SyncCard';
 import { UnitListCard } from '../components/UnitListCard';
 import { PinField } from '../components/PinField';
 import { RenewalCard } from '../components/RenewalCard';
+import { MonthlyReportCard } from '../components/MonthlyReportCard';
 import { RepairCard } from '../components/RepairCard';
 import { Join } from './Join';
 
@@ -122,6 +123,8 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
       <UnitListCard session={session} />
 
       {sync && <SyncCard session={session} db={db} sync={sync} onJoin={() => setJoining(true)} />}
+
+      <MonthlyReportCard session={session} />
 
       <div class="card stack" data-testid="resumo">
         <h3>Resumo</h3>
