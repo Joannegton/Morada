@@ -7,6 +7,7 @@ import { daysWaiting, unitKey, unitLabel } from '../../domain/packages';
 import { CARRIER_LABEL } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { SignaturePad, type SignaturePadApi } from '../components/SignaturePad';
+import { NoticeActions } from '../components/NoticeActions';
 import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../common';
 
 export interface PickupTarget {
@@ -20,6 +21,11 @@ interface Banner {
   text: string;
   /** Apto da etiqueta, quando é de outro apto (para o botão "Abrir"). */
   other?: PickupTarget;
+}
+
+interface Done extends PickupTarget {
+  count: number;
+  when: Date;
 }
 
 export function Pickup({ session, initial }: { session: Session; initial: PickupTarget | null }) {
@@ -37,6 +43,9 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
   // Resultado da última leitura (faixa sobre a câmera + aviso fora dela); `n` novo faz o leitor de tela anunciar de novo.
   const [banner, setBanner] = useState<Banner | null>(null);
   const bannerSeq = useRef(0);
+  const [done, setDone] = useState<Done | null>(null);
+  const unitInput = useRef<HTMLInputElement>(null);
+  const doneTitle = useRef<HTMLHeadingElement>(null);
   const padRef = useRef<SignaturePadApi | null>(null);
 
   const pending = useMemo(() => {
@@ -62,6 +71,7 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
     setBanner({ n: ++bannerSeq.current, kind, text, other });
 
   const choose = (t: PickupTarget) => {
+    setDone(null);
     setTarget(t);
     setBlock(t.block);
     setUnit(t.unit);
@@ -111,12 +121,16 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
     if (!png) throw new UserError('Assinatura indisponível.');
     const count = selected.size;
     await session.deliver([...selected], name, png);
-    notify(`✓ ${count} ${count === 1 ? 'encomenda entregue' : 'encomendas entregues'}`);
+    if (target) setDone({ block: target.block, unit: target.unit, count, when: new Date() });
     setTarget(null);
     setUnit('');
     setName('');
     setBanner(null);
   };
+
+  useEffect(() => {
+    if (done) doneTitle.current?.focus();
+  }, [done]);
 
   const toggle = (id: string) => {
     const next = new Set(selected);
@@ -136,7 +150,7 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
       >
         <label class="field field--grow">
           Apartamento
-          <input value={unit} onInput={(e) => setUnit(e.currentTarget.value)} inputMode="numeric" maxLength={10} />
+          <input ref={unitInput} value={unit} onInput={(e) => setUnit(e.currentTarget.value)} inputMode="numeric" maxLength={10} />
         </label>
         <label class="field field--small">
           Bloco
@@ -173,6 +187,29 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
             Abrir {unitLabel(banner.other)}
           </button>
         </div>
+      )}
+
+      {done && !target && (
+        <section class="card notice" aria-labelledby="pickup-done-title">
+          <h2 id="pickup-done-title" ref={doneTitle} tabIndex={-1}>
+            Retirada registrada: {unitLabel(done)}, {done.count} {done.count === 1 ? 'encomenda' : 'encomendas'}
+          </h2>
+          <NoticeActions
+            // A key inclui o instante: duas retiradas seguidas do mesmo apto remontam o componente (texto e links novos).
+            key={`${done.block}|${done.unit}|${done.when.getTime()}`}
+            session={session}
+            block={done.block}
+            unit={done.unit}
+            count={done.count}
+            opts={{ kind: 'pickup', when: done.when }}
+          />
+          <button type="button" class="btn btn--block btn--ghost" onClick={() => {
+              setDone(null);
+              unitInput.current?.focus();
+            }}>
+            Pronto
+          </button>
+        </section>
       )}
 
       {target && (
