@@ -72,7 +72,7 @@ test('ID-047: clique duplo em Devolver grava uma vez só, sem erro', async ({ pa
 
   await page.getByRole('button', { name: /Histórico/ }).click();
   await page.getByRole('button', { name: /BP0201/ }).click();
-  await expect(page.locator('.timeline li').filter({ hasText: 'devolvido' })).toHaveCount(1);
+  await expect(page.locator('.timeline li').filter({ hasText: 'Devolvida' })).toHaveCount(1);
 });
 
 test('ID-047: encomenda baixada em outra aba é recusada com a mensagem dentro do diálogo', async ({ context }) => {
