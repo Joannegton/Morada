@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPackage, formatPendingNotice, groupPendingByUnit } from '../src/domain/packages';
-import { cleanPendingQuery, formatStalledList, viewPending } from '../src/domain/pending-view';
+import { cleanPendingQuery, formatStalledList, stalledPackages, viewPending } from '../src/domain/pending-view';
 
 const now = new Date('2026-12-20T10:00:00Z');
 const day = (n: number) => new Date(now.getTime() - n * 86_400_000);
@@ -74,6 +74,11 @@ describe('visão das pendentes', () => {
     expect(view).toHaveLength(1);
     expect(formatPendingNotice(groups, now)).toContain('Apto 101');
     expect(formatStalledList(groups, now)).toContain('Apto 201');
+  });
+  it('stalledPackages: só as encomendas com 7+ dias do grupo', () => {
+    const g = groups.find((x) => x.unit === '201')!;
+    expect(stalledPackages(g, now).map((p) => p.id)).toEqual(['4']);
+    expect(stalledPackages(groups.find((x) => x.unit === '101')!, now)).toEqual([]);
   });
   it('sem paradas', () => {
     expect(formatStalledList([], now)).toContain('Nenhuma');

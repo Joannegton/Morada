@@ -387,6 +387,31 @@ export class Session {
     );
   }
 
+  /** Devolve/cancela várias encomendas numa única transação, tudo ou nada. Se alguma já foi baixada, recusa todas. */
+  closeMany(ids: string[], status: 'devolvido' | 'cancelado', reason: string): Promise<void> {
+    return this.exclusive(async () => {
+      const unique = [...new Set(ids)];
+      if (unique.length === 0) throw new UserError('Selecione ao menos uma encomenda.');
+      const why = cleanText(reason, LIMITS.batchReason + 1);
+      if (!why) throw new UserError('Informe o motivo.');
+      if (why.length > LIMITS.batchReason) throw new UserError(`O motivo aceita até ${LIMITS.batchReason} caracteres.`);
+      const operator = this.requireOperator();
+      const now = new Date();
+      const current = await Promise.all(unique.map((id) => this.fresh(id)));
+      const updated = current.map((p) => markClosed(p, status, reason, operator, now));
+      const sealed = await Promise.all(updated.map((p) => sealPackage(this.key, p)));
+      const touches = await this.touches(updated.map((p) => pkgTouch(p, true)));
+      await this.write(['packages'], (tx, add) => {
+        for (const r of sealed) add(tx.objectStore('packages').put(r));
+      }, undefined, touches);
+      for (const [i, p] of updated.entries()) {
+        this.packages.set(p.id, p);
+        this.cache.set(p.id, cached(sealed[i]!, p));
+      }
+      this.emit();
+    });
+  }
+
   moveToUnit(id: string, block: string, unit: string): Promise<void> {
     return this.exclusive(async () =>
       this.replace(changeUnit(await this.fresh(id), block, unit, this.requireOperator(), new Date())),

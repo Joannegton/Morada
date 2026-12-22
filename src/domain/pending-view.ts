@@ -1,4 +1,5 @@
 import { daysWaiting, LIMITS, unitLabel, type UnitGroup } from './packages';
+import type { PackageRecord } from './types';
 
 export type PendingOrder = 'apto' | 'antigas';
 
@@ -16,6 +17,11 @@ export function oldestDays(g: UnitGroup, now: Date): number {
 
 function oldestTime(g: UnitGroup): number {
   return Math.min(...g.packages.map((p) => new Date(p.receivedAt).getTime()));
+}
+
+/** Encomendas do grupo paradas há STALLED_DAYS+ dias (as que podem ser devolvidas em lote). */
+export function stalledPackages(g: UnitGroup, now: Date): PackageRecord[] {
+  return g.packages.filter((p) => daysWaiting(p, now) >= STALLED_DAYS);
 }
 
 export interface PendingViewOptions {
