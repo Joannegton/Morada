@@ -227,3 +227,18 @@ dialog.sheet-modal p { margin: 0; }
 .qr { width: min(100%, 20rem); height: auto; align-self: center; image-rendering: pixelated; background: #fff; border-radius: 8px; }
 .qr-text { display: block; word-break: break-all; font-size: 0.75rem; user-select: all; }
 .join-code { font-size: 2.4rem; font-weight: 700; letter-spacing: 0.12em; text-align: center; margin: 4px 0; }
+
+/* Código de recuperação (ID-039) */
+.recovery-code { font-size: 1.35rem; font-weight: 700; letter-spacing: 0.08em; text-align: center; word-break: break-word; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.event--flag { border-left: 4px solid var(--danger); padding-left: 10px; }
+.list-plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+
+/* Folha de impressão do código: na impressão, só ela aparece. */
+.print-sheet { display: flex; flex-direction: column; gap: 16px; padding: 8px; }
+.print-sheet .recovery-code { font-size: 1.8rem; border: 2px solid currentColor; padding: 16px; }
+@media print {
+  body * { visibility: hidden; }
+  .print-sheet, .print-sheet * { visibility: visible; }
+  .print-sheet { position: absolute; inset: 0; padding: 24px; background: #fff; color: #000; }
+  .no-print { display: none !important; }
+}

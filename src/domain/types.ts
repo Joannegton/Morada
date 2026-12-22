@@ -95,4 +95,7 @@ export interface AuditEvent {
   by: string;
   deviceLabel: string;
   targetLabel?: string;
+  /** Aparelho que agiu e aparelho alvo (uuid): o que casa o evento cifrado com o do servidor (4.9). */
+  actorDeviceId?: string;
+  targetDeviceId?: string;
 }

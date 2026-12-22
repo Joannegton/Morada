@@ -40,7 +40,7 @@ export function cleanRecoveryInput(text: string): string {
 export const displayRecoveryInput = (text: string): string => (cleanRecoveryInput(text).match(/.{1,4}/g) ?? []).join('-');
 
 /** Lê o código digitado: confere tamanho, caracteres e verificação. Devolve os 16 bytes ou null. */
-export function parseRecoveryCode(text: string): Uint8Array | null {
+export function parseRecoveryCode(text: string): Uint8Array<ArrayBuffer> | null {
   if (typeof text !== 'string' || text.length > 64) return null;
   const compact = text.toUpperCase().replace(/[\s-]/g, '');
   if (compact.length !== RECOVERY_CODE_LENGTH) return null;
@@ -63,4 +63,17 @@ export function parseRecoveryCode(text: string): Uint8Array | null {
     m >>= 8n;
   }
   return out;
+}
+
+/** Tudo o que a folha impressa leva: o código e as instruções, nada mais (nem nome, apartamento ou PIN). */
+export function recoveryPrintSheet(code: string): { title: string; code: string; lines: string[] } {
+  return {
+    title: 'Código de recuperação',
+    code,
+    lines: [
+      'Guarde lacrado com o síndico. Quem tem este código acessa todos os dados.',
+      'Para usar: no app da portaria, toque em Entrar com o código de recuperação e digite o código.',
+      'Cada código vale uma vez. Depois de usado, o app gera um novo.',
+    ],
+  };
 }

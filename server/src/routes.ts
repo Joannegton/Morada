@@ -12,6 +12,7 @@ import { consumeCliCode } from './codes.ts';
 import { decodeB64, hashCliCode, isDupe, isUuid, safeEqual, toBuffer } from './util.ts';
 
 export const CONDOS_PER_HOUR_PER_IP = 5;
+export const SECURITY_EVENTS_PAGE = 200;
 
 interface Target {
   id: string;
@@ -135,7 +136,9 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
           ...(d.revoked_on ? { revokedOn: d.revoked_on, revokedReason: d.revoked_reason } : {}),
           self: d.id === auth.deviceId,
         }));
-        reply(ctx, journal, auth, 200, { devices });
+        // O servidor é quem sabe se há código (hash e blob); o app não deduz isso dos eventos.
+        const rec = await ctx.db.query<{ has: boolean }>('SELECT (recovery_auth_hash IS NOT NULL AND recovery_blob IS NOT NULL) AS has FROM condos WHERE id = $1', [auth.condoId]);
+        reply(ctx, journal, auth, 200, { devices, hasRecovery: rec.rows[0]?.has === true });
       }),
     },
   };
@@ -198,6 +201,27 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
           await revokeDevice(tx, emit, { condoId: auth.condoId, actor: auth.deviceId, target, reason: 'revoked' });
         });
         reply(ctx, journal, auth, 204);
+      }),
+    },
+  };
+
+  // Eventos de segurança (4.9), dos mais novos para os mais antigos, até SECURITY_EVENTS_PAGE por resposta; o cliente pagina
+  // com `before` = menor id recebido. Só os dos últimos 365 dias (a mesma retenção da auditoria cifrada).
+  routes['/v1/security-events'] = {
+    name: '/v1/security-events',
+    handlers: {
+      GET: authed(async (ctx, auth) => {
+        const before = new URL(ctx.req.url ?? '', 'http://x').searchParams.getAll('before');
+        if (before.length > 1 || (before[0] !== undefined && !/^\d{1,15}$/.test(before[0]))) throw new HttpError(400, 'bad_request');
+        const { rows } = await ctx.db.query<{ id: string; type: string; via_recovery: boolean; actor_device: string | null; target_device: string | null; occurred: string }>(
+          `SELECT id::text AS id, type, via_recovery, actor_device, target_device, occurred_on::text AS occurred
+             FROM security_events
+            WHERE condo_id = $1 AND ($2::bigint IS NULL OR id < $2::bigint) AND occurred_on > current_date - 365
+            ORDER BY id DESC LIMIT ${SECURITY_EVENTS_PAGE}`,
+          [auth.condoId, before[0] ?? null],
+        );
+        const events = rows.map((e) => ({ id: Number(e.id), type: e.type, viaRecovery: e.via_recovery, actorDevice: e.actor_device, targetDevice: e.target_device, on: e.occurred }));
+        reply(ctx, journal, auth, 200, { events });
       }),
     },
   };

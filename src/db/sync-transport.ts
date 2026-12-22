@@ -51,7 +51,7 @@ const REVOKE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Códigos aceitos por status para 401/403 (docs/arquitetura-sync.md, seção 7). Fora disso, resposta suspeita. */
 const AUTH_BY_STATUS: Record<number, readonly string[]> = {
   401: ['unauthorized'],
-  403: ['revoked', 'pending', 'recovery_auth_required', 'forbidden'],
+  403: ['revoked', 'pending', 'recovery_auth_required', 'recovery_not_reset_device', 'forbidden'],
 };
 const SUSPENDING: readonly string[] = ['unauthorized', 'revoked', 'pending'];
 
@@ -200,7 +200,7 @@ export function createSyncTransport(options: SyncTransportOptions): SyncTranspor
     const body = isJson(res) ? parseJson(text) : undefined;
     const code = isObject(body) && typeof body.error === 'string' && KNOWN_API_ERRORS.includes(body.error) ? body.error : null;
 
-    if (status === 429) throw new SyncRateLimitedError(retryAfterSeconds(res.headers.get('retry-after')));
+    if (status === 429) throw new SyncRateLimitedError(retryAfterSeconds(res.headers.get('retry-after')), code);
     if (status >= 500 || code === null || !isObject(body)) throw new SyncTransientError();
 
     if (status === 401 || status === 403) {

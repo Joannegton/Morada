@@ -19,21 +19,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
   - **a cadeia `h` confere**;
   - `jseq` cresce a cada evento.
-- [ ] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** (M). Inclui:
-  - gerar, trocar (pede o código atual) e imprimir;
-  - entrar com o código (consome e obriga a gerar outro);
-  - lista de aparelhos com motivo e data;
-  - remover, com o caminho do código quando o limite acaba;
-  - tela Segurança;
-  - **tela de recadastro** ("Servidor restaurado. Peça o código de recadastro ao administrador.").
-
-  *Aceite:*
-  - troca sem o código atual é recusada;
-  - após uso, exige código novo;
-  - limite esgotado oferece o código de recuperação;
-  - revogado mostra motivo, data e "Confirme com o síndico antes de parear de novo";
-  - **`reason=restore` mostra a tela de recadastro, e não "pareie de novo"**;
-  - evento sem par cifrado aparece destacado.
 - [ ] **ID-040 App: rotação da chave do condomínio** (G). Inclui:
   - fase 1 local (`pending-rotation` com M′ e R′);
   - **R′ exibido já na fase 1, com "Anotei", e reexibido a cada desbloqueio enquanto houver `pending-rotation`**;
@@ -78,6 +63,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - documentação atualizada.
 
 ## Feito
+- [x] **ID-039 App: código de recuperação, aparelhos, revogação, segurança** — branch feature/id-039-recuperacao-aparelhos (entrada por código em duas etapas atômicas, tela Segurança, recadastro)
 - [x] **ID-038 App: juntar dados ao parear** — branch feature/id-038-juntar-dados (entrada em duas fases: revisão só leitura e "Enviar meus dados")
 - [x] **ID-042 e2e instáveis sob carga** — branch feature/id-042-e2e-estavel (corrige também o foco que pulava do Bloco para o Apartamento em Receber)
 - [x] **ID-037 App: pareamento em duas etapas** — branch feature/id-037-pareamento (inclui o e2e com dois navegadores pendente do ID-036)

@@ -73,6 +73,16 @@ export interface SyncConfig {
   /** Primeiro sync depois de aprovar: o condomínio não tem lista de aptos, então a local fica (apagado no fim do ciclo). */
   joinKeepUnitList?: true;
   lastSyncAt?: string;
+  /**
+   * Auditoria que falta gravar depois da entrada com o código de recuperação (`recovery-created`): na hora de entrar ainda
+   * não há sessão. A próxima sessão grava e apaga a marca.
+   */
+  pendingAudit?: PendingAudit;
+}
+
+export interface PendingAudit {
+  type: string;
+  at: string;
 }
 
 import { UUID_RE } from './uuid';
@@ -81,7 +91,7 @@ const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const REASONS: readonly string[] = ['auth', 'restore', 'jseq', 'key-mismatch', 'key-mismatch-epoch'];
 const KEYS = [
   'v', 'condoId', 'deviceId', 'token', 'epoch', 'cursor', 'jseq', 'apiOrigin', 'suspicious', 'refused',
-  'suspension', 'retentionReductionSeen', 'autoLockIncreaseSeen', 'resync', 'joinReview', 'joinKeepUnitList', 'lastSyncAt',
+  'suspension', 'retentionReductionSeen', 'autoLockIncreaseSeen', 'resync', 'joinReview', 'joinKeepUnitList', 'lastSyncAt', 'pendingAudit',
 ];
 
 const isIso = (v: unknown): v is string => typeof v === 'string' && ISO_RE.test(v) && Number.isFinite(Date.parse(v));
@@ -153,6 +163,11 @@ export function parseSyncConfig(raw: unknown): SyncConfig | null {
   if (raw.joinKeepUnitList !== undefined) {
     if (raw.joinKeepUnitList !== true) return null;
     out.joinKeepUnitList = true;
+  }
+  if (raw.pendingAudit !== undefined) {
+    const a = raw.pendingAudit;
+    if (!isObject(a) || Object.keys(a).some((k) => k !== 'type' && k !== 'at') || typeof a.type !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(a.type) || !isIso(a.at)) return null;
+    out.pendingAudit = { type: a.type, at: a.at };
   }
   if (raw.lastSyncAt !== undefined) {
     if (!isIso(raw.lastSyncAt)) return null;

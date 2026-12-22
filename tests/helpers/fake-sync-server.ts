@@ -32,6 +32,17 @@ interface Dev {
   label?: string;
   /** Reivindicou um pareamento e ainda não foi confirmado por A: só acessa `/result`. */
   pending?: boolean;
+  created?: string;
+}
+
+/** Evento de segurança do servidor (como `GET /v1/security-events`). */
+export interface FakeEvent {
+  id: number;
+  type: string;
+  viaRecovery: boolean;
+  actorDevice: string | null;
+  targetDevice: string | null;
+  on: string;
 }
 
 interface Pairing {
@@ -114,6 +125,14 @@ export interface FakeSyncServer {
   pendingDevices(): number;
   /** O servidor passa a informar dados trocados no pareamento (null desliga). */
   tamperPairing(mode: PairingTamper | null): void;
+  /** Eventos de segurança gravados até agora. */
+  events(): FakeEvent[];
+  /** Há código de recuperação cadastrado? */
+  hasRecovery(): boolean;
+  /** Aparelho que pode gravar o código de recuperação sem o atual (o criador, ou quem usou o código). */
+  recoveryResetDevice(): string | null;
+  /** Aparelhos do condomínio com o motivo da revogação (`undefined` = ativo). */
+  deviceStates(): { id: string; reason?: string; pending: boolean }[];
   /** Todos os pareamentos vencem agora. */
   expirePairings(): void;
   pairingCount(): number;
@@ -150,6 +169,14 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
   const pairings = new Map<string, Pairing>();
   let pairingTamper: PairingTamper | null = null;
   const enrolled = new Map<string, { code: string; keyId: string; condoId: string; deviceId: string }>();
+  let recovery: { authHash: string; blob: string } | null = null;
+  let resetDevice: string | null = null;
+  let eventSeq = 0;
+  const events: FakeEvent[] = [];
+  const addEvent = (type: string, o: { via?: boolean; actor?: string | null; target?: string | null } = {}): void => {
+    events.push({ id: ++eventSeq, type, viaRecovery: o.via === true, actorDevice: o.actor ?? null, targetDevice: o.target ?? null, on: new Date().toISOString().slice(0, 10) });
+  };
+  const stdKeyId = (): string => b64std(b64Decode(condo!.keyId)!);
 
   const json = (status: number, body: unknown, extra: Record<string, string> = {}): FakeResponse => ({
     status,
@@ -198,7 +225,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
   }
 
   async function newDevice(tokenHash: Uint8Array, pending = false): Promise<Dev> {
-    const dev: Dev = { id: uuid(), ...(pending && { pending: true }) };
+    const dev: Dev = { id: uuid(), created: new Date().toISOString().slice(0, 10), ...(pending && { pending: true }) };
     devices.set(hex(tokenHash), dev);
     jseq++;
     return dev;
@@ -224,7 +251,11 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       devices.clear();
       head = 0;
       jseq = 0;
+      recovery = null;
+      events.length = 0;
       const dev = await newDevice(tokenHash);
+      resetDevice = dev.id;
+      addEvent('device-added', { actor: dev.id, target: dev.id });
       enrolled.set(hex(tokenHash), { code: b.enrollCode, keyId: b64url(keyId), condoId: condo.id, deviceId: dev.id });
       return json(201, { condoId: condo.id, deviceId: dev.id, epoch: condo.epoch });
     }
@@ -245,6 +276,9 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
         condo.epoch = uuid();
       }
       const dev = await newDevice(tokenHash);
+      recovery = null; // o código vigente é aposentado (3.6)
+      resetDevice = dev.id;
+      addEvent('condo-reenrolled', { actor: dev.id, target: dev.id });
       return json(201, { deviceId: dev.id, epoch: condo.epoch });
     }
 
@@ -265,6 +299,55 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       const dev = await newDevice(tokenHash, true);
       p.claimed = { devId: dev.id, tokenHash };
       return json(200, { deviceId: dev.id });
+    }
+
+    // Abrir o código (sem token): devolve o blob sem consumir nada.
+    if (req.method === 'POST' && path === '/v1/recovery/open') {
+      const b = parseBody(req);
+      const auth = typeof b?.auth === 'string' ? b64Decode(b.auth) : null;
+      if (auth?.length !== 32) return err(400, 'bad_request');
+      if (!condo || !recovery || recovery.authHash !== (await sha256Hex(auth))) return err(404, 'not_found');
+      addEvent('recovery-opened', { via: true });
+      return json(200, { condoId: condo.id, epoch: condo.epoch, keyId: stdKeyId(), blob: recovery.blob });
+    }
+    // Uso do código (sem token): atômico. Consome R, grava R′ com o blob e cria o aparelho já ativo. Idempotente.
+    if (req.method === 'POST' && path === '/v1/recovery/claim') {
+      const b = parseBody(req);
+      const auth = typeof b?.auth === 'string' ? b64Decode(b.auth) : null;
+      const tokenHash = typeof b?.tokenHash === 'string' ? b64Decode(b.tokenHash) : null;
+      const newHash = typeof b?.newAuthHash === 'string' ? b64Decode(b.newAuthHash) : null;
+      const newBlobBytes = typeof b?.newBlob === 'string' ? b64Decode(b.newBlob) : null;
+      const newBlob = newBlobBytes && newBlobBytes.length > 0 && newBlobBytes.length <= 512 ? (b!.newBlob as string) : null;
+      if (auth?.length !== 32 || tokenHash?.length !== 32 || newHash?.length !== 32 || newBlob === null) return err(400, 'bad_request');
+      const authHashHex = await sha256Hex(auth);
+      if (authHashHex === hex(newHash)) return err(400, 'bad_request');
+      if (condo && recovery && recovery.authHash === hex(newHash) && recovery.blob === newBlob) {
+        const prior = devices.get(hex(tokenHash));
+        if (prior && !prior.revoked && !prior.gone) return json(200, { deviceId: prior.id, condoId: condo.id, epoch: condo.epoch, keyId: stdKeyId() });
+      }
+      if (!condo || !recovery || recovery.authHash !== authHashHex) return err(404, 'not_found');
+      const dev = await newDevice(tokenHash);
+      recovery = { authHash: hex(newHash), blob: newBlob };
+      resetDevice = null;
+      addEvent('device-added', { via: true, actor: dev.id, target: dev.id });
+      addEvent('recovery-used', { via: true, actor: dev.id, target: dev.id });
+      addEvent('recovery-created', { actor: dev.id });
+      return json(200, { deviceId: dev.id, condoId: condo.id, epoch: condo.epoch, keyId: stdKeyId() });
+    }
+    // Revogar com o código (sem token e sem limite diário).
+    if (req.method === 'POST' && path === '/v1/recovery/revoke') {
+      const b = parseBody(req);
+      const auth = typeof b?.auth === 'string' ? b64Decode(b.auth) : null;
+      if (auth?.length !== 32 || typeof b?.deviceId !== 'string') return err(400, 'bad_request');
+      if (!condo || !recovery || recovery.authHash !== (await sha256Hex(auth))) return err(404, 'not_found');
+      const target = [...devices.values()].find((d) => d.id === b.deviceId);
+      if (!target) return err(404, 'not_found');
+      if (!target.revoked && !target.gone) {
+        target.revoked = { reason: 'revoked', on: today() };
+        addEvent('device-revoked', { via: true, actor: null, target: target.id });
+        jseq++;
+      }
+      return { status: 204, headers: stateHeaders(), body: '' };
     }
 
     const a = await authenticate(req, /^\/v1\/pairings\/[0-9a-f-]{36}\/result$/.test(path));
@@ -311,13 +394,17 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
         }
         p.confirmed = true;
         target.pending = false;
+        addEvent('device-added', { actor: dev.id, target: target.id });
         jseq++;
         return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
       }
       if (action === 'reject' && req.method === 'POST') {
         if (!p || p.creator !== dev.id || p.confirmed) return err(404, 'not_found', {}, sh);
         const target = p.claimed && [...devices.values()].find((d) => d.id === p.claimed!.devId);
-        if (target && target.pending) target.revoked = { reason: 'pairing-rejected', on: today() };
+        if (target && target.pending) {
+          target.revoked = { reason: 'pairing-rejected', on: today() };
+          addEvent('pairing-rejected', { actor: dev.id, target: target.id });
+        }
         pairings.delete(pr[1]!);
         jseq++;
         return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
@@ -334,6 +421,65 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
       return err(404, 'not_found', {}, sh);
     }
 
+    if (path === '/v1/devices' && req.method === 'GET') {
+      const list = [...devices.values()]
+        .filter((d) => !d.gone)
+        .sort((x, y) => Number(!!x.revoked) - Number(!!y.revoked))
+        .map((d) => ({
+          id: d.id,
+          label: d.label ?? null,
+          pending: !!d.pending,
+          createdOn: d.created ?? today(),
+          lastSeenOn: today(),
+          ...(d.revoked ? { revokedOn: d.revoked.on, revokedReason: d.revoked.reason } : {}),
+          self: d.id === dev.id,
+        }));
+      return json(200, { devices: list, hasRecovery: recovery !== null, epoch: condo!.epoch, head, jseq }, sh);
+    }
+    const del = /^\/v1\/devices\/([0-9a-f-]{36})$/.exec(path);
+    if (del && req.method === 'DELETE') {
+      if (del[1] === dev.id) return err(409, 'cannot_revoke_self', {}, sh);
+      const target = [...devices.values()].find((d) => d.id === del[1] && !d.gone);
+      if (!target) return err(404, 'not_found', {}, sh);
+      if (!target.revoked) {
+        if (target.pending) {
+          target.revoked = { reason: 'pairing-rejected', on: today() };
+          addEvent('pairing-rejected', { actor: dev.id, target: target.id });
+        } else {
+          if (events.filter((e) => e.type === 'device-revoked' && !e.viaRecovery && e.on === today()).length >= 2) return err(429, 'revoke_limit', {}, { ...sh, 'retry-after': '3600' });
+          target.revoked = { reason: 'revoked', on: today() };
+          addEvent('device-revoked', { actor: dev.id, target: target.id });
+        }
+        jseq++;
+      }
+      return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
+    }
+    if (path === '/v1/condo/recovery' && req.method === 'PUT') {
+      const b = parseBody(req);
+      const authHash = typeof b?.authHash === 'string' ? b64Decode(b.authHash) : null;
+      const blob = typeof b?.blob === 'string' ? b64Decode(b.blob) : null;
+      const current = b?.currentAuth === undefined ? undefined : typeof b.currentAuth === 'string' ? b64Decode(b.currentAuth) : null;
+      if (!b || authHash?.length !== 32 || !blob || blob.length > 512 || current === null || (current !== undefined && current.length !== 32)) return err(400, 'bad_request', {}, sh);
+      const sameHash = recovery !== null && recovery.authHash === hex(authHash);
+      if (sameHash && recovery!.blob === (b.blob as string)) return { status: 204, headers: sh, body: '' }; // idempotente
+      if (current) {
+        if (!recovery || recovery.authHash !== (await sha256Hex(current))) return err(403, 'recovery_auth_required', {}, sh);
+      } else if (recovery) return err(403, 'recovery_auth_required', {}, sh);
+      else if (resetDevice !== dev.id) return err(403, 'recovery_not_reset_device', {}, sh);
+      if (sameHash) return err(400, 'bad_request', {}, sh);
+      const changed = recovery !== null;
+      recovery = { authHash: hex(authHash), blob: b.blob as string };
+      resetDevice = null;
+      addEvent(changed ? 'recovery-changed' : 'recovery-created', { actor: dev.id });
+      jseq++;
+      return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
+    }
+    if (path === '/v1/security-events' && req.method === 'GET') {
+      const before = req.query.get('before');
+      const list = events.filter((e) => before === null || e.id < Number(before)).sort((x, y) => y.id - x.id);
+      return json(200, { events: list.slice(0, 200), epoch: condo!.epoch, head, jseq }, sh);
+    }
+
     if (path === '/v1/devices/me' && req.method === 'PUT') {
       const b = parseBody(req);
       if (!b || typeof b.label !== 'string' || !b64Decode(b.label)) return err(400, 'bad_request', {}, sh);
@@ -342,6 +488,7 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
     }
     if (path === '/v1/devices/me' && req.method === 'DELETE') {
       dev.gone = true;
+      addEvent('device-left', { actor: dev.id, target: dev.id });
       jseq++;
       return { status: 204, headers: { ...sh, 'x-jseq': String(jseq) }, body: '' };
     }
@@ -485,6 +632,10 @@ export function createFakeSyncServer(origin = 'https://sync.test'): FakeSyncServ
     expirePairings() {
       for (const p of pairings.values()) p.expiresAt = Date.now() - 1;
     },
+    events: () => events.map((e) => ({ ...e })),
+    hasRecovery: () => recovery !== null,
+    recoveryResetDevice: () => resetDevice,
+    deviceStates: () => [...devices.values()].filter((d) => !d.gone).map((d) => ({ id: d.id, ...(d.revoked && { reason: d.revoked.reason }), pending: !!d.pending })),
     pairingCount: () => pairings.size,
     dropPairings: () => pairings.clear(),
   };

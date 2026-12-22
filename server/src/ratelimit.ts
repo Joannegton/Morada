@@ -43,7 +43,7 @@ class BucketMap {
  * (`LongPurpose`). Encher o mapa de uma finalidade (um atacante com muitos IPs) não bloqueia as outras,
  * em especial a recuperação.
  */
-export type LongPurpose = 'condos' | 'pairing' | 'recovery' | 'reenroll';
+export type LongPurpose = 'condos' | 'pairing' | 'recovery-open' | 'recovery-claim' | 'recovery-revoke' | 'reenroll';
 
 export class RateLimiter {
   private short: BucketMap;

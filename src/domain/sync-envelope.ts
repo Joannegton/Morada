@@ -1,3 +1,4 @@
+import { UUID_RE } from './uuid';
 import { fromBase64Url } from './base64url';
 import { canonicalJson } from './canonical';
 import type { SyncedCondoSettings, SyncedContact } from './merge';
@@ -211,13 +212,18 @@ export function parseCondoSettings(raw: unknown, deviceId: string): SyncedCondoS
 }
 
 export function parseAuditBody(raw: unknown): AuditEvent | null {
-  if (!isRecord(raw) || !onlyKeys(raw, ['type', 'at', 'by', 'deviceLabel', 'targetLabel'])) return null;
+  if (!isRecord(raw) || !onlyKeys(raw, ['type', 'at', 'by', 'deviceLabel', 'targetLabel', 'actorDeviceId', 'targetDeviceId'])) return null;
   if (typeof raw.type !== 'string' || !AUDIT_TYPE.test(raw.type) || !isSyncDate(raw.at)) return null;
   if (!cleanStr(raw.by, LIMITS.operator) || !cleanStr(raw.deviceLabel, LIMITS.operator)) return null;
   const out: AuditEvent = { type: raw.type, at: raw.at, by: raw.by, deviceLabel: raw.deviceLabel };
   if (raw.targetLabel !== undefined) {
     if (!cleanStr(raw.targetLabel, LIMITS.operator)) return null;
     out.targetLabel = raw.targetLabel;
+  }
+  for (const f of ['actorDeviceId', 'targetDeviceId'] as const) {
+    if (raw[f] === undefined) continue;
+    if (typeof raw[f] !== 'string' || !UUID_RE.test(raw[f] as string)) return null;
+    out[f] = raw[f] as string;
   }
   return out;
 }

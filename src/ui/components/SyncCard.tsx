@@ -12,6 +12,7 @@ import type { JoinReviewInfo } from '../../db/sync-join-review';
 import { AddDevice, useCondoLabel } from './AddDevice';
 import { JoinReviewCard } from './JoinReviewCard';
 import { ConfirmWithPin } from './ConfirmWithPin';
+import { RestoreForm } from './RestoreForm';
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -20,7 +21,7 @@ function formatTime(iso: string): string {
 }
 
 /** Ajustes > Sincronização: ligar com o código do administrador, ver o estado, sincronizar agora e sair. */
-export function SyncCard({ session, db, sync, onJoin }: { session: Session; db: Db; sync: SyncController; onJoin: () => void }) {
+export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: Session; db: Db; sync: SyncController; onJoin: () => void; onSecurity: () => void }) {
   useSessionVersion(session);
   const notify = useNotify();
   const [tick, setTick] = useState(0);
@@ -124,38 +125,17 @@ export function SyncCard({ session, db, sync, onJoin }: { session: Session; db: 
       {(status.refused ?? 0) > 0 && <p class="warning">O servidor recusou {status.refused} registro(s) (cota ou tamanho). Eles ficam só neste aparelho.</p>}
       {status.suspicious > 0 && <p class="warning">{status.suspicious} registro(s) recusado(s) por suspeita. Avise o administrador.</p>}
       {status.retentionInGrace && <p class="warning">Outro aparelho reduziu o prazo de retenção. Vale depois de 7 dias.</p>}
-      {suspension?.reason === 'restore' && (
-        <div class="stack">
-          <label class="field">
-            Código de recadastro
-            <input
-              type="text"
-              value={code}
-              maxLength={64}
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellcheck={false}
-              aria-label="Código de recadastro"
-              onInput={(e) => setCode(e.currentTarget.value)}
-            />
-          </label>
-          <AsyncButton
-            class="btn btn--primary"
-            disabled={!code.trim()}
-            onClick={async () => {
-              await sync.reenroll(code);
-              setCode('');
-              notify('Aparelho recadastrado.');
-            }}
-          >
-            Recadastrar
-          </AsyncButton>
-        </div>
+      {suspension?.reason === 'restore' && <RestoreForm sync={sync} />}
+      {suspension?.reason !== 'restore' && (
+        <AsyncButton class="btn" onClick={async () => void (await sync.engine.syncNow({ manual: true }))}>
+          Sincronizar agora
+        </AsyncButton>
       )}
-      <AsyncButton class="btn" onClick={async () => void (await sync.engine.syncNow({ manual: true }))}>
-        Sincronizar agora
-      </AsyncButton>
+      {!suspension && (
+        <button type="button" class="btn" onClick={onSecurity} data-testid="open-security">
+          Segurança: código de recuperação e aparelhos
+        </button>
+      )}
       {!suspension && <AddDevice session={session} sync={sync} />}
       <details>
         <summary>Sair da sincronização</summary>
