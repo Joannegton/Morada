@@ -7,20 +7,7 @@ import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, type Carrier } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { NoticeActions } from '../components/NoticeActions';
-import { AsyncButton, useNotify, useSessionVersion } from '../common';
-
-/**
- * Move o foco depois que o formulário renderiza, mas só se o porteiro não tocou em outro
- * campo nesse meio-tempo (senão o texto digitado no Bloco cairia no Apartamento).
- */
-function focusLater(target: () => HTMLElement | null, ms: number): void {
-  const before = document.activeElement;
-  setTimeout(() => {
-    const now = document.activeElement;
-    if (now !== before && now !== null && now !== document.body) return;
-    target()?.focus();
-  }, ms);
-}
+import { AsyncButton, focusLater, useNotify, useSessionVersion } from '../common';
 
 export function Receive({ session }: { session: Session }) {
   useSessionVersion(session);

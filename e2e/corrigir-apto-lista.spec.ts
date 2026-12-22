@@ -37,14 +37,14 @@ test('ID-048: corrigir apartamento confere a lista de aptos', async ({ page }) =
   await page.getByRole('button', { name: 'Confirmar', exact: true }).click();
   const aviso = page.getByTestId('apto-fora');
   await expect(aviso).toContainText('Apto fora da lista. Confirmar mesmo assim?');
-  await expect(page.locator('.timeline')).not.toContainText('apto alterado');
+  await expect(page.locator('.timeline')).not.toContainText('Apto corrigido');
 
   // Corrigir volta ao formulário; apto da lista grava direto.
   await page.getByRole('button', { name: 'Corrigir', exact: true }).click();
   await expect(aviso).toHaveCount(0);
   await page.getByLabel('Apartamento').fill('102');
   await page.getByRole('button', { name: 'Confirmar', exact: true }).click();
-  await expect(page.locator('.timeline')).toContainText('apto alterado');
+  await expect(page.locator('.timeline')).toContainText('Apto corrigido');
   await expect(page.getByRole('heading', { name: /102/ })).toBeVisible();
 
   // Fora da lista, depois de confirmar, grava.

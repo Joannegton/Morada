@@ -1,23 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { hasConflictingClosures } from '../../domain/merge';
+import { EVENT_LABEL } from '../../domain/event-label';
 import { filterHistory, listBlocks } from '../../domain/history-filter';
 import { normalizeUnit, sameUnit, unitLabel } from '../../domain/packages';
 import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
-import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../common';
+import { AsyncButton, focusLater, formatDateTime, useNotify, useSessionVersion } from '../common';
 
 const PAGE = 100;
-
-/** Move o foco depois do render, sem roubar de outro campo que o porteiro já tocou. */
-function focusLater(target: () => HTMLElement | null, ms: number): void {
-  const before = document.activeElement;
-  setTimeout(() => {
-    const now = document.activeElement;
-    if (now !== before && now !== null && now !== document.body) return;
-    target()?.focus();
-  }, ms);
-}
 
 export function History({ session }: { session: Session }) {
   const version = useSessionVersion(session);
@@ -25,19 +16,47 @@ export function History({ session }: { session: Session }) {
   const [status, setStatus] = useState<PackageStatus | ''>('');
   const [block, setBlock] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   // Evita refazer a lista e o filtro em renders que não mudam dados nem critérios.
   const all = useMemo(() => session.list(), [session, version]);
   const blocks = useMemo(() => listBlocks(all), [all]);
   const results = useMemo(() => filterHistory(all, { query, status, block }), [all, query, status, block]);
 
+  // Anúncio com debounce: não fala a cada tecla e nunca mexe no foco.
+  const total = results.length;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const found = total === 0 ? 'Nenhuma encomenda encontrada.' : `${total} ${total === 1 ? 'encomenda encontrada' : 'encomendas encontradas'}.`;
+      setAnnounce(total > PAGE ? `${found} Mostrando ${PAGE} de ${total}.` : found);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [total]);
+
   const opened = openId ? session.get(openId) : undefined;
-  if (opened) return <Detail session={session} pkg={opened} onClose={() => setOpenId(null)} />;
+  if (opened) {
+    const close = () => {
+      const id = opened.id;
+      setOpenId(null);
+      // A lista é remontada ao voltar; o foco retorna ao item que estava aberto.
+      // Cadeia de alternativas: o item pode ter saído do filtro (ex.: devolvida com "Na portaria").
+      focusLater(
+        () =>
+          document.querySelector<HTMLElement>(`[data-package-id="${CSS.escape(id)}"]`) ??
+          document.querySelector<HTMLElement>('.list__button') ??
+          searchInput.current,
+        0,
+      );
+    };
+    return <Detail session={session} pkg={opened} onClose={close} />;
+  }
 
   return (
     <section class="screen">
       <div class="card row">
         <input
+          ref={searchInput}
           class="field--grow"
           type="search"
           value={query}
@@ -65,23 +84,33 @@ export function History({ session }: { session: Session }) {
           ))}
         </select>
       </div>
+      <p class="sr-only" role="status">
+        {announce}
+      </p>
       <ul class="list">
         {results.slice(0, PAGE).map((p) => (
           <li key={p.id}>
-            <button type="button" class="list__button" onClick={() => setOpenId(p.id)}>
+            <button type="button" class="list__button" data-package-id={p.id} onClick={() => setOpenId(p.id)}>
               <span>
                 <strong>{unitLabel(p)}</strong> · {p.code}
                 <br />
                 <small class="muted">{formatDateTime(p.receivedAt)}</small>
               </span>
-              <span class={`tag tag--${p.status}`}>{STATUS_LABEL[p.status]}</span>
+              <span class={`tag tag--${p.status}`}>
+                <span class="sr-only">Situação: </span>
+                {STATUS_LABEL[p.status]}
+              </span>
             </button>
           </li>
         ))}
       </ul>
-      {results.length > PAGE && <p class="muted center">Mostrando {PAGE} de {results.length}. Refine a busca.</p>}
+      {results.length > PAGE && (
+        <p class="muted center">
+          Mostrando {PAGE} de {results.length}. Refine a busca.
+        </p>
+      )}
       {results.length === 0 && (
-        <p class="muted center" role="status">
+        <p class="muted center" aria-hidden="true">
           Nada encontrado.
         </p>
       )}
@@ -99,6 +128,11 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
   const [askOutside, setAskOutside] = useState(false);
   const fixButton = useRef<HTMLButtonElement>(null);
   const unitInput = useRef<HTMLInputElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    focusLater(() => title.current, 0);
+  }, []);
 
   // A assinatura só é decifrada quando alguém abre o detalhe, e a URL é liberada ao sair.
   useEffect(() => {
@@ -152,7 +186,9 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
         ← Voltar
       </button>
       <div class="card">
-        <h2>{unitLabel(pkg)}</h2>
+        <h2 ref={title} tabIndex={-1}>
+          {unitLabel(pkg)}
+        </h2>
         <dl class="details">
           <dt>Código</dt>
           <dd>{pkg.code}</dd>
@@ -188,7 +224,8 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
         <ol class="timeline">
           {pkg.events.map((e, i) => (
             <li key={i}>
-              <strong>{e.action.replace('_', ' ')}</strong> · {formatDateTime(e.at)} · {e.by}
+              {/* ?? e.action: ação desconhecida vinda de dados antigos ou do sync aparece crua, sem quebrar. */}
+              <strong>{EVENT_LABEL[e.action] ?? e.action}</strong> · {formatDateTime(e.at)} · {e.by}
               {e.detail && <div class="muted">{e.detail}</div>}
             </li>
           ))}
