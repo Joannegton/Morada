@@ -5,22 +5,6 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 ## A fazer
 - [ ] **ID-053 e2e: semear volume por backup restaurado (helper compartilhado)** — hoje `e2e/historico-periodo.spec.ts` semeia o volume por conta própria; extrair um helper que restaura um backup com muitos registros, para os e2e que precisam de volume.
 - [ ] **ID-054 Testes: `receive-cache.test.ts` estável sob carga** — 3 testes estouram 30 s quando a suíte roda junto com outra (visto em 3 branches); passam sozinhos. Medir em vez de depender do tempo, ou reduzir o volume (3000 encomendas) sem perder o que o teste prova.
-- [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
-<!-- Itens da sincronização (ordem do desenho, seção 8 de docs/arquitetura-sync.md) -->
-
-  *Aceite:*
-  - código de uso único;
-  - 403 `revoked` com `reason`/`on`;
-  - `403 pending` fora de `/result`;
-  - duas revogações concorrentes não passam do limite (Docker);
-  - revogar pendente e "Não fui eu" não contam;
-  - 6º aparelho do dia → `429 add_limit`;
-  - CORS e cabeçalhos;
-  - log sem IP e sem token;
-  - **cada motivo de revogação gera `token-revoked` no diário**;
-  - **queda simulada entre o COMMIT e a linha `commit` deixa só o `intent`**;
-  - **a cadeia `h` confere**;
-  - `jseq` cresce a cada evento.
 
 ## Feito
 - [x] **ID-049 Relatório mensal para o síndico** — branch feature/id-049-relatorio-mensal (cartão em Ajustes, texto para copiar, só contagens)
@@ -72,6 +56,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 - [x] **ID-013 Bloqueio automático também na tela "Quem está no turno?"** — branch feature/id-013-autolock-tela-turno
 - [x] **ID-001 Restauração de backup valida encomendas, assinaturas e ajustes antes de apagar** — branch feature/id-001-restauracao-valida-tudo
 - [x] **ID-010 Resumo do período para o síndico** — branch feature/id-010-resumo-na-pilha
+- [x] **ID-012 Sincronizar entre aparelhos** — decidido (2026-12-18): Postgres + backend próprio no servidor caseiro do usuário, cifrado ponta a ponta; desenho em docs/arquitetura-sync.md (rev. 4, após três revisões de segurança); quebrado em ID-027 a ID-041 abaixo.
 
 ## Descartado
 - [-] **ID-011 Foto do pacote na chegada** — descartado por decisão do usuário (2026-12-18): sem foto (dado pessoal na etiqueta, LGPD; backup maior).
