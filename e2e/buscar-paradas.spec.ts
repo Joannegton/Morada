@@ -1,33 +1,13 @@
-import { expect, test, type Page } from '@playwright/test';
-import { criarPinEOperador } from './helpers';
+import { expect, test } from '@playwright/test';
+import { semearPorBackup, encomendaSintetica } from './seed-backup';
 
-async function receber(page: Page, codigo: string, apto: string) {
-  await page.getByRole('button', { name: /Receber/ }).click();
-  const detalhes = page.getByText('Etiqueta não lê? Digite o código');
-  await expect(detalhes).toBeVisible();
-  if (!(await page.getByPlaceholder('Código da etiqueta').isVisible())) await detalhes.click();
-  await page.getByPlaceholder('Código da etiqueta').fill(codigo);
-  await page.getByRole('button', { name: 'Usar' }).click();
-  await expect(page.getByLabel('Apartamento')).toBeFocused();
-  await page.getByLabel('Apartamento').fill(apto);
-  await page.getByLabel('Bloco').fill('A');
-  await page.getByRole('button', { name: 'Salvar', exact: true }).click();
-  await expect(page.locator('section.notice')).toContainText(`Apto ${apto}`);
-}
-
-test('ID-044: buscar apto, ordenar e filtrar paradas em "Na portaria"', async ({ page }) => {
-  await criarPinEOperador(page);
-  const agora = await page.evaluate(() => Date.now());
-  const DIA = 86_400_000;
-  await page.clock.setSystemTime(agora - 10 * DIA);
-  await receber(page, 'BP0201', '201');
-  await page.clock.setSystemTime(agora - 3 * DIA);
-  await receber(page, 'BP0101', '101');
-  await page.clock.setSystemTime(agora - 2 * DIA);
-  await receber(page, 'BP0102', '102');
-  await page.clock.setSystemTime(agora - 1 * DIA);
-  await receber(page, 'BP0110', '110');
-  await page.clock.setSystemTime(agora);
+test('ID-044: buscar apto, ordenar e filtrar paradas em "Na portaria"', async ({ page }, testInfo) => {
+  await semearPorBackup(page, [
+    encomendaSintetica({ code: 'BP0201', unit: '201', daysAgo: 10 }),
+    encomendaSintetica({ code: 'BP0101', unit: '101', daysAgo: 3 }),
+    encomendaSintetica({ code: 'BP0102', unit: '102', daysAgo: 2 }),
+    encomendaSintetica({ code: 'BP0110', unit: '110', daysAgo: 1 }),
+  ], testInfo.outputPath('backup.json'));
 
   await page.getByRole('button', { name: /Na portaria/ }).click();
   const linhas = page.locator('.list__button');

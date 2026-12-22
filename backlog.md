@@ -3,10 +3,10 @@
 Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar ou marcar itens com `[precisa de decisão]` para o pipeline pular.
 
 ## A fazer
-- [ ] **ID-053 e2e: semear volume por backup restaurado (helper compartilhado)** — hoje `e2e/historico-periodo.spec.ts` semeia o volume por conta própria; extrair um helper que restaura um backup com muitos registros, para os e2e que precisam de volume.
 - [ ] **ID-054 Testes: `receive-cache.test.ts` estável sob carga** — 3 testes estouram 30 s quando a suíte roda junto com outra (visto em 3 branches); passam sozinhos. Medir em vez de depender do tempo, ou reduzir o volume (3000 encomendas) sem perder o que o teste prova.
 
 ## Feito
+- [x] **ID-053 e2e: semear volume por backup restaurado** — branch feature/id-053-semear-backup (helper e2e/seed-backup.ts; migrados historico-periodo, buscar-paradas, devolver-lote)
 - [x] **ID-049 Relatório mensal para o síndico** — branch feature/id-049-relatorio-mensal (cartão em Ajustes, texto para copiar, só contagens)
 - [x] **ID-052 Histórico rápido com 20 mil registros** — branch feature/id-052-historico-rapido (índice pré-computado, busca binária no período, debounce de 150 ms, teto de 500 itens no DOM)
 - [x] **ID-051 Histórico: filtro por período e Mostrar mais** — branch feature/id-051-historico-periodo

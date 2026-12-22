@@ -36,7 +36,7 @@ const ROTATION_PENDING_RESTORE_TEXT = 'Há uma troca de chave pendente neste apa
  * v1/v2 (arquivos antigos): cópia dos registros já cifrados + cabeçalho do cofre da época; só são lidos, nunca gerados.
  */
 
-const FORMAT = 'portaria-encomendas-backup';
+export const FORMAT = 'portaria-encomendas-backup';
 export const BACKUP_VERSION = 3;
 export const MAX_BACKUP_CONTACTS = 5000;
 export const MAX_CONTACT_CIPHERTEXT_BYTES = 2048;
