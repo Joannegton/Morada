@@ -168,3 +168,8 @@ export function formatPendingNotice(groups: UnitGroup[], now: Date): string {
   });
   return [`Encomendas aguardando retirada na portaria (${date}):`, ...lines].join('\n');
 }
+
+/** Mesmo bloco e apto depois de normalizar (ex.: "0102" e "a" igualam "102" e "A"). */
+export function sameUnit(a: { block: string; unit: string }, b: { block: string; unit: string }): boolean {
+  return unitKey(a.block, a.unit) === unitKey(b.block, b.unit);
+}
