@@ -111,12 +111,15 @@ export function AsyncButton({
   children,
   class: cls = 'btn',
   disabled,
+  describedBy,
   type = 'button',
 }: {
   onClick: () => Promise<void>;
   children: ComponentChildren;
   class?: string;
   disabled?: boolean;
+  /** id do texto que explica por que o botão está desabilitado. */
+  describedBy?: string;
   type?: 'button' | 'submit';
 }) {
   const [busy, setBusy] = useState(false);
@@ -127,6 +130,7 @@ export function AsyncButton({
       class={cls}
       disabled={disabled || busy}
       aria-busy={busy}
+      aria-describedby={describedBy}
       onClick={async (e) => {
         e.preventDefault();
         setBusy(true);

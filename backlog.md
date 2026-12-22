@@ -23,6 +23,7 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
   - `jseq` cresce a cada evento.
 
 ## Feito
+- [x] **ID-049 Relatório mensal para o síndico** — branch feature/id-049-relatorio-mensal (cartão em Ajustes, texto para copiar, só contagens)
 - [x] **ID-052 Histórico rápido com 20 mil registros** — branch feature/id-052-historico-rapido (índice pré-computado, busca binária no período, debounce de 150 ms, teto de 500 itens no DOM)
 - [x] **ID-051 Histórico: filtro por período e Mostrar mais** — branch feature/id-051-historico-periodo
 - [x] **ID-050 Histórico: trilha legível e foco acessível** — branch feature/id-050-historico-acessivel
