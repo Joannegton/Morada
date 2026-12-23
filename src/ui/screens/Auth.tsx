@@ -11,8 +11,9 @@ import { validateNewPin, WrongPinError, type VaultKeys } from '../../crypto/vaul
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
-import { AsyncButton, handleError, formatDateTime, pinErrorText, useCountdown, useNotify } from '../common';
+import { AsyncButton, handleError, formatDateTime, useCountdown, useNotify } from '../common';
 import { tamperedInfo, type TamperedInfo } from '../tampered';
+import { lockToTry, unlockErrorText, unlockForm, UNLOCK_NUMBER_DIGITS } from '../../domain/unlock';
 import { PinField } from '../components/PinField';
 import { Join } from './Join';
 
@@ -81,6 +82,9 @@ export function Unlock({
   tampered?: TamperedInfo;
 }) {
   const [pin, setPin] = useState('');
+  const [number, setNumber] = useState('');
+  // null até o cabeçalho ser lido: sem isso não se sabe se o número é pedido (nenhum campo, botão travado).
+  const [lockNumbers, setLockNumbers] = useState<number[] | null>(null);
   const [error, setError] = useState('');
   const [waitUntil, setWaitUntil] = useState(0);
   const [forgot, setForgot] = useState(false);
@@ -92,11 +96,26 @@ export function Unlock({
   const remaining = useCountdown(waitUntil);
   const wipeRemaining = useCountdown(armedAt === null ? 0 : armedAt + WIPE_CONFIRM_DELAY_MS);
   const alertRef = useRef<HTMLParagraphElement>(null);
+  const pinRef = useRef<HTMLInputElement>(null);
+  const numberRef = useRef<HTMLInputElement>(null);
+  const notify = useNotify();
 
   useEffect(() => {
     lockedUntil(db).then(setWaitUntil);
-    readStoredHeader(db).then((h) => setDevice(h?.version === 4 ? 'locked-v4' : 'locked'), () => undefined);
+    readStoredHeader(db).then(
+      (h) => {
+        setDevice(h?.version === 4 ? 'locked-v4' : 'locked');
+        setLockNumbers(h?.version === 4 ? h.locks.map((l) => l.number) : []);
+      },
+      (e) => notify(handleError(e), 'error'),
+    );
   }, []);
+
+  const ready = lockNumbers !== null;
+  const form = unlockForm(lockNumbers ?? []);
+  useEffect(() => {
+    if (ready && !tampered) (form.showNumber ? numberRef : pinRef).current?.focus();
+  }, [ready, form.showNumber, tampered]);
 
   useEffect(() => {
     if (tampered) alertRef.current?.focus(); // leitor de tela anuncia o aviso logo que a tela aparece
@@ -104,16 +123,25 @@ export function Unlock({
 
   if (restoring && device) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} device={device} />;
 
+  const lock = lockToTry(form, number);
+
+  const onPinInput = (v: string) => {
+    setPin(v);
+    setError('');
+  };
+
   const unlock = async () => {
+    if (lock === null) return;
     const typed = pin;
     let r;
     try {
-      r = await attemptPin(db, typed);
+      r = await attemptPin(db, typed, undefined, undefined, { lock });
     } finally {
       setPin('');
+      pinRef.current?.focus();
     }
     if (r.ok) return onKey(r.key, typed);
-    if (r.reason === 'wrong') setError(pinErrorText(r));
+    if (r.reason === 'wrong') setError(unlockErrorText(form));
     setWaitUntil(r.lockedUntil);
   };
 
@@ -140,13 +168,50 @@ export function Unlock({
         </>
       ) : (
         <form class="stack" onSubmit={(e) => e.preventDefault()}>
-          <PinField value={pin} onInput={setPin} placeholder="PIN" autoFocus />
+          {ready && form.showNumber && (
+            <label class="field">
+              Seu número (0 a 99)
+              <input
+                ref={numberRef}
+                class="lock-number"
+                type="text"
+                inputMode="numeric"
+                enterKeyHint="next"
+                pattern="[0-9]*"
+                maxLength={UNLOCK_NUMBER_DIGITS}
+                autoComplete="off"
+                aria-describedby={error ? 'unlock-hint unlock-error' : 'unlock-hint'}
+                aria-invalid={error ? true : undefined}
+                value={number}
+                onInput={(e) => {
+                  setNumber(e.currentTarget.value.replace(/\D/g, ''));
+                  setError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    pinRef.current?.focus();
+                  }
+                }}
+              />
+              <span id="unlock-hint">Número que o síndico deu a você.</span>
+            </label>
+          )}
+          {ready &&
+            (form.showNumber ? (
+              <label class="field">
+                PIN
+                <PinField value={pin} onInput={onPinInput} placeholder="PIN" ariaLabel="PIN" inputRef={pinRef} enterKeyHint="go" invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
+              </label>
+            ) : (
+              <PinField value={pin} onInput={onPinInput} placeholder="PIN" ariaLabel="PIN" inputRef={pinRef} enterKeyHint="go" invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
+            ))}
           {error && (
-            <p class="error" role="alert">
+            <p class="error" role="alert" id="unlock-error">
               {error}
             </p>
           )}
-          <AsyncButton type="submit" class="btn btn--primary" onClick={unlock} disabled={!pin || remaining > 0}>
+          <AsyncButton type="submit" class="btn btn--primary" onClick={unlock} disabled={!ready || !pin || lock === null || remaining > 0}>
             {remaining > 0 ? `Aguarde ${remaining}s` : 'Entrar'}
           </AsyncButton>
         </form>

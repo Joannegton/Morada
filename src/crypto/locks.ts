@@ -197,9 +197,17 @@ async function checkHeader(header: VaultHeaderV4): Promise<void> {
   }
 }
 
-function findLock(header: VaultHeaderV4, number: number): VaultLock {
+/**
+ * Número inexistente: faz uma derivação falsa (salt aleatório, mesmas iterações) antes do WrongPinError, para que
+ * o tempo não diga se o número existe.
+ */
+async function findLock(header: VaultHeaderV4, number: number, pin: string): Promise<VaultLock> {
   const lock = isNumber(number) ? header.locks.find((l) => l.number === number) : undefined;
-  if (!lock) throw new WrongPinError();
+  if (!lock) {
+    const iterations = header.locks[0]?.iterations ?? KDF_ITERATIONS;
+    await deriveKek(pin, randomBytes(16), iterations, ['decrypt']);
+    throw new WrongPinError();
+  }
   return lock;
 }
 
@@ -350,7 +358,7 @@ async function wrapSigning(signing: CryptoKey, kek: CryptoKey, salt: Bytes, numb
 /** Primeira etapa de toda abertura (UMA derivação de PBKDF2): KEK, âncora, assinatura. Erros: WrongPin ou Tampered. */
 async function openStage(header: VaultHeaderV4, number: number, pin: string) {
   await checkHeader(header);
-  const lock = findLock(header, number);
+  const lock = await findLock(header, number, pin);
   const kek = await deriveKek(pin, lock.salt, lock.iterations, ['decrypt', 'unwrapKey']);
   let anchorRaw: Bytes;
   try {

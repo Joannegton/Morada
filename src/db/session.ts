@@ -148,7 +148,7 @@ export class Session {
     private key: CryptoKey,
     private packages: Map<string, PackageRecord>,
     private currentSettings: Settings,
-    public operator: string,
+    private currentOperator: string,
     private readonly coord: TabCoordinator,
     /** Cabeçalho do cofre que esta sessão conhece (abertura ou última troca de PIN dela). */
     private header: StoredVaultHeader,
@@ -294,6 +294,11 @@ export class Session {
   // Regra: todo método público que grava chama this.exclusive(...) como primeira instrução e, lá dentro,
   // só usa as versões privadas (sem fila). O estado (chave, mapa, ajustes) só é lido dentro da seção crítica.
 
+  /** Quem está no turno (fechadura pessoal: o nome da pessoa da equipe). */
+  get operator(): string {
+    return this.currentOperator;
+  }
+
   setOperator(name: string): Promise<void> {
     return this.exclusive(async () => {
       if (this.staffId !== undefined) throw new UserError('O seu nome vem do número do PIN.');
@@ -301,7 +306,7 @@ export class Session {
       if (!clean) throw new UserError('Informe seu nome.');
       // Ajustes ilegíveis: não grava (não sobrescreve); o nome do turno fica só em memória.
       if (this.unreadable.settings === 0) await this.writeSettings({ lastOperator: clean });
-      this.operator = clean;
+      this.currentOperator = clean;
     });
   }
 
@@ -1185,7 +1190,7 @@ export class Session {
     this.cache = new Map(result.packages.map((p) => [p.record.id, cached(p.stored, p.record)]));
     this.unreadable = { dangling: 0, packages: 0, signatures: 0, contacts: 0, staff: 0, settings: 0 };
     this.currentSettings = result.settings;
-    if (this.staffId === undefined && (next || result.settings.lastOperator)) this.operator = result.settings.lastOperator;
+    if (this.staffId === undefined && (next || result.settings.lastOperator)) this.currentOperator = result.settings.lastOperator;
     if (next) this.coord.announce('pin-changed');
     this.emit();
     return result;
@@ -1547,8 +1552,8 @@ export class Session {
   }
 
   private requireOperator(): string {
-    if (!this.operator) throw new UserError('Informe quem está no turno.');
-    return this.operator;
+    if (!this.currentOperator) throw new UserError('Informe quem está no turno.');
+    return this.currentOperator;
   }
 
   private emit(): void {
