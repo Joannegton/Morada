@@ -288,14 +288,14 @@ const P256_HALF_N = P256_N >> 1n;
 const toBig = (b: Uint8Array) => BigInt('0x' + hex(b));
 
 /** ECDSA r||s com s baixo: `s > n/2` vira `n - s` (a assinatura continua válida, mas só há uma forma). */
-function lowS(sig: Uint8Array): Bytes {
+export function lowS(sig: Uint8Array): Bytes {
   const out = new Uint8Array(sig);
   const s = toBig(out.subarray(32));
   if (s > P256_HALF_N) out.set(Uint8Array.from(((P256_N - s).toString(16).padStart(64, '0').match(/../g) ?? []).map((x) => parseInt(x, 16))), 32);
   return out;
 }
 
-function isCanonicalSignature(sig: Uint8Array): boolean {
+export function isCanonicalSignature(sig: Uint8Array): boolean {
   const r = toBig(sig.subarray(0, 32));
   const s = toBig(sig.subarray(32));
   return r > 0n && r < P256_N && s > 0n && s <= P256_HALF_N;
