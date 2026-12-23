@@ -80,7 +80,7 @@ No compose, o script roda uma vez na criação do volume (`/docker-entrypoint-in
 ## Testes
 
 - `npm test`: roda no Windows sem Docker (PGlite). `tests/restore.test.ts` simula dump e restauração (PGlite com `dumpDataDir`) e `tests/deploy.test.ts` confere compose, Caddyfile, permissões e rotação do `backup.sh` (usa `sh`; o `shellcheck` roda se estiver instalado). `npm run typecheck`: tsc estrito.
-- Contra um Postgres de verdade, defina `TEST_DATABASE_URL` (o `pg.test.ts` APAGA as tabelas do app, use um banco descartável; os testes de concorrência da API usam um schema próprio, criado e removido por eles) e, para o teste de privilégios, `TEST_APP_DATABASE_URL` (depois de rodar `deploy/roles.sql` com `psql`, passando `owner_pw`, `app_pw` e `backup_pw`). O CI faz isso com um service container e também roda um `docker build` de verificação.
+- Contra um Postgres de verdade, defina `TEST_DATABASE_URL` (o `pg.test.ts` APAGA as tabelas do app, use um banco descartável; os testes de concorrência da API usam um schema próprio, criado e removido por eles) e, para o teste de privilégios, `TEST_APP_DATABASE_URL` (depois de rodar `deploy/roles.sql` com `psql`, passando `owner_pw`, `app_pw` e `backup_pw`). O CI faz isso com um service container e também roda um `docker build` de verificação, a partir da raiz do repositório: `docker build -f server/Dockerfile .` (o contexto precisa incluir `shared/`; no compose, `context: ../..` e `dockerfile: server/Dockerfile`).
 
 ## Docker (deploy/)
 
@@ -219,7 +219,7 @@ docker compose exec backup ls -l /backups/daily  # cada .dump com .sha256, -rw--
 As imagens estão fixadas por digest (`postgres:17-alpine`, `node:24-alpine`, `caddy:2-alpine`, em `docker-compose.yml`, `Dockerfile`, `backup/Dockerfile` e `caddy/Dockerfile`). Checklist **mensal**:
 
 1. `docker buildx imagetools inspect postgres:17-alpine` (idem `node:24-alpine`, `caddy:2-alpine`) e copie o `Digest:`.
-2. Troque o digest em `docker-compose.yml`, `Dockerfile` (node), `backup/Dockerfile` (postgres) e `caddy/Dockerfile` (caddy).
+2. Troque o digest em `docker-compose.yml`, `server/Dockerfile` (node), `backup/Dockerfile` (postgres) e `caddy/Dockerfile` (caddy).
 3. `docker compose up -d --build`, confira o `/healthz` e `docker compose ps`.
 4. Caddy (uid 1001): num servidor que já tinha os volumes criados com outro dono, ajuste uma vez: `docker run --rm -v PROJETO_caddy_data:/data -v PROJETO_caddy_config:/config alpine chown -R 1001:1001 /data /config` (troque `PROJETO` pelo nome do projeto do compose; `docker volume ls` mostra).
 5. Uma atualização maior do Postgres (17 para 18) exige dump e restauração, não só trocar o digest.

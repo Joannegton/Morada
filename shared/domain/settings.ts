@@ -1,10 +1,10 @@
-import { UserError } from '../errors';
-import { cleanText, LIMITS, normalizeBlock } from './packages';
-import { normalizeUnitKeys } from './unit-list';
-import { DEFAULT_SETTINGS, type Settings } from './types';
+import { UserError } from '../errors.ts';
+import { cleanText, LIMITS, normalizeBlock } from './packages.ts';
+import { normalizeUnitKeys } from './unit-list.ts';
+import { DEFAULT_SETTINGS, type Settings } from './types.ts';
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-import { UUID_RE } from './uuid';
+import { UUID_RE } from './uuid.ts';
 const MAX_FUTURE_MS = 365 * 24 * 3600 * 1000;
 
 const intInRange = (v: unknown, min: number, max: number): v is number =>

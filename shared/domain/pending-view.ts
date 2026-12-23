@@ -1,5 +1,5 @@
-import { daysWaiting, LIMITS, unitLabel, type UnitGroup } from './packages';
-import type { PackageRecord } from './types';
+import { daysWaiting, LIMITS, unitLabel, type UnitGroup } from './packages.ts';
+import type { PackageRecord } from './types.ts';
 
 export type PendingOrder = 'apto' | 'antigas';
 

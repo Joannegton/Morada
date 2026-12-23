@@ -1,5 +1,5 @@
-import { UserError } from '../errors';
-import { normalizeBlock, normalizeUnit, unitKey } from './packages';
+import { UserError } from '../errors.ts';
+import { normalizeBlock, normalizeUnit, unitKey } from './packages.ts';
 
 // unitKey vive em packages.ts (usa normalizeBlock/normalizeUnit, separador "|" que
 // não sobrevive à normalização, então "1"+"01" e "10"+"1" não colidem).

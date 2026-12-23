@@ -1,6 +1,6 @@
-import { UserError } from '../errors';
-import { normalizePhoneBR } from './phone';
-import { cleanText, normalizeBlock, normalizeUnit, unitKey } from './packages';
+import { UserError } from '../errors.ts';
+import { normalizePhoneBR } from './phone.ts';
+import { cleanText, normalizeBlock, normalizeUnit, unitKey } from './packages.ts';
 
 export const MAX_CONTACT_ENTRIES = 2;
 export const MAX_LABEL = 20;
@@ -21,7 +21,7 @@ export interface ContactRecord {
   deviceId?: string;
 }
 
-import { UUID_RE } from './uuid';
+import { UUID_RE } from './uuid.ts';
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);

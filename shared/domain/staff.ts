@@ -1,6 +1,6 @@
-import { UserError } from '../errors';
-import { cleanText, LIMITS } from './packages';
-import { UUID_RE } from './uuid';
+import { UserError } from '../errors.ts';
+import { cleanText, LIMITS } from './packages.ts';
+import { UUID_RE } from './uuid.ts';
 
 export type StaffRole = 'sindico' | 'subsindico' | 'porteiro';
 

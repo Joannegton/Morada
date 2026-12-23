@@ -1,5 +1,5 @@
-import { UserError } from '../errors';
-import { LIMITS, normalizeBlock, normalizeUnit, unitKey } from './packages';
+import { UserError } from '../errors.ts';
+import { LIMITS, normalizeBlock, normalizeUnit, unitKey } from './packages.ts';
 
 export const MAX_UNITS = 2000;
 /** Texto colado maior que isso é recusado antes de qualquer processamento. */

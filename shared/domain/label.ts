@@ -1,4 +1,4 @@
-import type { Carrier } from './types';
+import type { Carrier } from './types.ts';
 
 export interface ParsedLabel {
   code: string;

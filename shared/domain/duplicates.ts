@@ -1,4 +1,4 @@
-import type { PackageRecord } from './types';
+import type { PackageRecord } from './types.ts';
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 

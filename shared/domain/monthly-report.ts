@@ -1,5 +1,5 @@
-import type { PackageRecord } from './types';
-import { STALE_DAYS } from './summary';
+import type { PackageRecord } from './types.ts';
+import { STALE_DAYS } from './summary.ts';
 
 export const DAY_MS = 86_400_000;
 /** Contagem por bloco abaixo disto vira "menos de 3": evita identificar um morador por um bloco com poucas encomendas (LGPD). */

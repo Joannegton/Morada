@@ -1,5 +1,5 @@
-import { cleanText, normalizeBlock, normalizeUnit, sameUnit, unitLabel } from './packages';
-import { CARRIER_LABEL, type Carrier, type PackageRecord, type PackageStatus } from './types';
+import { cleanText, normalizeBlock, normalizeUnit, sameUnit, unitLabel } from './packages.ts';
+import { CARRIER_LABEL, type Carrier, type PackageRecord, type PackageStatus } from './types.ts';
 
 /**
  * Projeção mínima de um apartamento (docs/area-morador.md, 2.2).

@@ -4,7 +4,7 @@
  * Tudo roda sobre a forma NFKC, a mesma que o PBKDF2 recebe (`pbkdf2Material` em crypto/vault.ts): o que o app valida é
  * exatamente o que deriva a chave. Tamanho em code points pós-NFKC.
  */
-import { isGuessablePin } from './guessable-pin';
+import { isGuessablePin } from './guessable-pin.ts';
 
 export const PASSWORD_MIN_LENGTH = 8;
 export const ADMIN_PASSWORD_MIN_LENGTH = 12;
@@ -186,5 +186,44 @@ export function validateNewPassword(pw: string, opts: PasswordOptions): string |
   const missing = compositionMissing(s);
   if (missing.length) return `Falta: ${missing.join(', ')}.`;
   if (isGuessablePassword(s, opts.username)) return GUESSABLE_PASSWORD_MESSAGE;
+  return null;
+}
+
+/** A senha contém o usuário (ou o usuário ao contrário), sem caixa e sem acento. Vale para usuário de 3 ou mais caracteres. */
+export function passwordContainsUsername(pw: string, username: string): boolean {
+  const u = foldUsername(username);
+  if (codePoints(u).length < 3) return false;
+  const s = fold(pw);
+  return s.includes(u) || s.includes(codePoints(u).reverse().join(''));
+}
+
+export interface PasswordChange {
+  /** Senha nova digitada. */
+  next: string;
+  /** Administração (síndico ou subsíndico): mínimo de 12. */
+  admin: boolean;
+  username: string;
+  /** Senha atual em claro, quando o servidor a acabou de conferir (troca com a senha atual). */
+  current?: string;
+  /** Senha provisória em claro, quando o servidor a conferiu (primeiro acesso). */
+  temporary?: string;
+}
+
+export const PASSWORD_CONTAINS_USERNAME_MESSAGE = 'A senha não pode conter o seu usuário.';
+export const PASSWORD_SAME_AS_CURRENT_MESSAGE = 'A senha nova precisa ser diferente da atual.';
+export const PASSWORD_SAME_AS_TEMPORARY_MESSAGE = 'A senha nova precisa ser diferente da provisória.';
+
+/**
+ * Regra completa da troca de senha (S7, S14), para o servidor: `validateNewPassword` mais "não contém o usuário", "diferente da
+ * atual" e "diferente da provisória". Devolve a mensagem (pt-BR) ou null. Puro: quem chama traz `current`/`temporary` já
+ * conferidos contra o hash.
+ */
+export function validatePasswordChange(c: PasswordChange): string | null {
+  const base = validateNewPassword(c.next, { admin: c.admin });
+  if (base) return base;
+  if (passwordContainsUsername(c.next, c.username)) return PASSWORD_CONTAINS_USERNAME_MESSAGE;
+  if (isGuessablePassword(c.next, c.username)) return GUESSABLE_PASSWORD_MESSAGE;
+  if (c.current !== undefined && samePassword(c.next, c.current)) return PASSWORD_SAME_AS_CURRENT_MESSAGE;
+  if (c.temporary !== undefined && samePassword(c.next, c.temporary)) return PASSWORD_SAME_AS_TEMPORARY_MESSAGE;
   return null;
 }

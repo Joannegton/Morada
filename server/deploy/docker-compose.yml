@@ -67,7 +67,8 @@ services:
   # Execução única: aplica as migrations com o dono do schema e sai. Só ele tem a credencial do dono.
   api-migrate:
     build:
-      context: ..
+      context: ../..
+      dockerfile: server/Dockerfile
     restart: "no"
     command: ["node", "src/migrate-cli.ts"]
     depends_on:
@@ -94,7 +95,8 @@ services:
 
   api:
     build:
-      context: ..
+      context: ../..
+      dockerfile: server/Dockerfile
     restart: unless-stopped
     depends_on:
       db:

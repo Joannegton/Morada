@@ -1,4 +1,4 @@
-import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord } from './types';
+import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord } from './types.ts';
 
 /**
  * Proteção contra "CSV injection": célula começando com = + - @ (ou tab/CR)

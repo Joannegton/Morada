@@ -1,5 +1,5 @@
-import { UserError } from '../errors';
-import type { Carrier, PackageEvent, PackageRecord } from './types';
+import { UserError } from '../errors.ts';
+import type { Carrier, PackageEvent, PackageRecord } from './types.ts';
 
 export const LIMITS = { unit: 10, block: 10, name: 80, reason: 200, batchReason: 80, operator: 60 } as const;
 

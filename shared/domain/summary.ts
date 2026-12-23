@@ -1,5 +1,5 @@
-import type { PackageRecord } from './types';
-import { STALLED_DAYS } from './pending-view';
+import type { PackageRecord } from './types.ts';
+import { STALLED_DAYS } from './pending-view.ts';
 
 export interface PeriodSummary {
   received: number;
