@@ -28,4 +28,8 @@ for nome in postgres_password owner_password app_password backup_password maint_
   adjust 640 1000:70 "secrets/$nome"
   echo "secrets/$nome criado"
 done
+# Arquivos do `offsite` (opcional): vazios por padrão, para o compose validar. Veja docs/deploy-vps.md.
+for nome in backup_ssh_key backup_known_hosts; do
+  if [ ! -e "secrets/$nome" ]; then : > "secrets/$nome"; adjust 600 1000:1000 "secrets/$nome"; echo "secrets/$nome criado (vazio; só para a cópia externa)"; fi
+done
 echo "backups/ pronto (0700)"

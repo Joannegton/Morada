@@ -1,9 +1,9 @@
 import http from 'node:http';
-import type net from 'node:net';
+import net from 'node:net';
 import { ACTIONS, can, ROLES, type Action, type Role } from '../../shared/domain/permissions.ts';
 import type { Central, SessionRow } from './db-central.ts';
 import { HttpError, tooMany } from './http-error.ts';
-import { clientIp, ipKey, RateLimiter, type TrustProxy } from './ratelimit.ts';
+import { clientIp, ipKey, isTrustedPeer, RateLimiter, type TrustProxy } from './ratelimit.ts';
 import { readSessionToken } from './session.ts';
 import { sha256 } from './util.ts';
 
@@ -250,12 +250,19 @@ function hasRequestBody(req: http.IncomingMessage): boolean {
 }
 
 /**
- * IP para o access_log (S11). Sem proxy, `ip:porta` do socket. Atrás do proxy só o IP do cliente: a porta de origem exigiria
- * o Caddy repassar `X-Client-Port`, o que fica para o PR 3.
+ * IP para o access_log (S11). Sem proxy, `ip:porta` do socket. Atrás do proxy, o IP do cliente e a porta de origem que o
+ * Caddy repassa em `X-Client-Port` (lida só com o socket em TRUST_PROXY_FROM; ausente ou inválida, grava só o IP).
  */
-function accessIpOf(req: http.IncomingMessage, clientAddr: string, trust: TrustProxy): string {
+function accessIpOf(req: http.IncomingMessage, clientAddr: string, trust: TrustProxy, from: net.BlockList | null): string {
   const addr = req.socket.remoteAddress;
-  const full = trust === 'none' && addr ? `${addr}:${req.socket.remotePort ?? 0}` : clientAddr;
+  let full = clientAddr;
+  if (trust === 'none') {
+    if (addr) full = `${addr}:${req.socket.remotePort ?? 0}`;
+  } else if (isTrustedPeer(req, trust, from) && net.isIP(clientAddr) !== 0 && clientAddr !== addr) {
+    const raw = req.headers['x-client-port'];
+    const port = typeof raw === 'string' && /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
+    if (port >= 1 && port <= 65535) full = `${clientAddr}:${port}`;
+  }
   return full.slice(0, 64);
 }
 
@@ -431,7 +438,7 @@ export function createApp({
           central,
           ip,
           ipPrefix: ipKey(clientAddr, true),
-          accessIp: accessLog ? accessIpOf(req, clientAddr, trustProxy) : null,
+          accessIp: accessLog ? accessIpOf(req, clientAddr, trustProxy, trustProxyFrom) : null,
           params: found.params,
           session,
           tokenHash: session ? presentedTokenHash : null,

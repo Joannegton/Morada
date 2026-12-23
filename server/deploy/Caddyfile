@@ -34,20 +34,37 @@
 		max_size 4MiB
 	}
 
+	# S21: EXATAMENTE os cabeçalhos de public/_headers (server/tests/deploy.test.ts compara os dois).
 	header {
-		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
+	# O service worker nunca fica em cache do navegador (atualização do app).
+	@sw path /sw.js
+	header @sw Cache-Control "no-cache"
 
 	# Só a API: /api/* (mesma origem do app, sem CORS) e o /healthz.
 	@api path /healthz /api/*
 	handle @api {
 		reverse_proxy api:8080 {
-			# O IP do cliente é o que o Caddy viu: nunca um cabeçalho do Cloudflare vindo de fora.
+			# S4: SOBRESCREVE (nunca acrescenta) o X-Forwarded-For com o IP que o Caddy viu; a API lê o último item e só
+			# com o socket em TRUST_PROXY_FROM. Nunca um cabeçalho do Cloudflare vindo de fora.
+			header_up X-Forwarded-For {remote_host}
+			# S11: porta de origem, para o access_log (a API só a lê com o socket em TRUST_PROXY_FROM).
+			header_up X-Client-Port {remote_port}
 			header_up -CF-Connecting-IP
 		}
 	}
+	# O app (dist/ embutido na imagem, ver caddy/Dockerfile). Qualquer outro caminho que não seja arquivo dá 404.
 	handle {
-		respond "not found" 404
+		root * /srv
+		encode zstd gzip
+		file_server
 	}
 }

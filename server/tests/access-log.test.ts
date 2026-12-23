@@ -40,3 +40,28 @@ test('access_log (S11): desligado, nada é gravado; ligado nos dois lados, grava
     await on.close();
   }
 });
+
+test('access_log (S11): atrás do proxy confiável grava ip:porta de X-Client-Port; porta inválida ou socket fora de TRUST_PROXY_FROM não conta', async () => {
+  const on = await makeApi({ accessLog: true });
+  const off = await makeApi({ accessLog: true, trustProxyFrom: ['10.255.0.0/16'] });
+  try {
+    for (const [env, port, want] of [
+      [on, '54321', '203.0.113.9:54321'],
+      [on, '0', '203.0.113.9'],
+      [on, '99999', '203.0.113.9'],
+      [on, 'abc', '203.0.113.9'],
+      [off, '54321', 'socket'],
+    ] as const) {
+      const u = await env.seedUser(await env.seedCondo());
+      await env.sql('UPDATE instance_settings SET access_log = true');
+      await env.call('POST', '/api/v1/auth/login', { body: { username: u.username, password: PASSWORD }, ip: '203.0.113.9', headers: { 'X-Client-Port': port } });
+      const rows = await env.sql<{ ip: string }>('SELECT ip FROM access_log WHERE user_id = $1', [u.id]);
+      assert.equal(rows.length, 1);
+      if (env === off) assert.match(rows[0]!.ip, /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/);
+      else assert.equal(rows[0]!.ip, want);
+    }
+  } finally {
+    await on.close();
+    await off.close();
+  }
+});

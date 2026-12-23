@@ -131,3 +131,8 @@ export function clientIp(req: http.IncomingMessage, trust: TrustProxy, from: net
   }
   return candidate && net.isIP(candidate) ? candidate : socketIp;
 }
+
+/** O socket é de um proxy confiável (TRUST_PROXY e dentro de TRUST_PROXY_FROM). */
+export function isTrustedPeer(req: http.IncomingMessage, trust: TrustProxy, from: net.BlockList | null): boolean {
+  return trust !== 'none' && from !== null && inList(from, req.socket.remoteAddress ?? '');
+}

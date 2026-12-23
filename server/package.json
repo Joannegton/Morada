@@ -11,6 +11,7 @@
     "start": "node src/index.ts",
     "migrate": "node src/migrate-cli.ts",
     "support": "node src/cli/main.ts",
+    "bench:scrypt": "node src/bench-scrypt.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/**/*.test.ts\""
   },
