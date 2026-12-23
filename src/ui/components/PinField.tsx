@@ -5,6 +5,8 @@ export function PinField(props: {
   isNew?: boolean;
   autoFocus?: boolean;
   ariaLabel?: string;
+  /** Sobrescreve o autocomplete (ex.: 'off' para PIN que não deve ser sugerido nem salvo). */
+  autoComplete?: string;
 }) {
   return (
     <input
@@ -14,7 +16,7 @@ export function PinField(props: {
       inputMode="numeric"
       pattern="[0-9]*"
       maxLength={12}
-      autoComplete={props.isNew ? 'new-password' : 'current-password'}
+      autoComplete={props.autoComplete ?? (props.isNew ? 'new-password' : 'current-password')}
       placeholder={props.placeholder}
       aria-label={props.ariaLabel}
       value={props.value}

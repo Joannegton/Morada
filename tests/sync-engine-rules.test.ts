@@ -4,7 +4,7 @@ import { sealEnvelope, sealTombstone } from '../src/crypto/envelope';
 import { hmacRid, toHex } from '../src/crypto/keys';
 import { encryptJson } from '../src/crypto/vault';
 import { toBase64, toBase64Url } from '../src/domain/base64url';
-import { readVaultHeader } from './helpers/header';
+import { readStoredHeader } from '../src/db/vault-header';
 import { pkgContext } from '../src/db/contexts';
 import { withSyncLock } from '../src/db/coordination';
 import { createSyncEngine } from '../src/db/sync-engine';
@@ -127,9 +127,9 @@ describe('troca do M pendente', () => {
     await a.session.receive(pkgInput('RENEW1'));
     // com sync-config válida: recusa e não mexe em nada
     await a.session.runSync((h) => h.write(['meta'], (tx, add) => void add(tx.objectStore('meta').put({ pending: true }, 'master-renewal'))));
-    const before = (await readVaultHeader(a.db))!;
+    const before = (await readStoredHeader(a.db))!;
     expect(await applyPendingRenewal(a.session, SYNC_PIN)).toBe('refused');
-    expect(await readVaultHeader(a.db)).toEqual(before);
+    expect(await readStoredHeader(a.db)).toEqual(before);
     // sai só localmente (marca de troca pendente) com um registro corrompido
     const { leaveSyncLocalOnly } = await import('../src/db/sync-setup');
     await a.db.put('packages', { id: 'lixo', iv: new Uint8Array(12), data: new ArrayBuffer(32) });
@@ -407,11 +407,11 @@ describe('ativação', () => {
     server.loseNextResponse();
     await expect(activateSync(d.session, d.deps, { code: 'ORFA-1', pin: SYNC_PIN })).rejects.toBeInstanceOf(UserError);
     expect(d.session.syncEnabled).toBe(false);
-    const keyBefore = (await readVaultHeader(d.db))!;
+    const keyBefore = (await readStoredHeader(d.db))!;
     await activateSync(d.session, d.deps, { code: 'ORFA-1', pin: SYNC_PIN });
     expect(d.session.syncEnabled).toBe(true);
     expect(server.activeDevices()).toBe(1);
-    expect(await readVaultHeader(d.db)).toEqual(keyBefore); // não trocou o M de novo
+    expect(await readStoredHeader(d.db)).toEqual(keyBefore); // não trocou o M de novo
     expect(await d.db.get('meta', 'pending-activation')).toBeUndefined();
     expect((await cfgOf(d))?.condoId).toBe(server.condoId());
   });

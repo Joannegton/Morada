@@ -3,7 +3,7 @@ import type { Session } from '../../db/session';
 import type { SyncController } from '../../db/sync-controller';
 import type { DeviceInfo, SecurityView } from '../../db/sync-devices';
 import { ROTATION_APPLIED_TEXT } from '../../domain/rotation';
-import { errorMessage } from '../common';
+import { handleError } from '../common';
 import { DevicesCard } from '../components/DevicesCard';
 import { RecoveryCard } from '../components/RecoveryCard';
 import { RotationCard } from '../components/RotationCard';
@@ -26,7 +26,7 @@ export function Security({ session, sync, onBack }: { session: Session; sync: Sy
       setPending(await session.pendingRotationState());
       setError('');
     } catch (e) {
-      setError(errorMessage(e));
+      setError(handleError(e));
     }
   }, [sync, session]);
 

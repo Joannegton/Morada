@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decryptBytes, openVault, WrongPinError } from '../src/crypto/vault';
 import { openDatabase, type Db } from '../src/db/database';
 import { readVaultHeader } from './helpers/header';
-import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
+import { DuplicatePackageError, Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { createBackupKey } from '../src/crypto/backup-key';
 import { exportBackup, parseBackup, restoreBackup } from '../src/db/backup';
 import { sigContext } from '../src/db/contexts';
@@ -26,7 +27,7 @@ afterEach(() => vi.restoreAllMocks());
 
 async function setup() {
   const db = await freshDb();
-  const session = await Session.open(db, await initializeVault(db, PIN));
+  const session = await Session.open(db, await initializeVaultV2(db, PIN));
   await session.setOperator('Ana');
   return { db, session };
 }

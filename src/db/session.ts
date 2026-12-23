@@ -42,9 +42,9 @@ import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './at
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
 import { exportBackup, exportUnreadableCopy } from './backup';
-import { wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
-import { closeAdmin, openAdminLock, rewrapAllLocks, rotateAdminKey, unwrapLockMasterBytes, type VaultHeaderV4 } from '../crypto/locks';
-import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, readStoredHeader, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
+import { ALL_STORES, clearAllStores, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
+import { closeAdmin, createSharedLockVault, openAdminLock, rewrapAllLocks, rotateAdminKey, unwrapLockMasterBytes, type VaultHeaderV4 } from '../crypto/locks';
+import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, newVaultBaseEpoch, readStoredHeader, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
 import { assertCanChangeMaster, CHANGED_TEXT, withAdmin } from './vault-admin';
 import { decryptContactsLenient, decryptStaffLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
@@ -57,7 +57,7 @@ import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normali
 import { infoContext, auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, hasPendingRotation, markDirty, pendingRotationState, readPendingSeen, samePendingSeen, type PendingSeen, openInfo, readMetaGroup, readPendingRotation, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
-import { attemptPin, attemptWith, lockedUntil, openedLockOf, pinFailure, type PinAttempt } from './pin';
+import { attemptPin, attemptWith, bindSharedLock, lockedUntil, openedLockOf, pinFailure, type PinAttempt } from './pin';
 
 const SYNC_FIRST_TEXT = 'Saia da sincronização antes. Chame o síndico.';
 const REPAIR_SYNC_TEXT = 'Para reparar, este aparelho precisa sair da sincronização. Chame o síndico.';
@@ -1562,15 +1562,31 @@ export class Session {
   }
 }
 
-/** Primeira configuração: cria o cofre e grava o cabeçalho (recusa se outra janela já configurou). */
+/**
+ * Primeira configuração: cria o cofre v4 com a fechadura nº 0 (administração provisória, ver `locks.ts`) e grava, numa
+ * transação só, o cabeçalho e o canário `vault-epoch`. Recusa se outra janela já configurou. Devolve as chaves já amarradas
+ * à fechadura 0 (`Session.open` exige). O M só existe em bytes dentro de `createSharedLockVault`, que o zera.
+ */
 export async function initializeVault(db: Db, pin: string, coord: TabCoordinator = browserCoordinator()): Promise<VaultKeys> {
-  const { header, keys } = await createVault(pin);
+  // Epoch acima da maior já vista neste aparelho (marcador monotônico): cofre novo nunca fica atrás dele.
+  const { header, keys } = await createSharedLockVault(pin, { baseEpoch: newVaultBaseEpoch() });
+  const epoch = await sealVaultEpoch(keys.data, header);
   await coord.withWriteLock(async () => {
-    if (await readStoredHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
-    await db.put('meta', header satisfies VaultHeaderV2, 'vault');
+    // Sem cabeçalho, mas possivelmente com dados de um cofre antigo: limpa TODOS os stores na mesma transação.
+    await atomicWrite(
+      db,
+      ALL_STORES,
+      (tx, add) => {
+        clearAllStores(tx, add);
+        add(tx.objectStore('meta').put(header, 'vault'));
+        add(tx.objectStore('meta').put(epoch, VAULT_EPOCH_KEY));
+      },
+      { accept: (cur) => !cur, reject: () => new UserError('O app já foi configurado em outra janela.') },
+    );
   });
+  markVaultV4(header.epoch);
   coord.announce('created');
-  return keys;
+  return bindSharedLock(keys);
 }
 
 /** Quem abriu: a fechadura amarrada às chaves e, para uma fechadura de pessoa (1 a 99), o cadastro dela na equipe. */

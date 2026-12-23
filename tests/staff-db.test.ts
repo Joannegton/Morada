@@ -7,8 +7,9 @@ import { createVault, encryptJson } from '../src/crypto/vault';
 import { contactContext, pkgContext } from '../src/db/contexts';
 import { createPackage } from '../src/domain/packages';
 import { DB_VERSION, openDatabase } from '../src/db/database';
-import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { openKeys } from './helpers/header';
+import { Session, initializeVault } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { parseBackup, restoreBackup } from '../src/db/backup';
 import { staffContext } from '../src/db/contexts';
 import { exportV3 } from './helpers/backup-fixtures';
@@ -19,13 +20,19 @@ const PIN = '482915';
 const OTHER = '730164';
 let n = 0;
 
-async function setup(pin = PIN) {
+/**
+ * Cofre v4 (o que o app cria hoje) por padrão. `legacy`: cofre v2, para o que só existe nele: tolerar registro corrompido
+ * (no v4 o R8 estrito recusa a abertura) e backup gerado/restaurado pelo caminho v2 (o v4 restaura por `restoreIntoLocked`).
+ */
+async function setup(pin = PIN, legacy = false) {
   const db = await openDatabase(`staff-${++n}`);
-  const keys = await initializeVault(db, pin, C);
+  const keys = await (legacy ? initializeVaultV2 : initializeVault)(db, pin, C);
   const s = await Session.open(db, keys, C);
   await s.setOperator('Ana');
   return { db, s, keys };
 }
+
+const setupV2 = (pin = PIN) => setup(pin, true);
 
 const person = (name: string, number: number, role: 'sindico' | 'subsindico' | 'porteiro' = 'porteiro') => ({ name, role, number });
 
@@ -65,7 +72,7 @@ describe('equipe cifrada', () => {
     const { s, db } = await setup();
     await s.saveStaff(person('Ana', 1));
     await s.changePin(PIN, '159357');
-    const again = await Session.open(db, await openVault('159357', (await readVaultHeader(db))!), C);
+    const again = await Session.open(db, await openKeys(db, '159357'), C);
     expect(await again.listStaff()).toHaveLength(1);
     await again.wipe();
     expect(await db.count('staff')).toBe(0);
@@ -74,13 +81,13 @@ describe('equipe cifrada', () => {
 
 describe('equipe e backup v3', () => {
   it('vai no backup e volta na restauração', async () => {
-    const src = await setup(OTHER);
+    const src = await setupV2(OTHER);
     await src.s.saveStaff(person('Ana Souza', 1, 'sindico'));
     const text = await (await exportV3(src.db, OTHER)).text();
     expect(text).not.toContain('Ana Souza');
     expect(JSON.parse(text).staff).toHaveLength(1);
 
-    const dest = await setup();
+    const dest = await setupV2();
     await dest.s.saveStaff(person('Velho', 9));
     const keys = await restoreBackup(dest.db, parseBackup(text), OTHER, C);
     const r = await Session.open(dest.db, keys, C);
@@ -88,10 +95,10 @@ describe('equipe e backup v3', () => {
   });
 
   it('equipe corrompida ou com número repetido recusa a restauração e não apaga nada', async () => {
-    const src = await setup(OTHER);
+    const src = await setupV2(OTHER);
     await src.s.saveStaff(person('Ana', 1));
     const backup = parseBackup(await (await exportV3(src.db, OTHER)).text());
-    const dest = await setup();
+    const dest = await setupV2();
     await dest.s.saveStaff(person('Velho', 9));
 
     const bad = new Uint8Array(backup.staff![0]!.data);
@@ -108,7 +115,7 @@ describe('equipe e backup v3', () => {
 
 describe('equipe: remoção, limites e concorrência', () => {
   it('201 ciclos de cadastrar e remover: nada acumula e o backup exporta e restaura', async () => {
-    const { s, db } = await setup(OTHER);
+    const { s, db } = await setupV2(OTHER);
     for (let i = 0; i < 201; i++) {
       const m = await s.saveStaff(person('Temp', 1 + (i % 99)));
       await s.removeStaff(m.id);
@@ -116,7 +123,7 @@ describe('equipe: remoção, limites e concorrência', () => {
     expect(await db.count('staff')).toBe(0);
     for (let i = 1; i <= 99; i++) await s.saveStaff(person(`Pessoa ${i}`, i));
     const text = await (await exportV3(db, OTHER)).text();
-    const dest = await setup();
+    const dest = await setupV2();
     const keys = await restoreBackup(dest.db, parseBackup(text), OTHER, C);
     expect(await (await Session.open(dest.db, keys, C)).listStaff()).toHaveLength(99);
   });
@@ -151,27 +158,27 @@ describe('equipe: remoção, limites e concorrência', () => {
 
 describe('equipe ilegível', () => {
   it('troca de PIN descarta só o registro ilegível, conta e mantém o resto', async () => {
-    const { s, db } = await setup();
+    const { s, db } = await setupV2();
     await s.saveStaff(person('Ana', 1));
     await s.saveStaff(person('Beto', 2));
     await db.put('staff', { id: '00000000-0000-4000-8000-0000000000aa', iv: new Uint8Array(12).fill(7), data: new Uint8Array(40).fill(9).buffer });
-    const again = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), C);
+    const again = await Session.open(db, await openKeys(db, PIN), C);
     expect(again.unreadableCount).toBe(1);
     const r = await again.changePin(PIN, '159357');
     expect(r).toEqual({ droppedContacts: 0, droppedStaff: 1 });
     expect(await db.count('staff')).toBe(2);
-    const final = await Session.open(db, await openVault('159357', (await readVaultHeader(db))!), C);
+    const final = await Session.open(db, await openKeys(db, '159357'), C);
     expect((await final.listStaff()).map((m) => m.name).sort()).toEqual(['Ana', 'Beto']);
   });
 });
 
 describe('equipe e backup antigo', () => {
   it('backup sem equipe: arquivo e manifesto sem a chave; restaurar por cima esvazia a equipe só depois de verificar', async () => {
-    const src = await setup(OTHER);
+    const src = await setupV2(OTHER);
     const text = await (await exportV3(src.db, OTHER)).text();
     expect('staff' in JSON.parse(text)).toBe(false);
 
-    const dest = await setup();
+    const dest = await setupV2();
     await dest.s.saveStaff(person('Velha', 4));
     // arquivo adulterado (manifesto não confere): recusa e a equipe fica
     const bad = parseBackup(text);

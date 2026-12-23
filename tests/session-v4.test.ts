@@ -14,6 +14,7 @@ import { planRecoveryJoin } from '../src/db/sync-recovery';
 import { validSyncConfig } from './helpers/sync-config';
 import { staffContext } from '../src/db/contexts';
 import { initializeVault, Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import {
   assertNotDowngraded,
   clearVaultV4Marker,
@@ -95,7 +96,7 @@ describe('leitura do cabeçalho (R6)', () => {
     const { header } = await v4Db();
     const other = await createSharedLockVault(PIN);
     const dir = await openDatabase(`v2-${++n}`);
-    await initializeVault(dir, PIN, C);
+    await initializeVaultV2(dir, PIN, C);
     const v2 = (await readStoredHeader(dir))!;
     expect(sameStoredHeader(v2, header)).toBe(false);
     expect(sameStoredHeader(header, v2)).toBe(false);
@@ -142,7 +143,7 @@ describe('desbloqueio v4 (attemptPin)', () => {
   it('v1/v2 com o marcador local ou o canário gravado: VaultTamperedError sem contar tentativa (R3)', async () => {
     fakeStorage();
     const db = await openDatabase(`v2-${++n}`);
-    await initializeVault(db, PIN, C);
+    await initializeVaultV2(db, PIN, C);
     markVaultV4(3);
     await expect(attemptPin(db, PIN, NOW, C)).rejects.toBeInstanceOf(VaultTamperedError);
     expect((await readLockout(db)).failures).toBe(0);
@@ -237,7 +238,7 @@ describe('Session.open com cofre v4', () => {
     const { db, keys } = await v4Db();
     await Session.open(db, keys, C);
     const dir = await openDatabase(`v2-${++n}`);
-    const v2keys = await initializeVault(dir, PIN, C);
+    const v2keys = await initializeVaultV2(dir, PIN, C);
     await db.put('meta', (await readStoredHeader(dir))!, 'vault');
     await expect(Session.open(db, v2keys, C)).rejects.toBeInstanceOf(VaultTamperedError);
     await expect(assertNotDowngraded(db, (await readStoredHeader(db))!)).rejects.toBeInstanceOf(VaultTamperedError);
@@ -245,7 +246,7 @@ describe('Session.open com cofre v4', () => {
 
   it('v1/v2 abre como hoje (sem R8 estrito)', async () => {
     const db = await openDatabase(`v2-${++n}`);
-    const keys = await initializeVault(db, PIN, C);
+    const keys = await initializeVaultV2(db, PIN, C);
     const s = await Session.open(db, keys, C);
     await s.setOperator('Ana');
     await s.receive(input('AB123'));
@@ -319,7 +320,7 @@ describe('fechadura da pessoa (amarrada às chaves)', () => {
     const five = await attemptPin(only5.db, ADMIN_PIN, NOW, C, { lock: 5 });
     if (!five.ok) throw new Error('deveria abrir');
     const old = await openDatabase(`v2-${++n}`);
-    await initializeVault(old, PIN, C);
+    await initializeVaultV2(old, PIN, C);
     await expect(Session.open(old, five.key, C)).rejects.toBeInstanceOf(UserError);
   });
 
@@ -394,13 +395,13 @@ describe('corrida na abertura', () => {
 });
 
 describe('marcador local', () => {
-  it('nunca diminui, valor ilegível conta como presente e storage que lança vira null', () => {
+  it('nunca diminui, valor ilegível é adulteração (VaultTamperedError) e storage que lança vira null', () => {
     const map = fakeStorage();
     markVaultV4(5);
     markVaultV4(2);
     expect(vaultV4MarkerEpoch()).toBe(5);
     map.set(V4_MARKER, 'lixo');
-    expect(vaultV4MarkerEpoch()).toBe(0);
+    expect(() => vaultV4MarkerEpoch()).toThrow(VaultTamperedError);
     useMarkerStorage({
       getItem: () => {
         throw new Error('bloqueado');
@@ -429,7 +430,7 @@ describe('fail-closed: nada grava v2 por cima de um cofre v4 (o que a 057b porta
   /** Sessão v2 aberta; depois o cabeçalho gravado vira v4 (mesmo PIN). */
   async function v2ThenV4() {
     const db = await openDatabase(`fc-${++n}`);
-    const keys = await initializeVault(db, PIN, C);
+    const keys = await initializeVaultV2(db, PIN, C);
     const s = await Session.open(db, keys, C);
     await s.setOperator('Ana');
     await s.receive(input('AB123'));
@@ -470,7 +471,7 @@ describe('fail-closed: nada grava v2 por cima de um cofre v4 (o que a 057b porta
 
   it('restoreBackup recusa com v4 gravado e não apaga nada', async () => {
     const src = await openDatabase(`fc-${++n}`);
-    await initializeVault(src, PIN, C);
+    await initializeVaultV2(src, PIN, C);
     const text = await (await exportV3(src, PIN)).text();
     const { db, v4 } = await v2ThenV4();
     await expect(restoreBackup(db, parseBackup(text), PIN, C)).rejects.toThrow(/síndico/);
@@ -478,12 +479,12 @@ describe('fail-closed: nada grava v2 por cima de um cofre v4 (o que a 057b porta
     expect((await db.getAll('packages')).length).toBe(1);
   });
 
-  it('entrada num condomínio (startJoin, planRecoveryJoin, create) e initializeVault com v4 gravado recusam', async () => {
+  it('entrada num condomínio (startJoin, planRecoveryJoin, create) e initializeVaultV2 com v4 gravado recusam', async () => {
     const { db, header } = await v4Db();
     const deps = { transport: {} as never, origin: 'https://sync.test' };
     await expect(startJoin(db, deps, { qrText: 'x' })).rejects.toThrow(/já tem dados/);
     await expect(planRecoveryJoin(db, deps, { codeText: 'x' })).rejects.toThrow(/já tem dados/);
-    await expect(initializeVault(db, PIN, C)).rejects.toBeInstanceOf(UserError);
+    await expect(initializeVault(db, PIN, C)).rejects.toBeInstanceOf(UserError); // o Setup real também recusa sobre cabeçalho gravado
     const env = {
       db,
       deps,
@@ -510,20 +511,20 @@ describe('fail-closed: nada grava v2 por cima de um cofre v4 (o que a 057b porta
 
   it('restauração em aparelho v2 continua funcionando (regressão)', async () => {
     const src = await openDatabase(`fc-${++n}`);
-    await initializeVault(src, PIN, C);
+    await initializeVaultV2(src, PIN, C);
     const text = await (await exportV3(src, PIN)).text();
     const dest = await openDatabase(`fc-${++n}`);
-    await initializeVault(dest, PIN, C);
+    await initializeVaultV2(dest, PIN, C);
     await expect(restoreBackup(dest, parseBackup(text), PIN, C)).resolves.toBeDefined();
   });
 
-  it('wipe limpa o marcador', async () => {
+  it('wipe NÃO apaga o marcador (monotônico)', async () => {
     const map = fakeStorage();
     markVaultV4(2);
     expect(map.has(V4_MARKER)).toBe(true);
     const db = await openDatabase(`fc-${++n}`);
     await wipe(db);
-    expect(map.has(V4_MARKER)).toBe(false);
+    expect(map.get(V4_MARKER)).toBe('2');
   });
 });
 

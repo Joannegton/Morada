@@ -1,7 +1,7 @@
-import { isVaultHeaderV4, sameVaultHeaderV4, type VaultHeaderV4 } from '../crypto/locks';
+import { isVaultHeaderV4, MAX_EPOCH, sameVaultHeaderV4, type VaultHeaderV4 } from '../crypto/locks';
 import { toHex } from '../crypto/keys';
 import { decryptJson, encryptJson, sameVaultHeader, type VaultHeader } from '../crypto/vault';
-import { UserError, VaultKeyMismatchError, VaultTamperedError } from '../errors';
+import { UnknownVaultVersionError, VaultKeyMismatchError, VaultTamperedError } from '../errors';
 import type { Db, StoredRecord } from './database';
 
 /** Cabeçalho como fica em `meta['vault']`: v1/v2 (PIN único) ou v4 (fechaduras, ID-056). */
@@ -13,7 +13,8 @@ export const VAULT_EPOCH_KEY = 'vault-epoch';
 /** Marcador local de "este aparelho já foi para o cofre v4" (R3). Sem dado pessoal. */
 export const V4_MARKER = 'pe:cofre-v4';
 
-const UPDATED_TEXT = 'O app foi atualizado. Recarregue a página.';
+/** Folga abaixo de `MAX_EPOCH`: marcador acima disso não é um cofre real e impediria cofres novos. */
+const MARKER_MARGIN = 1_000_000;
 
 /**
  * Lê `meta['vault']` e valida (R6). v1/v2 passam como sempre (sem validação nova); v4 precisa passar em
@@ -29,7 +30,7 @@ export async function readStoredHeader(db: Db): Promise<StoredVaultHeader | unde
     if (!isVaultHeaderV4(raw)) throw new VaultTamperedError();
     return raw;
   }
-  throw new UserError(UPDATED_TEXT);
+  throw new UnknownVaultVersionError();
 }
 
 /**
@@ -109,18 +110,24 @@ export function markVaultV4(epoch: number): void {
   }
 }
 
-/** Maior epoch vista, ou null sem marcador. Valor ilegível conta como marcador presente com epoch 0. */
+/**
+ * Maior epoch vista, ou null sem marcador. Valor fora da faixa (não é inteiro seguro, negativo ou perto demais do limite de epoch)
+ * é adulteração: VaultTamperedError (leva à fase `tampered`), nunca um erro genérico.
+ */
 export function vaultV4MarkerEpoch(): number | null {
   try {
     const raw = storage()?.getItem(V4_MARKER);
     if (raw === null || raw === undefined) return null;
     const n = Number(raw);
-    return Number.isInteger(n) && n >= 0 ? n : 0;
-  } catch {
-    return null;
+    if (!Number.isSafeInteger(n) || n < 0 || n > MAX_EPOCH - MARKER_MARGIN) throw new VaultTamperedError();
+    return n;
+  } catch (e) {
+    if (e instanceof VaultTamperedError) throw e;
+    return null; // armazenamento bloqueado
   }
 }
 
+/** SÓ para testes. O app nunca apaga o marcador: ele é monotônico (apagá-lo reabriria o rebaixamento, R3/R15). */
 export function clearVaultV4Marker(): void {
   try {
     storage()?.removeItem(V4_MARKER);
@@ -142,4 +149,12 @@ export async function assertNotDowngraded(db: Db, header: StoredVaultHeader): Pr
 export function assertEpochNotBehind(header: VaultHeaderV4): void {
   const seen = vaultV4MarkerEpoch();
   if (seen !== null && header.epoch < seen) throw new VaultKeyMismatchError();
+}
+
+/**
+ * Epoch de partida de um cofre v4 NOVO (Setup, entrada num condomínio, restauração em aparelho vazio): a maior epoch já vista
+ * neste aparelho. `createSharedLockVault` sobe 1, então o cofre novo nasce em `(marcador ?? 0) + 1`, nunca atrás do marcador.
+ */
+export function newVaultBaseEpoch(): number {
+  return vaultV4MarkerEpoch() ?? 0;
 }

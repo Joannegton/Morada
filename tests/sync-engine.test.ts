@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
-import { readVaultHeader } from './helpers/header';
+import { readStoredHeader } from '../src/db/vault-header';
 import { readSyncConfig } from '../src/db/sync-store';
 import { UserError } from '../src/errors';
 import { createFakeSyncServer } from './helpers/fake-sync-server';
@@ -36,9 +36,9 @@ describe('ativação', () => {
     const p = await d.session.receive(pkgInput('ATV1'));
     await d.session.deliver([p.id], 'João', tinyPng());
     await d.session.receive(pkgInput('ATV2', '101'));
-    const before = (await readVaultHeader(d.db))!;
+    const before = (await readStoredHeader(d.db))!;
     await activate(d);
-    const after = (await readVaultHeader(d.db))!;
+    const after = (await readStoredHeader(d.db))!;
     expect(after.version === 2 && before.version === 2 && after.keyId).not.toEqual(before.version === 2 ? before.keyId : null);
     expect(d.session.syncEnabled).toBe(true);
     expect((await cfgOf(d))?.condoId).toBe(server.condoId());
@@ -187,10 +187,10 @@ describe('resiliência e segurança dos dados', () => {
     expect(await cfgOf(a)).toBeNull();
     expect(a.session.syncEnabled).toBe(false);
     expect(codes(a)).toEqual(['REV1']);
-    const keyBefore = (await readVaultHeader(a.db))!;
+    const keyBefore = (await readStoredHeader(a.db))!;
     const { applyPendingRenewal } = await import('../src/db/sync-setup');
     expect(await applyPendingRenewal(a.session, SYNC_PIN)).toBe('done');
-    const keyAfter = (await readVaultHeader(a.db))!;
+    const keyAfter = (await readStoredHeader(a.db))!;
     expect(keyAfter.version === 2 && keyBefore.version === 2 && keyAfter.keyId).not.toEqual(keyBefore.version === 2 ? keyBefore.keyId : null);
     expect(codes(a)).toEqual(['REV1']);
   });
@@ -201,7 +201,7 @@ describe('resiliência e segurança dos dados', () => {
     await a.session.receive(pkgInput('SAIR1'));
     await sync(a);
     const id = (await cfgOf(a))!.deviceId;
-    const before = (await readVaultHeader(a.db))!;
+    const before = (await readStoredHeader(a.db))!;
     const { leaveSync } = await import('../src/db/sync-setup');
     await leaveSync(a.session, a.deps, { pin: SYNC_PIN });
     expect(a.session.syncEnabled).toBe(false);
@@ -210,7 +210,7 @@ describe('resiliência e segurança dos dados', () => {
     expect(codes(a)).toEqual(['SAIR1']);
     expect(server.activeDevices()).toBe(0);
     expect(id).toBeDefined();
-    const after = (await readVaultHeader(a.db))!;
+    const after = (await readStoredHeader(a.db))!;
     expect(after.version === 2 && before.version === 2 && after.keyId).not.toEqual(before.version === 2 ? before.keyId : null);
   });
 

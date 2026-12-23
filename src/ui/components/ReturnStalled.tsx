@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { daysWaiting, LIMITS, unitLabel, type UnitGroup } from '../../domain/packages';
 import { stalledPackages } from '../../domain/pending-view';
-import { AsyncButton, errorMessage, useNotify } from '../common';
+import { AsyncButton, handleError, useNotify } from '../common';
 
 /** Devolução em lote das paradas: marca por encomenda ou por apto, pede o motivo e confirma com a contagem. */
 export function ReturnStalled({
@@ -73,7 +73,7 @@ export function ReturnStalled({
       done.current = true;
     } catch (err) {
       // O diálogo cobre os avisos da tela: a mensagem fica dentro dele.
-      setError(errorMessage(err));
+      setError(handleError(err));
     } finally {
       busy.current = false;
     }

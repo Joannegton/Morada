@@ -29,7 +29,7 @@ O backlog fica em `backlog.md`, mantido pelo agente `produto`.
 
 - Nada de dado pessoal em texto puro fora da sessão: todo registro persistido passa pelo vault.
 - O PIN e a chave nunca são gravados nem logados. A chave é não extraível.
-- As chaves de uso (dados, ids, KEK) são não extraíveis. O segredo mestre M só existe em bytes, de forma transitória, na geração, troca de PIN, pareamento, criação do código de recuperação e rotação; nunca é gravado nem enviado sem embrulho; no desbloqueio é desembrulhado direto para chave não extraível.
+- As chaves de uso (dados, ids, KEK) são não extraíveis. O segredo mestre M só existe em bytes, de forma transitória, na geração, troca de PIN, migração v2→v4 (uma vez), pareamento, criação do código de recuperação e rotação; nunca é gravado nem enviado sem embrulho; no desbloqueio é desembrulhado direto para chave não extraível.
 - Zero CDN, zero script inline, nada de `innerHTML`/`dangerouslySetInnerHTML`. A CSP é `script-src 'self'`.
 - Sem analytics e sem chamadas de rede para terceiros. A única rede permitida é a sincronização **opcional** com o servidor próprio do usuário (decisão do ID-012; `server/`, `docs/arquitetura-sync.md`): cifrada de ponta a ponta, só para a origem configurada em `VITE_SYNC_ORIGIN`, sem CDN, sem serviço de terceiros e com o servidor vendo apenas blobs cifrados. Sem a variável, o app não fala com ninguém (`connect-src 'self'`).
 - Minimização LGPD: não adicionar CPF, RG, telefone ou outros dados não previstos sem decisão explícita.

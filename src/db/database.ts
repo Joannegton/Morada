@@ -3,9 +3,8 @@ import type { PendingRotation } from '../crypto/rotation';
 import type { VaultHeaderV4 } from '../crypto/locks';
 import type { Bytes, EncryptedBlob, VaultHeader } from '../crypto/vault';
 import type { RemovedNotice } from '../domain/sync-config';
-import { atomicWrite } from './atomic';
+import { atomicWrite, type StoreName, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
-import { clearVaultV4Marker } from './vault-header';
 
 /** Registro cifrado como fica gravado no IndexedDB: só IV + bytes opacos. */
 export interface StoredRecord {
@@ -85,7 +84,11 @@ export type MetaKey = PortariaSchema['meta']['key'];
 
 export const DB_NAME = 'portaria-encomendas';
 
-export const DB_VERSION = 4;
+/**
+ * 5 (ID-057d): sem mudança de esquema. Sobe só para que abas com o código antigo (que gravam cofre v2) recebam `versionchange`,
+ * fechem e peçam "Recarregue": uma aba antiga restaurando um backup poria um cabeçalho v2 por cima do v4.
+ */
+export const DB_VERSION = 5;
 
 /** Abre (e migra o esquema, por versão, sem tocar nos registros) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
 export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => void } = {}): Promise<Db> {
@@ -127,15 +130,16 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
  * A trava não é reentrante; pegá-la aqui de novo travaria a própria aba.
  */
 export async function wipe(db: Db): Promise<void> {
-  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'staff', 'sync'], (tx, add) => {
-    add(tx.objectStore('meta').clear());
-    add(tx.objectStore('sync').clear());
-    add(tx.objectStore('packages').clear());
-    add(tx.objectStore('signatures').clear());
-    add(tx.objectStore('contacts').clear());
-    add(tx.objectStore('staff').clear());
-  });
-  clearVaultV4Marker(); // sem cofre, sem marcador: um cofre novo não é rebaixamento (R3)
+  await atomicWrite(db, ALL_STORES, (tx, add) => clearAllStores(tx, add));
+  // O marcador `pe:cofre-v4` NÃO é apagado (é monotônico): um cofre novo nasce com epoch acima dele (`newVaultBaseEpoch`).
+}
+
+/** Todos os stores do aparelho. */
+export const ALL_STORES: StoreName[] = ['meta', 'packages', 'signatures', 'contacts', 'staff', 'sync'];
+
+/** Esvazia todos os stores (inclusive `lockout`), na transação de quem chama. Cofre novo sobre banco com dados não pode herdar nada. */
+export function clearAllStores(tx: WriteTx, add: (op: Promise<unknown>) => void): void {
+  for (const name of ALL_STORES) add(tx.objectStore(name).clear());
 }
 
 /** "Apagar todos os dados" fora de uma sessão: apaga dentro da trava de escrita e avisa as outras abas. */

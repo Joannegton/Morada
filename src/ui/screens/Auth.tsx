@@ -1,16 +1,18 @@
-import { UserError } from '../../errors';
-import { useEffect, useState } from 'preact/hooks';
-import { countUnsentChanges, MAX_BACKUP_BYTES, parseBackup, restoreBackup, type ParsedBackup } from '../../db/backup';
+import { UserError, WrongBackupPinError } from '../../errors';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { countUnsentChanges, MAX_BACKUP_BYTES, parseBackup, restoreBackup, restoreIntoLocked, type ParsedBackup } from '../../db/backup';
 import { wipeAll, type Db } from '../../db/database';
 import { attemptPin, lockedUntil, resetLockout } from '../../db/pin';
 import { initializeVault, type Session } from '../../db/session';
+import { readStoredHeader } from '../../db/vault-header';
 import { activeStaff, ROLE_LABEL, type StaffRecord } from '../../domain/staff';
 import { buildSyncOrigin } from '../../db/sync-transport';
 import { validateNewPin, WrongPinError, type VaultKeys } from '../../crypto/vault';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
-import { AsyncButton, errorMessage, formatDateTime, pinErrorText, useCountdown, useNotify } from '../common';
+import { AsyncButton, handleError, formatDateTime, pinErrorText, useCountdown, useNotify } from '../common';
+import { tamperedInfo, type TamperedInfo } from '../tampered';
 import { PinField } from '../components/PinField';
 import { Join } from './Join';
 
@@ -23,7 +25,7 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   const [restoring, setRestoring] = useState(false);
   const [joining, setJoining] = useState(false);
 
-  if (restoring) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} />;
+  if (restoring) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} device="empty" />;
   if (joining) return <Join db={db} onKey={onKey} onCancel={() => setJoining(false)} />;
 
   const create = async () => {
@@ -61,22 +63,46 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   );
 }
 
-export function Unlock({ db, onKey, onWiped }: { db: Db; onKey: OnKey; onWiped: () => void }) {
+/**
+ * `tampered`: cabeçalho alterado (kind 'tampered') ou de versão desconhecida (kind 'newer'). Não pede PIN (não há o que conferir).
+ * 'newer' oferece Recarregar e esconde o apagar em "Mais opções"; 'tampered' manda chamar o síndico antes de apagar. Nunca oferece
+ * restaurar: restaurar sobre um cabeçalho que o app não entende poderia rebaixar o cofre.
+ * Erro de cofre alterado vindo do desbloqueio vira esta tela por `handleError` (ver `setTamperedHandler`), sem "PIN incorreto".
+ */
+export function Unlock({
+  db,
+  onKey,
+  onWiped,
+  tampered,
+}: {
+  db: Db;
+  onKey: OnKey;
+  onWiped: () => void;
+  tampered?: TamperedInfo;
+}) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [waitUntil, setWaitUntil] = useState(0);
   const [forgot, setForgot] = useState(false);
+  // null até o cabeçalho ser lido: só então o "Restaurar backup" aparece (sabe qual restauração oferecer).
+  const [device, setDevice] = useState<'locked' | 'locked-v4' | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [wipeText, setWipeText] = useState('');
   const [armedAt, setArmedAt] = useState<number | null>(null);
   const remaining = useCountdown(waitUntil);
   const wipeRemaining = useCountdown(armedAt === null ? 0 : armedAt + WIPE_CONFIRM_DELAY_MS);
+  const alertRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     lockedUntil(db).then(setWaitUntil);
+    readStoredHeader(db).then((h) => setDevice(h?.version === 4 ? 'locked-v4' : 'locked'), () => undefined);
   }, []);
 
-  if (restoring) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} />;
+  useEffect(() => {
+    if (tampered) alertRef.current?.focus(); // leitor de tela anuncia o aviso logo que a tela aparece
+  }, [tampered]);
+
+  if (restoring && device) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} device={device} />;
 
   const unlock = async () => {
     const typed = pin;
@@ -96,37 +122,59 @@ export function Unlock({ db, onKey, onWiped }: { db: Db; onKey: OnKey; onWiped: 
     onWiped();
   };
 
+  const toggleLabel = tampered ? (tampered.kind === 'newer' ? 'Mais opções' : 'Apagar tudo e recomeçar…') : 'Esqueci o PIN';
+
   return (
     <main class="auth">
       <h1>Portaria Encomendas</h1>
-      <form class="stack" onSubmit={(e) => e.preventDefault()}>
-        <PinField value={pin} onInput={setPin} placeholder="PIN" autoFocus />
-        {error && (
-          <p class="error" role="alert">
-            {error}
+      {tampered ? (
+        <>
+          <p class="error" role="alert" tabIndex={-1} ref={alertRef}>
+            {tampered.message}
           </p>
-        )}
-        <AsyncButton type="submit" class="btn btn--primary" onClick={unlock} disabled={!pin || remaining > 0}>
-          {remaining > 0 ? `Aguarde ${remaining}s` : 'Entrar'}
-        </AsyncButton>
-      </form>
+          {tampered.kind === 'newer' && (
+            <button type="button" class="btn btn--primary" onClick={() => location.reload()}>
+              Recarregar
+            </button>
+          )}
+        </>
+      ) : (
+        <form class="stack" onSubmit={(e) => e.preventDefault()}>
+          <PinField value={pin} onInput={setPin} placeholder="PIN" autoFocus />
+          {error && (
+            <p class="error" role="alert">
+              {error}
+            </p>
+          )}
+          <AsyncButton type="submit" class="btn btn--primary" onClick={unlock} disabled={!pin || remaining > 0}>
+            {remaining > 0 ? `Aguarde ${remaining}s` : 'Entrar'}
+          </AsyncButton>
+        </form>
+      )}
 
       {!forgot ? (
         <button type="button" class="btn btn--ghost" onClick={() => setForgot(true)}>
-          Esqueci o PIN
+          {toggleLabel}
         </button>
       ) : (
         <div class="card stack">
-          <p>
-            Sem o PIN não há como abrir os dados (essa é a proteção). Você pode restaurar um backup (com o PIN da época
-            dele) ou apagar tudo e começar do zero.
-          </p>
-          <button type="button" class="btn" onClick={() => setRestoring(true)}>
-            Restaurar backup
-          </button>
+          {!tampered && (
+            <p>
+              {device === 'locked-v4'
+                ? 'Sem o PIN não há como abrir os dados (essa é a proteção). Para restaurar um backup aqui é preciso o PIN atual do aparelho. Sem ele, apague tudo e restaure o backup no aparelho vazio.'
+                : 'Sem o PIN não há como abrir os dados (essa é a proteção). Você pode restaurar um backup (com o PIN da época dele) ou apagar tudo e começar do zero.'}
+            </p>
+          )}
+          {!tampered && device !== null && (
+            <button type="button" class="btn" onClick={() => setRestoring(true)}>
+              Restaurar backup
+            </button>
+          )}
           <input
             placeholder="Digite APAGAR"
             aria-label="Digite APAGAR"
+            autoCapitalize="characters"
+            autoComplete="off"
             value={wipeText}
             onInput={(e) => {
               setWipeText(e.currentTarget.value);
@@ -145,11 +193,13 @@ export function Unlock({ db, onKey, onWiped }: { db: Db; onKey: OnKey; onWiped: 
           ) : (
             <>
               <p class="warning">
-                Isso apaga todas as encomendas e assinaturas deste aparelho. Aguarde 60 s para confirmar.
+                Isso apaga todas as encomendas e assinaturas deste aparelho. Aguarde 60 s para confirmar. Sem backup, não dá para recuperar.
               </p>
-              <AsyncButton class="btn btn--danger" disabled={wipeRemaining > 0 || wipeText !== 'APAGAR'} onClick={doWipe}>
-                {wipeRemaining > 0 ? `Apagar tudo (${wipeRemaining}s)` : 'Confirmar e apagar tudo'}
-              </AsyncButton>
+              <span aria-live="off">
+                <AsyncButton class="btn btn--danger" disabled={wipeRemaining > 0 || wipeText !== 'APAGAR'} onClick={doWipe}>
+                  {wipeRemaining > 0 ? `Apagar tudo (${wipeRemaining}s)` : 'Confirmar e apagar tudo'}
+                </AsyncButton>
+              </span>
               <button
                 type="button"
                 class="btn"
@@ -168,10 +218,15 @@ export function Unlock({ db, onKey, onWiped }: { db: Db; onKey: OnKey; onWiped: 
   );
 }
 
-function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () => void }) {
+/**
+ * `device`: 'empty' (aparelho sem cofre: nasce v4, fechadura nº 0, com o PIN do backup), 'locked' (cofre v2: restaura como
+ * sempre; migra para v4 no próximo desbloqueio com PIN) ou 'locked-v4' (R3: só administração restaura, com o PIN atual).
+ */
+function Restore({ db, onKey, onCancel, device }: { db: Db; onKey: OnKey; onCancel: () => void; device: 'empty' | 'locked' | 'locked-v4' }) {
   const [backup, setBackup] = useState<ParsedBackup | null>(null);
   const [error, setError] = useState('');
   const [pin, setPin] = useState('');
+  const [devicePin, setDevicePin] = useState('');
   const [unsent, setUnsent] = useState(0);
 
   useEffect(() => {
@@ -193,9 +248,16 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
     if (!backup) return;
     let key: VaultKeys;
     try {
-      key = await restoreBackup(db, backup, pin);
+      key =
+        device === 'locked-v4'
+          ? await restoreIntoLocked(db, backup, pin, { number: 0, pin: devicePin })
+          : await restoreBackup(db, backup, pin, undefined, { v4: device === 'empty' });
     } catch (e) {
-      if (e instanceof WrongPinError) return setError('PIN incorreto para este backup.');
+      // No cofre v4 o PIN do backup errado tem erro próprio; WrongPinError é o PIN atual do aparelho (já contado).
+      // Cofre alterado ou rebaixado: tela de cofre alterado (via `handleError`), nunca "PIN incorreto".
+      if (tamperedInfo(e)) return void handleError(e);
+      if (e instanceof WrongBackupPinError) return setError('PIN do backup incorreto. Confira e tente de novo.');
+      if (e instanceof WrongPinError) return setError(device === 'locked-v4' ? 'PIN atual do aparelho incorreto. Confira e tente de novo.' : 'PIN incorreto para este backup.');
       if (e instanceof UserError) return setError(e.message);
       if (e instanceof DOMException && e.name === 'QuotaExceededError') {
         return setError('Sem espaço no aparelho. Libere espaço e tente de novo.');
@@ -205,7 +267,7 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
     }
     // Daqui em diante os dados já foram substituídos.
     try {
-      await resetLockout(db);
+      if (device !== 'locked-v4') await resetLockout(db);
       await onKey(key);
     } catch (e) {
       console.error(e instanceof Error ? e.name : typeof e);
@@ -229,8 +291,14 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
             Backup de {formatDateTime(backup.createdAt)} com {backup.packages.length} encomendas (a confirmar).
           </p>
           {backup.header.version !== 3 && <p class="warning">{OLD_BACKUP_WARNING}</p>}
-          <PinField value={pin} onInput={setPin} placeholder="PIN do backup" />
-          <AsyncButton type="submit" class="btn btn--primary" onClick={restore} disabled={!pin}>
+          {device === 'locked-v4' && (
+            <>
+              <p class="muted">Para restaurar aqui, digite o PIN atual do aparelho. Sem ele, apague tudo e restaure o backup no aparelho vazio.</p>
+              <PinField value={devicePin} onInput={setDevicePin} placeholder="PIN atual do aparelho" ariaLabel="PIN atual do aparelho" autoComplete="off" />
+            </>
+          )}
+          <PinField value={pin} onInput={setPin} placeholder="PIN do backup" ariaLabel="PIN do backup" autoComplete="off" />
+          <AsyncButton type="submit" class="btn btn--primary" onClick={restore} disabled={!pin || (device === 'locked-v4' && !devicePin)}>
             Restaurar
           </AsyncButton>
         </form>
@@ -274,7 +342,7 @@ export function Operator({ session, initial, onDone }: { session: Session; initi
     try {
       await onDone(chosen);
     } catch (e) {
-      notify(errorMessage(e), 'error');
+      notify(handleError(e), 'error');
     } finally {
       setBusy(false);
     }

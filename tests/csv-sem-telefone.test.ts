@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { passthroughCoordinator } from '../src/db/coordination';
 import { openDatabase } from '../src/db/database';
-import { initializeVault, Session } from '../src/db/session';
+import { Session, initializeVault } from '../src/db/session';
 import { toCsv } from '../src/domain/csv';
 import { formatPhoneBR } from '../src/domain/phone';
 

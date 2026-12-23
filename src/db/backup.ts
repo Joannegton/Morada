@@ -1,4 +1,4 @@
-import { UserError, VaultChangedError, WrongBackupPinError } from '../errors';
+import { UserError, VaultChangedError, VaultTamperedError, WrongBackupPinError } from '../errors';
 import { createSharedLockVault, rewrapAllLocks, type VaultHeaderV4 } from '../crypto/locks';
 import { UUID_RE } from '../domain/uuid';
 import { openBackupKey, WRAPPED_BACKUP_KEY_BYTES, type BackupKeyHeader } from '../crypto/backup-key';
@@ -28,7 +28,7 @@ import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext 
 import { atomicWrite, type StoreName, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
-import { markVaultV4, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
+import { markVaultV4, newVaultBaseEpoch, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, vaultV4MarkerEpoch, type StoredVaultHeader } from './vault-header';
 import { bindSharedLock } from './pin';
 import { assertCanChangeMaster, withAdmin } from './vault-admin';
 import type { UnreadableRecord } from './rekey';
@@ -697,13 +697,15 @@ export async function restoreBackup(
 ): Promise<VaultKeys> {
   // Restaurar apagaria M′ (e o código novo anotado) de uma troca de chave em andamento: recusa antes de qualquer trabalho.
   if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
+  // R3: um aparelho que já foi v4 (marcador local) nunca volta a v2, nem por restauração.
+  if (!opts.v4 && vaultV4MarkerEpoch() !== null) throw new VaultTamperedError();
   const h = backup.header;
   const verified =
     h.version === 3
       ? await verifyRecords(await openBackupKey(pin, h), backup, v3Context)
       : await verifyRecords((await openVault(pin, h)).data, backup, sameContext);
 
-  const next = opts.v4 ? await createSharedLockVault(pin, { existingPin: true }) : await createVault(pin);
+  const next = opts.v4 ? await createSharedLockVault(pin, { existingPin: true, baseEpoch: newVaultBaseEpoch() }) : await createVault(pin);
   const epoch = next.header.version === 4 ? await sealVaultEpoch(next.keys.data, next.header) : null;
   const sealed = await sealVerified(verified, next.keys.data);
 
@@ -714,6 +716,15 @@ export async function restoreBackup(
       // Fail-closed: o caminho v2 grava um cofre v2 e, com cofre v4 gravado, nunca rebaixa (R3). O v4 só entra em aparelho vazio.
       accept: opts.v4 ? (cur) => !cur : (cur) => !cur || cur.version !== 4,
       reject: () => new UserError(V4_RESTORE_TEXT),
+      // Cofre v2 com canário `vault-epoch` gravado é rebaixamento (R3), mesmo sem o marcador local.
+      ...(!opts.v4 && {
+        snapshot: {
+          stores: [],
+          metaKeys: [VAULT_EPOCH_KEY],
+          accept: (data: Record<string, StoredRecord[]>) => !data.meta?.length,
+          reject: () => new VaultTamperedError(),
+        },
+      }),
     });
   });
   if (next.header.version === 4) markVaultV4(next.header.epoch);

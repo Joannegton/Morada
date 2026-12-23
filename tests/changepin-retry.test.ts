@@ -4,7 +4,8 @@ import { openVault } from '../src/crypto/vault';
 import { passthroughCoordinator } from '../src/db/coordination';
 import { openDatabase, type Db } from '../src/db/database';
 import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 
 let n = 0;
 const PIN = '482915';
@@ -16,7 +17,7 @@ afterEach(() => vi.restoreAllMocks());
 
 async function twoSessions() {
   const db = await openDatabase(`retry-${++n}`);
-  const key = await initializeVault(db, PIN, passthroughCoordinator);
+  const key = await initializeVaultV2(db, PIN, passthroughCoordinator);
   const a = await Session.open(db, key, passthroughCoordinator);
   await a.setOperator('Ana');
   const b = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), passthroughCoordinator);

@@ -11,13 +11,13 @@ import { createV1Database, V1_PIN, V1_PNG } from './helpers/v1-fixture';
 
 let n = 0;
 
-describe('esquema do banco (v4)', () => {
+describe('esquema do banco (v5)', () => {
   it('banco v2 existente mantém os dados, ganha os stores sync e staff e a marca de migração', async () => {
     const name = `mig-${++n}`;
     await createV1Database(name, { contacts: 1 });
     const db = await openDatabase(name);
     expect(db.version).toBe(DB_VERSION);
-    expect(DB_VERSION).toBe(4);
+    expect(DB_VERSION).toBe(5); // 5 = ID-057d: sem esquema novo, só derruba abas com código antigo
     expect([...db.objectStoreNames].sort()).toEqual(['contacts', 'meta', 'packages', 'signatures', 'staff', 'sync']);
     expect(await db.count('sync')).toBe(0);
     expect((await readVaultHeader(db))!.version).toBe(1); // o upgrade não toca nos registros

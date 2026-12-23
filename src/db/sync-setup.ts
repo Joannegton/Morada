@@ -106,7 +106,7 @@ export async function sendLabel(session: { syncKeys(): { data: CryptoKey; keyId:
 /** Quanto falta para poder ligar (mensagem para o porteiro) ou null se já dá. Não consulta a rede. */
 export async function activationBlocker(session: Session, pin: string): Promise<string | null> {
   if (syncPinProblem(pin)) return `${SYNC_PIN_MESSAGE} Troque o PIN em Ajustes.`;
-  if (session.vaultVersion !== 2 || !session.canSync) return 'Atualize o cofre antes de sincronizar.';
+  if (session.vaultVersion === 1 || !session.canSync) return 'Atualize o cofre antes de sincronizar.';
   if (session.unreadableCount > 0 || (await session.migrationBlock())) return 'Repare os registros corrompidos antes de sincronizar.';
   if (session.syncEnabled) return 'A sincronização já está ligada.';
   return null;

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { WrongPinError } from '../../crypto/vault';
 import type { Session } from '../../db/session';
-import { errorMessage, pinErrorText, useCountdown, useNotify } from '../common';
+import { handleError, pinErrorText, useCountdown, useNotify } from '../common';
 import { PinField } from './PinField';
 
 interface Props {
@@ -68,7 +68,7 @@ export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validat
         session.lockedUntil().then(setWaitUntil, () => {});
         return;
       }
-      notify(errorMessage(e), 'error');
+      notify(handleError(e), 'error');
     } finally {
       setPhase('idle');
     }

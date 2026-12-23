@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { decryptJson, encryptBytes, encryptJson, openVault, WrongPinError } from '../src/crypto/vault';
 import { openDatabase } from '../src/db/database';
 import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { openBackupKey, type BackupKeyHeader } from '../src/crypto/backup-key';
 import { countUnsentChanges, InvalidBackupError, MAX_BACKUP_CONTACTS, parseBackup, restoreBackup, type ParsedBackup } from '../src/db/backup';
 import { exportV3 } from './helpers/backup-fixtures';
@@ -18,7 +19,7 @@ const input = { code: 'ML1', carrier: 'mercado_livre' as const, block: '', unit:
 
 async function makeBackup(): Promise<{ key: CryptoKey; backup: ParsedBackup }> {
   const db = await freshDb();
-  const session = await Session.open(db, await initializeVault(db, PIN));
+  const session = await Session.open(db, await initializeVaultV2(db, PIN));
   await session.setOperator('Ana');
   const p = await session.receive(input);
   await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
@@ -48,7 +49,7 @@ async function resign(key: CryptoKey, b: ParsedBackup): Promise<void> {
 
 async function destinationWithData() {
   const dest = await freshDb();
-  const s = await Session.open(dest, await initializeVault(dest, DEST_PIN));
+  const s = await Session.open(dest, await initializeVaultV2(dest, DEST_PIN));
   await s.setOperator('Bia');
   const p = await s.receive({ ...input, code: 'DEST1' });
   return { dest, p, header: (await readVaultHeader(dest))! };
@@ -105,7 +106,7 @@ describe('restauração de backup: validação antes de apagar', () => {
     backup.settings = { id: 'settings', ...(await encryptJson(key, { ...old, lastBackupAt: at }, V3(SETTINGS_CONTEXT))) };
     await resign(key, backup);
     const dest2 = await freshDb();
-    await initializeVault(dest2, DEST_PIN);
+    await initializeVaultV2(dest2, DEST_PIN);
     const again = await Session.open(dest2, await restoreBackup(dest2, backup, PIN));
     expect(again.settings.lastBackupAt).toBe(at);
   });
@@ -309,7 +310,7 @@ const sealContact = async (key: CryptoKey, id: string, value: unknown, aadId = i
 
 async function makeBackupWithContacts() {
   const db = await freshDb();
-  const session = await Session.open(db, await initializeVault(db, PIN));
+  const session = await Session.open(db, await initializeVaultV2(db, PIN));
   await session.setOperator('Ana');
   const p = await session.receive(input);
   await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
@@ -352,7 +353,7 @@ describe('backup v2: telefones', () => {
     const { backup } = await makeBackup();
     expect(backup.contacts).toEqual([]);
     const db = await freshDb();
-    await initializeVault(db, PIN);
+    await initializeVaultV2(db, PIN);
     const f = JSON.parse(await (await exportV3(db, PIN)).text());
     expect(f.version).toBe(3);
     expect(f.contacts).toEqual([]);
@@ -407,7 +408,7 @@ describe('backup v2: telefones', () => {
     ['chave de outro cofre', async (_k, b) => {
       const other = (await openVault(DEST_PIN, (await readVaultHeader(await (async () => {
         const d = await freshDb();
-        await initializeVault(d, DEST_PIN);
+        await initializeVaultV2(d, DEST_PIN);
         return d;
       })()))!)).data;
       b.contacts[0] = await sealContact(other, CID1, contact(CID1, '101'));

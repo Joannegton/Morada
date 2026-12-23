@@ -1,10 +1,12 @@
 import 'fake-indexeddb/auto';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { UserError } from '../src/errors';
 import { lockoutDelayMs, openDatabase, readLockout, writeLockout } from '../src/db/database';
 import { readVaultHeader } from './helpers/header';
 import { attemptPin } from '../src/db/pin';
-import { initializeVault, Session } from '../src/db/session';
+import { Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
+import { initializeVault } from '../src/db/session';
 import { openVault } from '../src/crypto/vault';
 
 let n = 0;
@@ -14,13 +16,21 @@ const NEW_PIN = '730164';
 const T0 = 1_000_000;
 const input = { code: 'ML1', carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' };
 
+type Kind = 'v2' | 'v4';
+const makers = { v2: initializeVaultV2, v4: initializeVault };
+let kind: Kind = 'v2';
+
 async function fresh() {
   const db = await openDatabase(`pin-${++n}`);
-  const key = await initializeVault(db, PIN);
+  const key = await makers[kind](db, PIN);
   return { db, key };
 }
 
-describe('attemptPin', () => {
+// O bloqueio progressivo e o desbloqueio valem igual no cofre antigo (v2) e no que o app cria hoje (v4).
+describe.each(['v2', 'v4'] as const)('attemptPin (cofre %s)', (k) => {
+  beforeEach(() => {
+    kind = k;
+  });
   it('PIN certo devolve a chave e zera bloqueio anterior', async () => {
     const { db } = await fresh();
     await writeLockout(db, { failures: 3, lockedUntil: 0 });
@@ -86,6 +96,9 @@ describe('attemptPin', () => {
 });
 
 describe('Session.checkPin', () => {
+  beforeEach(() => {
+    kind = 'v2';
+  });
   it('acerto não altera a sessão', async () => {
     const { db, key } = await fresh();
     const session = await Session.open(db, key);

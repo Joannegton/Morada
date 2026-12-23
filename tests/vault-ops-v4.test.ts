@@ -19,7 +19,8 @@ import { passthroughCoordinator } from '../src/db/coordination';
 import { openDatabase, readLockout, writeLockout, type Db } from '../src/db/database';
 import { attemptPin, bindSharedLock } from '../src/db/pin';
 import { rekeyAll } from '../src/db/rekey';
-import { initializeVault, Session } from '../src/db/session';
+import { Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { sealSyncConfig } from '../src/db/sync-store';
 import { applyPendingRenewal } from '../src/db/sync-setup';
 import { staffContext } from '../src/db/contexts';
@@ -187,7 +188,7 @@ describe('withAdmin', () => {
     await expect(withAdmin(db, 7, PIN, async () => 1, C, NOW)).rejects.toBeInstanceOf(UserError);
     expect((await readLockout(db)).failures).toBe(2);
     const v2 = await openDatabase(`ops-${++n}`);
-    await initializeVault(v2, PIN, C);
+    await initializeVaultV2(v2, PIN, C);
     await expect(withAdmin(v2, 0, PIN, async () => 1, C, NOW)).rejects.toBeInstanceOf(UserError);
   });
 
@@ -475,7 +476,7 @@ describe('restauração com cofre v4 (R3)', () => {
     useMarkerStorage(undefined);
     try {
       const src = await openDatabase(`ops-${++n}`);
-      const keys = await initializeVault(src, pin, C);
+      const keys = await initializeVaultV2(src, pin, C);
       const s = await Session.open(src, keys, C);
       await s.setOperator('Zeca');
       await s.receive(input(code));
@@ -602,7 +603,7 @@ async function attemptKeys(db: Db, pin: string) {
 describe('rekeyAll: v4 só sobre v4', () => {
   it('cabeçalho v4 novo sobre cofre v2 gravado é recusado e nada muda', async () => {
     const db = await openDatabase(`ops-${++n}`);
-    const keys = await initializeVault(db, PIN, C);
+    const keys = await initializeVaultV2(db, PIN, C);
     const v2 = (await readStoredHeader(db))!;
     const v4 = await createSharedLockVault(PIN);
     await expect(
@@ -758,7 +759,7 @@ describe('revisão do 057b: cabeçalho reposto, auxiliares e corridas', () => {
       const { db, session } = await fixture();
       useMarkerStorage(undefined); // o outro cofre v2 nasce sem o marcador deste aparelho
       const dir = await openDatabase(`ops-${++n}`);
-      await initializeVault(dir, PIN, C);
+      await initializeVaultV2(dir, PIN, C);
       const v2 = (await readStoredHeader(dir))!;
       installMarker();
       marker.set('pe:cofre-v4', '1');
@@ -781,7 +782,7 @@ describe('revisão do 057b: restauração', () => {
   it('sem ajustes no backup, de arquivo v2 antigo e v3, e com fechadura nº 1 (sessão abre com a pessoa da equipe)', async () => {
     useMarkerStorage(undefined);
     const src = await openDatabase(`ops-${++n}`);
-    const srcKeys = await initializeVault(src, '915372', C);
+    const srcKeys = await initializeVaultV2(src, '915372', C);
     const s = await Session.open(src, srcKeys, C);
     await s.setOperator('Zeca');
     await s.receive(input('ZZ999'));
@@ -816,7 +817,7 @@ describe('revisão do 057b: restauração', () => {
   it('restoreBackup v4 em aparelho vazio aceita PIN já existente (121212) e abre com ele', async () => {
     useMarkerStorage(undefined);
     const src = await openDatabase(`ops-${++n}`);
-    await initializeVault(src, '121212', C);
+    await initializeVaultV2(src, '121212', C);
     const text = await (await exportV3(src, '121212')).text();
     installMarker();
     const db = await openDatabase(`ops-${++n}`);
@@ -832,7 +833,7 @@ async function backupTextOf(pin = '915372') {
   useMarkerStorage(undefined);
   try {
     const src = await openDatabase(`ops-${++n}`);
-    const keys = await initializeVault(src, pin, C);
+    const keys = await initializeVaultV2(src, pin, C);
     const s = await Session.open(src, keys, C);
     await s.setOperator('Zeca');
     await s.receive(input('ZZ999'));
