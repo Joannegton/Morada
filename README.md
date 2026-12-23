@@ -1,4 +1,4 @@
-# Portaria Encomendas
+# Morada — Portaria Encomendas
 
 App web (PWA) para a portaria registrar encomendas lendo o código da etiqueta, avisar os moradores e dar baixa com **assinatura na tela**. Substitui o caderno.
 
@@ -9,6 +9,12 @@ App web (PWA) para a portaria registrar encomendas lendo o código da etiqueta, 
 - **Ajustes:** planilha CSV (abre no Excel/Sheets), backup criptografado, telefones dos apartamentos (opcional), troca de PIN, retenção e bloqueio automático.
 
 Funciona sem internet depois do primeiro acesso.
+
+## Stack
+
+- **App:** TypeScript, PWA (offline-first), câmera para leitura de etiquetas, assinatura na tela
+- **Servidor de sincronização (opcional):** API própria com PostgreSQL, blobs cifrados de ponta a ponta
+- **Qualidade:** testes unitários e e2e, typecheck no build, fluxo de trabalho por pull requests
 
 ## Como rodar
 
