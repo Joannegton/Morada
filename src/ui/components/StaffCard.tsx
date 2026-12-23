@@ -19,6 +19,7 @@ import { lockKindForRole } from '../../domain/lock-roster';
 import { UserError } from '../../errors';
 import { useNotify } from '../common';
 import { ConfirmWithPin } from './ConfirmWithPin';
+import { AdminExitFlow } from './AdminExitFlow';
 import { PersonPinFlow, RemovePersonPanel } from './PersonPinFlow';
 
 type Mode = { kind: 'closed' } | { kind: 'form'; person?: StaffRecord };
@@ -123,6 +124,7 @@ export function StaffCard({ session, onLock }: { session: Session; onLock: () =>
   const [confirming, setConfirming] = useState<string | null>(null);
   const [pinFlow, setPinFlow] = useState<{ id: string; reset: boolean } | null>(null);
   const [pinRemoval, setPinRemoval] = useState<{ id: string; whole: boolean } | null>(null);
+  const [adminExit, setAdminExit] = useState<string | null>(null);
   const [sharedLives, setSharedLives] = useState(false);
   const v4 = session.vaultVersion === 4;
   const alive = useRef(true);
@@ -156,6 +158,7 @@ export function StaffCard({ session, onLock }: { session: Session; onLock: () =>
   }, [reload]);
 
   const list = activeStaff(all);
+  const withoutPin = list.filter((m) => !lockedNums.includes(m.number) && !!m.username);
 
   return (
     <div class="card stack" data-testid="equipe">
@@ -186,18 +189,33 @@ export function StaffCard({ session, onLock }: { session: Session; onLock: () =>
           Adicionar pessoa
         </button>
       )}
+      {!readOnly && v4 && !session.isSharedAdmin && withoutPin.length > 0 && (
+        <div class="stack" role="group" aria-labelledby="equipe-sem-senha" data-testid="lista-sem-senha">
+          <strong id="equipe-sem-senha">Sem senha ({withoutPin.length})</strong>
+          <p class="muted">Quem está sem senha não entra. Crie a senha de cada um.</p>
+          {withoutPin.map((m) => (
+            <div class="contact__actions" key={m.id}>
+              <span>{m.name}</span>
+              <button type="button" class="btn" aria-label={`Criar senha de ${m.name}`} onClick={() => { setConfirming(null); setPinRemoval(null); setAdminExit(null); setPinFlow({ id: m.id, reset: false }); setTimeout(() => document.getElementById(`pessoa-${m.id}`)?.scrollIntoView?.({ block: 'center' }), 0); }}>
+                Criar senha
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {!loading && !failed && list.length === 0 && <p class="muted">Ninguém cadastrado. O nome é digitado no turno.</p>}
       {list.map((m) => {
         const hasPin = v4 && lockedNums.includes(m.number);
         const adminRole = lockKindForRole(m.role) === 'admin';
-        const busy = confirming === m.id || pinFlow?.id === m.id || pinRemoval?.id === m.id;
+        const busy = confirming === m.id || pinFlow?.id === m.id || pinRemoval?.id === m.id || adminExit === m.id;
         const close = () => {
           setConfirming(null);
           setPinFlow(null);
           setPinRemoval(null);
+          setAdminExit(null);
         };
         return (
-          <div class="contact" key={m.id}>
+          <div class="contact" key={m.id} id={`pessoa-${m.id}`}>
             <div class="contact__entry">
               <span class="contact__title">
                 {m.number} · {m.name} ({ROLE_LABEL[m.role]})
@@ -251,7 +269,11 @@ export function StaffCard({ session, onLock }: { session: Session; onLock: () =>
                     Redefinir senha
                   </button>
                 )}
-                {hasPin && adminRole && <small class="muted">Para tirar o acesso de síndico ou subsíndico, é preciso usar a saída de administrador, que ainda não está disponível.</small>}
+                {hasPin && adminRole && m.id !== session.staffId && (
+                  <button type="button" class="btn btn--danger" aria-label={`Tirar acesso de administrador, ${m.name}`} onClick={() => { close(); setAdminExit(m.id); }}>
+                    Tirar acesso de administrador
+                  </button>
+                )}
                 {hasPin && !adminRole && m.id !== session.staffId && (
                   <button type="button" class="btn" aria-label={`Remover senha, ${m.name}`} onClick={() => { close(); setPinRemoval({ id: m.id, whole: false }); }}>
                     Remover senha
@@ -268,6 +290,7 @@ export function StaffCard({ session, onLock }: { session: Session; onLock: () =>
                 onLock={onLock}
               />
             )}
+            {adminExit === m.id && <AdminExitFlow session={session} person={m} onCancel={close} onLock={onLock} />}
             {pinRemoval?.id === m.id && (
               <RemovePersonPanel
                 session={session}

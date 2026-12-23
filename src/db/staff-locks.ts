@@ -25,7 +25,7 @@ import { ADMIN_ONLY_TEXT, assertCanChangeMaster, CHANGED_TEXT, withAdmin } from 
 export const SYNC_FIRST_TEXT = 'Saia da sincronização antes. Chame o síndico.';
 const SYNC_KEY_TEXT = 'Com sincronização não dá para trocar a chave aqui. Repita em cada aparelho. Depois troque a chave do condomínio.';
 const SHARED_LIVES_TEXT = 'A senha da portaria ainda vale. Aposente-a antes de trocar a chave.';
-const ADMIN_EXIT_TEXT = 'Senha de administrador só sai pela "Saída de administrador".';
+const ADMIN_EXIT_TEXT = 'Use "Tirar acesso de administrador" (Saída de administrador), em Equipe.';
 const SHARED_ADMIN_TEXT = 'Crie primeiro o acesso do síndico. A senha da portaria ainda é de administração.';
 
 export type Progress = (text: string) => void;
@@ -50,6 +50,8 @@ export interface LockHost {
   inQueueRekey(next: Awaited<ReturnType<typeof rewrapAllLocks>>, extra: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void): Promise<void>;
   /** Depois do commit de cabeçalho: avisa as outras abas (`pin-changed`) e a tela. */
   inQueueCommitted(): void;
+  /** Cifra um registro da equipe com a chave de dados da sessão (ou com `key`, a de M novo). */
+  sealStaff(record: StaffRecord, key?: CryptoKey): Promise<StoredRecord>;
 }
 
 /** Cabeçalho gravado agora, v4, e a prova de que esta sessão é de administração (antes de qualquer PBKDF2). */
@@ -97,7 +99,7 @@ async function recheck(host: LockHost, p: Snap, local: boolean): Promise<void> {
  */
 async function rotateAndCommit(
   host: LockHost,
-  a: { base: VaultHeaderV4; header: VaultHeaderV4; admin: AdminAccess; keep: number[]; staff: StaffRecord[]; snap: Snap; extra?: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void; progress?: Progress },
+  a: { base: VaultHeaderV4; header: VaultHeaderV4; admin: AdminAccess; keep: number[]; staff: StaffRecord[]; snap: Snap; extra?: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void; late?: (dataKey: CryptoKey) => Promise<StoredRecord[]>; progress?: Progress },
 ): Promise<void> {
   assertCanChangeMaster(a.header); // R10
   a.progress?.('Trocando a chave…');
@@ -111,11 +113,13 @@ async function rotateAndCommit(
   const problems = rosterProblems(a.staff, lockInfoOf(next.header));
   if (problems.length > 0) throw new UserError(problems[0]!);
   const index = await buildLoginIndex(indexPeople(a.staff, next.header), (await readLoginIndex(host.db))?.key);
+  const lateRecords = a.late ? await a.late(next.keys.data) : []; // registros da equipe cifrados com a chave NOVA (a do M novo)
   a.progress?.('Recifrando os dados…');
   await host.queueFrom(a.base, async () => {
     await recheck(host, a.snap, true);
     await host.inQueueRekey(next, (tx, add) => {
       a.extra?.(tx, add);
+      for (const r of lateRecords) add(tx.objectStore('staff').put(r));
       writeLoginIndex(tx, add, index);
     });
   });
@@ -457,6 +461,191 @@ export async function changeOwnPassword(host: LockHost, currentPassword: string,
       const admin1 = await openAdminLock(h1, host.lockNumber, newPassword);
       try {
         await rotateAndCommit(host, { base: h, header: h1, admin: admin1, keep: [host.lockNumber], staff: p.records, snap: p, progress });
+      } finally {
+        closeAdmin(admin1);
+      }
+    },
+    host.coord,
+  );
+}
+
+// --- Saída de administrador (ID-058f, R14, D9) ------------------------------------------------------------------------
+
+/** Quem fica, quem perde a fechadura e o que a operação faz; calculado só do cabeçalho gravado e da equipe (sem PBKDF2). */
+export interface AdminExitPlan {
+  leaving: StaffRecord;
+  /** Administradores que ficam (inclui quem inicia). Cada um precisa da senha atual e de uma senha nova. */
+  stays: StaffRecord[];
+  /** Pessoas COMUNS que perdem a fechadura (a senha de cada uma não está aqui para recriar a fechadura): criar a senha de novo em Equipe. */
+  loses: StaffRecord[];
+  /** A senha da portaria (fechadura 0) também sai. */
+  sharedLoses: boolean;
+  syncing: boolean;
+  /** Troca a chave dos dados (M novo): só sem sincronização; a fechadura 0, se existir, sai nesta operação. */
+  changeKey: boolean;
+}
+
+/** Senha atual errada na saída de administrador, com o nome de quem errou (conta no bloqueio como qualquer senha errada). */
+export class AdminExitPasswordError extends WrongPinError {
+  constructor(readonly who: string) {
+    super();
+    this.message = `A senha atual de ${who} não confere.`;
+  }
+}
+
+export interface AdminExitInput {
+  leavingId: string;
+  /** `demote`: fica na equipe como porteiro, sem senha. `remove`: sai da equipe. */
+  after: 'demote' | 'remove';
+  /** TODOS os administradores que ficam (inclui quem inicia): senha atual e senha nova de cada um, só em memória. */
+  admins: Array<{ staffId: string; current: string; next: string }>;
+  onProgress?: Progress;
+}
+
+const STAFF_MISMATCH_TEXT = 'A equipe não bate com as senhas. Chame o síndico.';
+
+/** Recusas sem derivar nada. Quem inicia sempre fica: para sair, outro administrador tira o seu acesso. */
+function exitContext(host: LockHost, header: VaultHeaderV4, p: Planned): Omit<AdminExitPlan, 'syncing'> {
+  const leaving = p.person;
+  const target = header.locks.find((l) => l.number === leaving.number);
+  if (!target?.wrappedSigning) throw new UserError('Essa pessoa não é administradora.');
+  const admins = header.locks.filter((l) => l.wrappedSigning !== undefined);
+  if (admins.length < 2) throw new UserError('Não dá para tirar o último administrador.');
+  if (leaving.number === host.lockNumber || leaving.id === host.staffId) throw new UserError('Você não pode tirar o seu próprio acesso. Peça a outro administrador.');
+  const personOf = (n: number): StaffRecord | undefined => p.records.find((r) => r.active && r.number === n);
+  const stays: StaffRecord[] = [];
+  for (const l of admins) {
+    if (l.number === leaving.number) continue;
+    const who = personOf(l.number);
+    if (!who?.username) throw new UserError(STAFF_MISMATCH_TEXT);
+    stays.push(who);
+  }
+  if (host.staffId === undefined || !stays.some((s) => s.id === host.staffId)) throw new UserError(ADMIN_ONLY_TEXT);
+  const loses: StaffRecord[] = [];
+  for (const l of header.locks) {
+    if (l.wrappedSigning || l.number === 0) continue;
+    const who = personOf(l.number);
+    if (!who) throw new UserError(STAFF_MISMATCH_TEXT); // fechadura sem pessoa ativa: não some da lista
+    loses.push(who);
+  }
+  const sharedLoses = header.locks.some((l) => l.number === 0);
+  return { leaving, stays, loses, sharedLoses, changeKey: !p.syncing }; // a 0 sai nesta operação (rotateAdminKey só mantém quem digitou a senha), então o R10 já não vale
+}
+
+export async function adminExitPlan(host: LockHost, leavingId: string): Promise<AdminExitPlan> {
+  const header = await adminHeader(host);
+  const p = await plan(host, leavingId);
+  return { ...exitContext(host, header, p), syncing: p.syncing };
+}
+
+/**
+ * Tira o acesso de um administrador (síndico/subsíndico que saiu do cargo ou cuja senha vazou). Quem inicia é administrador e FICA.
+ * - Quem sai NÃO precisa estar presente (é o caso do síndico que saiu): a fechadura dele só é descartada; nada exige a senha dele.
+ * - TODO administrador que fica precisa da senha atual e de uma senha NOVA (`rotateAdminKey`: âncora e par de assinatura novos; a
+ *   chave de assinatura antiga deixa de valer). A do iniciador conta no bloqueio global (`withAdmin`); a de cada outro conta no global e
+ *   no contador de confirmação (`reserveApproval`, que só zera com TODAS conferidas: o acerto de uma não zera os chutes noutra).
+ * - Fechaduras comuns (porteiros) e a da portaria NÃO ficam: a âncora nova é selada pela chave de cada senha (`wrappedAnchor`), e sem a
+ *   senha da pessoa não dá para selá-la; a tela lista todos. A pessoa continua na equipe, sem senha (cria-se de novo em Equipe).
+ * - Só sem sincronização: M novo e recifragem (R9); a fechadura 0, se existir, sai nesta operação (o R10 já não vale). Com sync: só o cabeçalho.
+ * - `demote`: o registro vira porteiro sem senha; `remove`: o registro é apagado. Na MESMA transação do cabeçalho, canário, dados e índice.
+ * Quem inicia deve bloquear o app ao fim (a `Session` já se encerra): todas as senhas mudaram.
+ */
+export async function adminExit(host: LockHost, input: AdminExitInput): Promise<void> {
+  const progress = input.onProgress;
+  const header = await adminHeader(host);
+  const p = await plan(host, input.leavingId);
+  const ctx = exitContext(host, header, p);
+  const byId = new Map(input.admins.map((a) => [a.staffId, a]));
+  if (byId.size !== input.admins.length || input.admins.length !== ctx.stays.length || ctx.stays.some((s) => !byId.has(s.id))) {
+    throw new UserError('Todos os administradores que ficam precisam confirmar.');
+  }
+  for (const s of ctx.stays) {
+    const a = byId.get(s.id)!;
+    if (!a.current) {
+      throw new AdminExitPasswordError(s.name);
+    }
+    const bad = validateNewPassword(a.next, { admin: true, username: s.username }) ?? (samePassword(a.next, a.current) ? 'A senha nova precisa ser diferente da atual.' : null);
+    if (bad) throw new UserError(ctx.stays.length > 1 ? `${s.name}: ${bad}` : bad);
+  }
+  await host.queue(() => host.inQueueAssertState(false));
+  if (ctx.changeKey) await host.queue(() => host.inQueueAssertState(true));
+  const me = host.staffId === undefined ? undefined : byId.get(host.staffId);
+  const myPerson = ctx.stays.find((s) => s.id === host.staffId);
+  if (!me || !myPerson) throw new UserError(ADMIN_ONLY_TEXT);
+  const leaving = ctx.leaving;
+  const demoted: StaffRecord = { ...leaving, role: 'porteiro', updatedAt: new Date().toISOString() };
+  const staff = input.after === 'remove' ? p.records.filter((r) => r.id !== leaving.id) : p.records.map((r) => (r.id === leaving.id ? demoted : r));
+  const fill = (sealed: StoredRecord | undefined) => (tx: WriteTx, add: (op: Promise<unknown>) => void) => {
+    if (sealed) add(tx.objectStore('staff').put(sealed));
+    else add(tx.objectStore('staff').delete(leaving.id));
+  };
+  progress?.('Conferindo a sua senha…');
+  const currentOf = (id: string): string => byId.get(id)?.current ?? '';
+  const nextOf = (id: string): string => byId.get(id)?.next ?? '';
+  try {
+    await exitWith(host, input, ctx, { p, staff, fill, demoted, me, currentOf, nextOf });
+  } catch (e) {
+    if (e instanceof WrongPinError && !(e instanceof AdminExitPasswordError)) throw new AdminExitPasswordError(myPerson.name);
+    throw e;
+  }
+}
+
+interface ExitRun {
+  p: Planned;
+  staff: StaffRecord[];
+  fill: (sealed: StoredRecord | undefined) => (tx: WriteTx, add: (op: Promise<unknown>) => void) => void;
+  demoted: StaffRecord;
+  me: { current: string; next: string };
+  currentOf: (id: string) => string;
+  nextOf: (id: string) => string;
+}
+
+async function exitWith(host: LockHost, input: AdminExitInput, ctx: Omit<AdminExitPlan, 'syncing'>, r: ExitRun): Promise<void> {
+  const progress = input.onProgress;
+  const { p, staff, fill, demoted, me, currentOf, nextOf } = r;
+  await withAdmin(
+    host.db,
+    host.lockNumber,
+    me.current,
+    async (admin, h) => {
+      if (!sameStoredHeader(h, host.session())) throw new UserError(CHANGED_TEXT);
+      const others = ctx.stays.filter((s) => s.id !== host.staffId);
+      for (const s of others) {
+        progress?.(`Conferindo a senha de ${s.name}…`);
+        await reserveApproval(host);
+        try {
+          await withAdmin(host.db, s.number, currentOf(s.id), async (_a, h2) => {
+            if (!sameStoredHeader(h2, h)) throw new UserError(CHANGED_TEXT);
+          }, host.coord);
+        } catch (e) {
+          if (e instanceof WrongPinError) throw new AdminExitPasswordError(s.name);
+          throw e;
+        }
+      }
+      if (others.length > 0) await host.coord.withWriteLock(() => writeApprovalLockout(host.db, { failures: 0, lockedUntil: 0 }));
+      const pins = ctx.stays
+        .slice()
+        .sort((a, b) => a.number - b.number)
+        .map((s) => ({ number: s.number, currentPin: currentOf(s.id), newPin: nextOf(s.id) }));
+      progress?.('Criando as chaves novas…');
+      const h1 = await rotateAdminKey(h, admin, pins);
+      if (!ctx.changeKey) {
+        progress?.('Gravando…');
+        await commitHeader(host, h, h1, p, staff, fill(input.after === 'remove' ? undefined : await host.sealStaff(demoted)));
+        return;
+      }
+      const admin1 = await openAdminLock(h1, host.lockNumber, me.next);
+      try {
+        await rotateAndCommit(host, {
+          base: h,
+          header: h1,
+          admin: admin1,
+          keep: pins.map((x) => x.number),
+          staff,
+          snap: p,
+          ...(input.after === 'remove' ? { extra: fill(undefined) } : { late: async (key: CryptoKey) => [await host.sealStaff(demoted, key)] }),
+          progress,
+        });
       } finally {
         closeAdmin(admin1);
       }

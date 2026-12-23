@@ -127,6 +127,7 @@ function Handover({ session, person, reset, adminPw, onLock }: { session: Sessio
         {ROLE_LABEL[person.role]}, usuário <strong>{person.username}</strong>. Só {person.name} deve saber a senha.
       </p>
       <p class="warning">{STRONG_PASSWORD_WARNING}</p>
+      {!reset && <p class="muted">Se esta pessoa já teve senha aqui, escolha uma diferente da antiga.</p>}
       <p class="muted" id="senha-regra">
         {rule}
       </p>

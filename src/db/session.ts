@@ -60,7 +60,7 @@ import { infoContext, auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, h
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
 import { buildLoginIndex, indexPeople, readLoginIndex, staffFingerprint, writeLoginIndex } from './login-index';
-import { canRetireShared, changeOwnPassword, createPersonPin, retireStatus, peopleWithoutPin, removePersonPin, removePersonWithPin, resetPersonPin, retireSharedPin, type LockHost, type OwnPasswordOptions, type Progress, type RemoveOptions } from './staff-locks';
+import { adminExit, adminExitPlan, canRetireShared, changeOwnPassword, createPersonPin, retireStatus, peopleWithoutPin, removePersonPin, removePersonWithPin, resetPersonPin, retireSharedPin, type AdminExitInput, type AdminExitPlan, type LockHost, type OwnPasswordOptions, type Progress, type RemoveOptions } from './staff-locks';
 import { attemptPin, attemptWith, bindSharedLock, lockedUntil, openedLockOf, pinFailure, type PinAttempt } from './pin';
 
 const SYNC_FIRST_TEXT = 'Saia da sincronização antes. Chame o síndico.';
@@ -436,6 +436,17 @@ export class Session {
     return retireSharedPin(this.lockHost(), adminPassword, opt);
   }
 
+  /** O que a saída de administrador faz com esta pessoa (quem fica, quem perde a senha). Só leitura, sem derivar nada. */
+  adminExitPlan(leavingId: string): Promise<AdminExitPlan> {
+    return adminExitPlan(this.lockHost(), leavingId);
+  }
+
+  /** Tira o acesso de um administrador (ID-058f). Todas as senhas mudam: a sessão se encerra ao fim e a tela bloqueia o app. */
+  async adminExit(input: AdminExitInput): Promise<void> {
+    await adminExit(this.lockHost(), input);
+    this.dispose();
+  }
+
   /** Pessoas ativas sem senha própria neste aparelho (cofre v4). */
   staffWithoutPin(): Promise<StaffRecord[]> {
     return peopleWithoutPin(this.lockHost());
@@ -473,6 +484,7 @@ export class Session {
         this.coord.announce('pin-changed');
         this.emit();
       },
+      sealStaff: (record, key) => seal(key ?? this.key, record.id, staffContext(record.id), record),
     };
   }
 
