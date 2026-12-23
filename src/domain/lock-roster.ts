@@ -1,4 +1,4 @@
-import { isStaffNumber, MAX_STAFF_NUMBER, MIN_STAFF_NUMBER, type StaffInput, type StaffRecord, type StaffRole } from './staff';
+import { isStaffNumber, normalizeUsername, MAX_STAFF_NUMBER, MIN_STAFF_NUMBER, type StaffInput, type StaffRecord, type StaffRole } from './staff';
 
 /**
  * Regras que ligam a equipe às fechaduras do cofre v4 (ID-058). Puro: recebe só números e papéis, nunca PIN nem cabeçalho.
@@ -24,7 +24,7 @@ export function lockKindForRole(role: StaffRole): LockKind {
 
 /** Nome comparável: NFKC, sem caracteres invisíveis (Cf), sem caixa, espaços colapsados. */
 export function normalizeStaffName(name: string): string {
-  return name.normalize('NFKC').replace(/\p{Cf}/gu, '').toLocaleLowerCase('pt-BR').replace(/\s+/g, ' ').trim();
+  return name.normalize('NFKC').normalize('NFD').replace(/\p{Mn}/gu, '').replace(/\p{Cf}/gu, '').toLocaleLowerCase('pt-BR').replace(/\s+/g, ' ').trim();
 }
 
 /** Quem já tem PIN não muda nome, número nem papel (a fechadura e o registro precisam continuar casados). */
@@ -33,6 +33,7 @@ export function staffEditProblem(current: StaffRecord, next: StaffInput, hasLock
   if (next.number !== current.number) return 'Quem tem PIN não muda de número. Remova o PIN antes.';
   if (next.role !== current.role) return 'Quem tem PIN não muda de papel. Remova o PIN antes.';
   if (normalizeStaffName(next.name) !== normalizeStaffName(current.name)) return 'Quem tem PIN não muda de nome. Remova o PIN antes.';
+  if (next.username !== current.username) return 'Quem tem PIN não muda de usuário. Remova o PIN antes.';
   return null;
 }
 
@@ -62,6 +63,7 @@ export function rosterProblems(staff: readonly StaffRecord[], locks: readonly Lo
       problems.push(`O número ${lock.number} está em mais de uma pessoa.`);
       continue;
     }
+    if (!owners[0]!.username) problems.push(`A pessoa do PIN ${lock.number} não tem usuário.`);
     const wantAdmin = lockKindForRole(owners[0]!.role) === 'admin';
     if (wantAdmin !== lock.admin) problems.push(`O PIN ${lock.number} não combina com o papel da pessoa.`);
   }
@@ -72,7 +74,8 @@ export function rosterProblems(staff: readonly StaffRecord[], locks: readonly Lo
 function ownerWithLock(name: string, staff: readonly StaffRecord[], lockNumbers: readonly number[]): StaffRecord | null {
   const wanted = normalizeStaffName(name);
   if (!wanted) return null;
-  return staff.find((s) => s.active && lockNumbers.includes(s.number) && normalizeStaffName(s.name) === wanted) ?? null;
+  const asUser = normalizeUsername(name);
+  return staff.find((s) => s.active && lockNumbers.includes(s.number) && (normalizeStaffName(s.name) === wanted || (s.username !== undefined && s.username === asUser))) ?? null;
 }
 
 /** Na sessão da fechadura 0: nome de pessoa que tem PIN próprio não vale como operador. */
@@ -81,5 +84,5 @@ export function sharedOperatorBlocked(name: string, staff: readonly StaffRecord[
 }
 
 export function sharedOperatorMessage(name: string): string {
-  return `${name} tem PIN próprio. Entre com número e PIN.`;
+  return `${name} tem PIN próprio. Entre com usuário e senha.`;
 }

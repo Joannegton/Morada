@@ -389,7 +389,7 @@ export function Operator({ session, initial, onDone }: { session: Session; initi
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let alive = true;
-    session.listStaff().then(
+    session.operatorChoices().then(
       (list) => alive && setStaff(activeStaff(list)),
       (e: unknown) => {
         console.error(e instanceof Error ? e.name : 'erro'); // só o nome do erro, nunca o conteúdo

@@ -53,3 +53,45 @@ test('ID-055: cadastra a equipe em Ajustes (com PIN) e escolhe o nome na lista d
   await page.getByRole('group', { name: 'Confirmar remoção' }).getByRole('button', { name: 'Remover' }).click();
   await expect(page.getByTestId('equipe')).not.toContainText('Ana Souza');
 });
+
+test('ID-058b: usuário opcional é mostrado normalizado, salvo e recusado se repetido', async ({ page }) => {
+  await criarPinEOperador(page);
+  await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
+  const card = page.getByTestId('equipe');
+  await card.getByRole('button', { name: 'Adicionar pessoa' }).click();
+  await expect(card).toContainText('Não use CPF nem telefone como usuário');
+  await card.getByLabel('Nome').fill('Joana Dias');
+  await card.getByLabel(/Usuário/).fill('João.Silva');
+  await expect(card.getByTestId('usuario-normalizado')).toContainText('joao.silva');
+  await card.getByLabel('PIN atual para salvar a equipe').fill(PIN);
+  await card.getByRole('button', { name: 'Salvar' }).click();
+  await expect(card).toContainText('joao.silva');
+
+  await card.getByRole('button', { name: 'Adicionar pessoa' }).click();
+  await card.getByLabel('Nome').fill('Outra Pessoa');
+  await card.getByLabel(/Usuário/).fill('JOAO.silva');
+  await card.getByLabel('PIN atual para salvar a equipe').fill(PIN);
+  await card.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByRole('status')).toContainText('esse usuário');
+});
+
+test('ID-058b: usuário inválido, reservado e com cara de CPF mostram o erro e travam o salvar', async ({ page }) => {
+  await criarPinEOperador(page);
+  await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
+  const card = page.getByTestId('equipe');
+  await card.getByRole('button', { name: 'Adicionar pessoa' }).click();
+  await card.getByLabel('Nome').fill('Pessoa Teste');
+  for (const [valor, erro] of [
+    ['1abc', /começando por letra/],
+    ['Admin', /reservado/],
+    ['cpf.123.456.789-09', /CPF/],
+    ['ana.1234.5678', /CPF/],
+  ] as const) {
+    await card.getByLabel(/Usuário/).fill(valor);
+    await expect(card.getByRole('alert')).toContainText(erro);
+    await expect(card.getByLabel(/Usuário/)).toHaveAttribute('aria-invalid', 'true');
+    await expect(card.getByRole('button', { name: 'Salvar' })).toBeDisabled();
+  }
+  await card.getByLabel(/Usuário/).fill('pessoa.teste');
+  await expect(card.getByRole('alert')).toHaveCount(0);
+});
