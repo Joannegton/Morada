@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { criarPinEOperador, informarOperador, irParaAjustes, PIN } from './helpers';
+import { encomendasDeSemente, estadoDoCofre, semearCofreV2 } from './seed-v2';
 
 // Cada entrada com PIN roda PBKDF2 (600k) em tempo real: dá folga ao teste.
 test.setTimeout(180_000);
@@ -79,4 +80,25 @@ test('apagar tudo numa aba leva a outra desbloqueada para a configuração', asy
   await expect(p1.getByRole('button', { name: 'Começar' })).toBeVisible({ timeout: 30_000 });
 
   await expect(p2.getByRole('button', { name: 'Começar' })).toBeVisible({ timeout: 10_000 });
+});
+
+test('migração v2 -> v4 numa aba: a outra, na tela de PIN, continua utilizável', async ({ context }) => {
+  const a = await context.newPage();
+  await semearCofreV2(a, encomendasDeSemente(2));
+  const b = await context.newPage();
+  await b.goto('/');
+  await expect(b.getByPlaceholder('PIN', { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  // A migra.
+  await entrar(a, PIN);
+  await expect(a.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 120_000 });
+  expect((await estadoDoCofre(a)).version).toBe(4);
+
+  // B releu o cabeçalho (aviso entre abas) e o mesmo PIN abre o cofre v4, com os dados.
+  await expect(b.getByPlaceholder('PIN', { exact: true })).toBeVisible();
+  await entrar(b, PIN);
+  await expect(b.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 60_000 });
+  await informarOperador(b, 'Outro Porteiro');
+  await b.getByRole('button', { name: /Na portaria/ }).click();
+  await expect(b.getByText(/202/).first()).toBeVisible();
 });

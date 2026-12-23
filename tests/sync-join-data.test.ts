@@ -17,7 +17,7 @@ import { quarantineKey, readSyncConfig, sealSyncConfig } from '../src/db/sync-st
 import { createSyncTransport } from '../src/db/sync-transport';
 import { exportV3 } from './helpers/backup-fixtures';
 import { createFakeSyncServer, type FakeSyncServer } from './helpers/fake-sync-server';
-import { activeDevice, C, newDevice, pairDevice, pkgInput, SYNC_PIN, sync, tinyPng, type TestDevice } from './helpers/sync-harness';
+import { activeDeviceV2, C, newDeviceV2, pairDevice, pkgInput, SYNC_PIN, sync, tinyPng, type TestDevice } from './helpers/sync-harness';
 
 /**
  * ID-038: aparelho que já tem dados entra num condomínio. Fase 1 (só leitura: backup, recifragem, pull) e fase 2
@@ -74,11 +74,11 @@ const pushesOf = (server: FakeSyncServer): number => server.requests.filter((r) 
 describe('fase 1: só leitura', () => {
   it('B entra, baixa o condomínio e NADA do que é dele sai; A não vê nada de B', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('AAA111', '101'));
     await a.session.receive(pkgInput('AAA222', '102'));
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     await b.session.saveContact('', '201', [{ phone: PHONE_B }]);
 
@@ -111,8 +111,8 @@ describe('fase 1: só leitura', () => {
 
   it('o motor continua só lendo em ciclos seguintes, mesmo com edição local, até aprovar', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     await join(a, b);
     await b.session.receive(pkgInput('BBB222', '202')); // edição durante a revisão: fica local
@@ -126,8 +126,8 @@ describe('fase 1: só leitura', () => {
 
   it('aprovar antes de o primeiro download terminar é recusado', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     const received = await pairWithData(a, b);
     await received.joinWithData(b.session, { pin: SYNC_PIN, saveBackup: noBackup });
     expect((await readJoinReview(b.session))!.ready).toBe(false);
@@ -138,12 +138,12 @@ describe('fase 1: só leitura', () => {
 describe('fase 2: enviar meus dados', () => {
   it('união de dois aparelhos com dados diferentes: os dois convergem e nada se perde', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('AAA111', '101'));
     await a.session.receive(pkgInput('AAA222', '102'));
     await a.session.saveContact('', '101', [{ phone: PHONE_A }]);
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     await b.session.receive(pkgInput('BBB222', '202'));
     await b.session.saveContact('', '201', [{ phone: PHONE_B }]);
@@ -159,11 +159,11 @@ describe('fase 2: enviar meus dados', () => {
 
   it('mesma etiqueta pendente nos dois aparelhos: sinalizada, nunca apagada nem fundida', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('DUP001', '101'));
     await a.session.receive(pkgInput('SOLO-A', '102'));
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('DUP001', '101'));
     await b.session.receive(pkgInput('SOLO-B', '103'));
     await joinAndApprove(a, b);
@@ -187,11 +187,11 @@ describe('fase 2: enviar meus dados', () => {
 
   it('etiqueta repetida só entre uma baixada e uma pendente não é sinalizada', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     const first = await a.session.receive(pkgInput('REUSE1', '101'));
     await a.session.close(first.id, 'devolvido', 'teste');
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('REUSE1', '101'));
     await joinAndApprove(a, b);
     expect(a.session.list()).toHaveLength(2);
@@ -200,11 +200,11 @@ describe('fase 2: enviar meus dados', () => {
 
   it('contatos: vale a edição mais recente (LWW), nos dois aparelhos', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.saveContact('', '301', [{ phone: PHONE_A }]);
     await a.session.saveContact('', '302', [{ phone: PHONE_A }]);
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.saveContact('', '301', [{ phone: PHONE_A }]);
     await tick();
     await a.session.saveContact('', '302', [{ phone: PHONE_B }]); // A é mais nova em 302
@@ -224,8 +224,8 @@ describe('a fase 1 não grava nada que venha do condomínio', () => {
   it('contato remoto mais novo e encomenda remota: a revisão não muda o local; sair não deixa nada; enviar converge', async () => {
     const make = async () => {
       const server = createFakeSyncServer();
-      const a = await activeDevice(server);
-      const b = await newDevice(server);
+      const a = await activeDeviceV2(server);
+      const b = await newDeviceV2(server);
       await b.session.saveContact('', '301', [{ phone: PHONE_A }]);
       await tick();
       await a.session.saveContact('', '301', [{ phone: PHONE_B }]); // o do condomínio é mais novo
@@ -264,8 +264,8 @@ describe('a fase 1 não grava nada que venha do condomínio', () => {
 
   it('a contagem do que será enviado é recalculada ao aprovar: dados novos durante a revisão pedem nova conferência', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     await join(a, b);
     const seen = (await readJoinReview(b.session))!.outgoing;
@@ -282,8 +282,8 @@ describe('a fase 1 não grava nada que venha do condomínio', () => {
 
   it('o backup obrigatório marca o lastBackupAt', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     expect(b.session.settings.lastBackupAt).toBeUndefined();
     await join(a, b);
     expect(b.session.settings.lastBackupAt).toBeDefined();
@@ -291,7 +291,7 @@ describe('a fase 1 não grava nada que venha do condomínio', () => {
 
   it('com a sincronização ativa no mesmo condomínio a entrada é recusada: saia antes', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     const b = await pairDevice(a);
     const received = await pairWithData(a, b);
     await expect(received.joinWithData(b.session, { pin: SYNC_PIN, saveBackup: noBackup })).rejects.toThrow(/Saia da sincronização/);
@@ -304,11 +304,11 @@ describe('tetos da prévia e a flag da lista de aptos', () => {
     ['páginas', { pages: 0 }],
   ])('prévia que bate no teto de %s fica incompleta e a aprovação é recusada', async (_n, reviewLimits) => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('AAA111', '101'));
     await a.session.receive(pkgInput('AAA222', '102'));
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     const received = await pairWithData(a, b);
     await received.joinWithData(b.session, { pin: SYNC_PIN, saveBackup: noBackup });
@@ -326,8 +326,8 @@ describe('tetos da prévia e a flag da lista de aptos', () => {
 
   it('joinKeepUnitList só some no fim de um ciclo que começou sem revisão', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.updateSettings({ unitList: ['A|101'] });
     await join(a, b);
     const dk = b.session.syncKeys().data;
@@ -348,7 +348,7 @@ describe('tetos da prévia e a flag da lista de aptos', () => {
 describe('ajustes do condomínio', () => {
   it('os do condomínio vencem os padrões de quem entra, e um condoUpdatedAt herdado é ignorado', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.updateSettings({ retentionDays: 365 });
     await sync(a);
     const b = await pairDevice(a); // já foi do condomínio: tem um condoUpdatedAt "de verdade"
@@ -370,9 +370,9 @@ describe('ajustes do condomínio', () => {
 
   it('condomínio sem lista de aptos: a lista local fica', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.updateSettings({ unitList: ['A|101', 'A|102'] });
     await join(a, b);
     expect(b.session.settings.unitList).toEqual(['A|101', 'A|102']);
@@ -385,8 +385,8 @@ describe('ajustes do condomínio', () => {
 describe('falhas antes do commit não perdem nada', () => {
   it('backup que não foi entregue: nada é recifrado, nada é marcado, dá para tentar de novo', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     const headerBefore = (await readVaultHeader(b.db))!;
     const received = await pairWithData(a, b);
@@ -409,10 +409,10 @@ describe('falhas antes do commit não perdem nada', () => {
 
   it('falha no meio da recifragem (commit): o cofre antigo continua intacto e a entrada pode ser refeita', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('AAA111', '101'));
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     await b.session.saveContact('', '201', [{ phone: PHONE_B }]);
     const headerBefore = (await readVaultHeader(b.db))!;
@@ -443,8 +443,8 @@ describe('falhas antes do commit não perdem nada', () => {
 
   it('cancelar durante o backup vale até o commit: nada muda', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     const headerBefore = (await readVaultHeader(b.db))!;
     const received = await pairWithData(a, b);
@@ -456,8 +456,8 @@ describe('falhas antes do commit não perdem nada', () => {
 
   it('prazo vencido durante o backup: não recifra e o aparelho sai do servidor', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     const headerBefore = (await readVaultHeader(b.db))!;
     const received = await pairWithData(a, b);
@@ -469,8 +469,8 @@ describe('falhas antes do commit não perdem nada', () => {
 
   it('PIN errado ou curto: nenhum backup, nenhuma troca', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     const headerBefore = (await readVaultHeader(b.db))!;
     const received = await pairWithData(a, b);
@@ -484,8 +484,8 @@ describe('falhas antes do commit não perdem nada', () => {
 
   it('aparelho com registro corrompido não entra (repare antes) e nada muda', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     const stored = (await b.db.getAll('packages'))[0]!;
     await b.db.put('packages', { ...stored, data: new ArrayBuffer(stored.data.byteLength) });
@@ -497,8 +497,8 @@ describe('falhas antes do commit não perdem nada', () => {
   });
 
   it('sincronizando ativamente com OUTRO condomínio: recusa, e nada muda', async () => {
-    const a = await activeDevice(createFakeSyncServer());
-    const b = await activeDevice(createFakeSyncServer()); // condomínio próprio, ativo
+    const a = await activeDeviceV2(createFakeSyncServer());
+    const b = await activeDeviceV2(createFakeSyncServer()); // condomínio próprio, ativo
     await b.session.receive(pkgInput('BBB111', '201'));
     const headerBefore = (await readVaultHeader(b.db))!;
     const deps = { transport: createSyncTransport({ origin: a.server.origin, fetchImpl: a.server.fetch }) };
@@ -518,8 +518,8 @@ describe('o que sobra do condomínio antigo', () => {
   }
 
   it('ao trocar de condomínio (config antiga suspensa), quarentenas e versões anteriores saem', async () => {
-    const a = await activeDevice(createFakeSyncServer());
-    const b = await activeDevice(createFakeSyncServer());
+    const a = await activeDeviceV2(createFakeSyncServer());
+    const b = await activeDeviceV2(createFakeSyncServer());
     const key = await plantQuarantine(b);
     const dk = b.session.syncKeys().data;
     const cfg = (await readSyncConfig(b.db, dk))!;
@@ -532,7 +532,7 @@ describe('o que sobra do condomínio antigo', () => {
 
   it('ao voltar ao mesmo condomínio depois de sair, as quarentenas ficam', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     const b = await pairDevice(a);
     await leaveSync(b.session, b.deps, { pin: SYNC_PIN });
     const key = await plantQuarantine(b);
@@ -545,7 +545,7 @@ describe('interrupções: o servidor nunca sobrescreve o que é daqui', () => {
   /** B esteve no condomínio, saiu e fez, sozinho, uma baixa e uma edição de contato mais nova. */
   async function offlineBWork() {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     const p = await a.session.receive(pkgInput('AAA111', '101'));
     await a.session.saveContact('', '301', [{ phone: PHONE_A }]);
     await sync(a);
@@ -601,10 +601,10 @@ describe('interrupções: o servidor nunca sobrescreve o que é daqui', () => {
 describe('recusar a fase 2: não enviar e sair', () => {
   it('os dados ficam em B, nada vai ao condomínio e o aparelho sai do servidor', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('AAA111', '101'));
     await sync(a);
-    const b = await newDevice(server);
+    const b = await newDeviceV2(server);
     await b.session.receive(pkgInput('BBB111', '201'));
     await join(a, b);
     expect(server.activeDevices()).toBe(2);
@@ -624,7 +624,7 @@ describe('recusar a fase 2: não enviar e sair', () => {
 describe('reparear', () => {
   it('depois de sair: o aparelho volta levando o que fez fora, e tudo converge', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('AAA111', '101'));
     await sync(a);
     const b = await pairDevice(a);
@@ -643,7 +643,7 @@ describe('reparear', () => {
 
   it('depois de restaurar um backup (a restauração limpa a sincronização)', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     await a.session.receive(pkgInput('AAA111', '101'));
     await sync(a);
     const b = await pairDevice(a);
@@ -664,7 +664,7 @@ describe('reparear', () => {
 
   it('depois de remoção ou rotação, com a troca de M local ainda pendente', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     const b = await pairDevice(a);
     await b.session.receive(pkgInput('BBB111', '201'));
     await sync(b);
@@ -679,7 +679,7 @@ describe('reparear', () => {
 
   it('configuração velha ainda presente é substituída, sem sobras', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
+    const a = await activeDeviceV2(server);
     const b = await pairDevice(a);
     await b.session.receive(pkgInput('BBB111', '201'));
     await sync(b);
@@ -698,8 +698,8 @@ describe('reparear', () => {
 describe('entrada de aparelho vazio x entrada com dados', () => {
   it('aparelho com cofre não usa a entrada de aparelho vazio', async () => {
     const server = createFakeSyncServer();
-    const a = await activeDevice(server);
-    const b = await newDevice(server);
+    const a = await activeDeviceV2(server);
+    const b = await newDeviceV2(server);
     const host = await startPairing(a.session, a.deps, { pin: SYNC_PIN });
     const deps: JoinDeps = { ...b.deps, coord: C, sleep: async () => undefined };
     await expect(startJoin(b.db, deps, { qrText: host.qr })).rejects.toThrow(/já tem dados/);

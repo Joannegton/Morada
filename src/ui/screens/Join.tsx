@@ -7,7 +7,7 @@ import { planRecoveryJoin, type RecoveryPlan } from '../../db/sync-recovery';
 import { buildSyncOrigin, getSyncTransport, resumeSyncRequests } from '../../db/sync-transport';
 import { formatConfirmationCode } from '../../domain/pairing-confirm';
 import { SYNC_PIN_MESSAGE } from '../../domain/sync-pin';
-import { AsyncButton, downloadBlob, errorMessage, fileStamp } from '../common';
+import { AsyncButton, downloadBlob, handleError, fileStamp } from '../common';
 import type { ComponentChildren } from 'preact';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { PinField } from '../components/PinField';
@@ -71,7 +71,7 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
     try {
       attempt = await startJoin(db, { transport, origin }, { qrText: qr, withData: existing !== undefined });
     } catch (e) {
-      return setError(errorMessage(e));
+      return setError(handleError(e));
     }
     setQr('');
     setCode(attempt.code);
@@ -82,7 +82,7 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
     } catch (e) {
       if (ctl.signal.aborted) return; // cancelou: ignora o que chegou
       setCode(null);
-      setError(errorMessage(e));
+      setError(handleError(e));
     }
   };
 
@@ -99,7 +99,7 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
       setViaCode(true);
       setPlan(p);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(handleError(e));
     }
   };
 
@@ -113,7 +113,7 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
       keys = await received.create(pin, ctl.signal);
     } catch (e) {
       if (ctl.signal.aborted) return;
-      return setError(errorMessage(e));
+      return setError(handleError(e));
     }
     if (ctl.signal.aborted) return;
     setPin('');

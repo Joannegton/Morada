@@ -2,8 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openVault } from '../src/crypto/vault';
 import { openDatabase, type Db } from '../src/db/database';
-import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { openKeys } from './helpers/header';
+import { Session, initializeVault } from '../src/db/session';
 import { LIMITS } from '../src/domain/packages';
 import { UserError } from '../src/errors';
 
@@ -12,7 +12,7 @@ const PIN = '482915';
 const input = (code: string, unit: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit, recipientName: 'Maria' });
 const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
 
-const reopen = async (db: Db) => Session.open(db, await openVault(PIN, (await readVaultHeader(db))!));
+const reopen = async (db: Db) => Session.open(db, await openKeys(db, PIN));
 
 afterEach(() => vi.restoreAllMocks());
 

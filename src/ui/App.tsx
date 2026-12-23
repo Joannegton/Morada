@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { shouldLockAfterBackground, shouldLockForInactivity } from '../domain/autolock';
 import { browserCoordinator, type VaultChange } from '../db/coordination';
 import { watchClose, type Db } from '../db/database';
-import { readStoredHeader } from '../db/vault-header';
-import { migrateVault } from '../db/migration';
+import { assertNotDowngraded, readStoredHeader } from '../db/vault-header';
+import { migrateToLocks, migrateVault } from '../db/migration';
 import { Session } from '../db/session';
 import { sessionSyncController } from '../db/sync-controller';
 import { RotationUnreadableError } from '../db/sync-rotation';
@@ -13,7 +13,8 @@ import { applyPendingRenewal } from '../db/sync-setup';
 import { resumeSyncRequests } from '../db/sync-transport';
 import type { VaultKeys } from '../crypto/vault';
 import { VaultChangedError } from '../errors';
-import { errorMessage, ToastProvider, useNotify } from './common';
+import { tamperedInfo, type TamperedInfo } from './tampered';
+import { handleError, setTamperedHandler, ToastProvider, useNotify } from './common';
 import { Operator, Setup, Unlock } from './screens/Auth';
 import { History } from './screens/History';
 import { Pending } from './screens/Pending';
@@ -30,6 +31,7 @@ type Phase =
   | { name: 'rotation-unreadable'; session: Session; sync: SyncController }
   | { name: 'operator'; session: Session }
   | { name: 'ready'; session: Session }
+  | { name: 'tampered'; kind: TamperedInfo['kind']; message: string }
   | { name: 'closed' }
   | { name: 'fatal'; message: string };
 
@@ -51,7 +53,18 @@ function Root({ db }: { db: Db }) {
   const resetVersion = useRef(0);
   const reset = useCallback(async () => {
     const version = ++resetVersion.current;
-    const header = await readStoredHeader(db);
+    let header;
+    try {
+      header = await readStoredHeader(db);
+      // Rebaixamento (v1/v2 num aparelho que já foi v4) já na tela de PIN: nem pede o PIN.
+      if (header) await assertNotDowngraded(db, header);
+    } catch (e) {
+      // Cabeçalho v4 inválido, rebaixado ou versão desconhecida: tela própria, sem pedir PIN (não é a tela fatal).
+      const info = tamperedInfo(e);
+      if (info === null) throw e;
+      if (version === resetVersion.current) setPhase({ name: 'tampered', ...info });
+      return;
+    }
     if (version !== resetVersion.current) return;
     setPhase(header ? { name: 'locked' } : { name: 'setup' });
   }, [db]);
@@ -60,7 +73,23 @@ function Root({ db }: { db: Db }) {
     reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
   }, [reset]);
 
+  // Texto de progresso enquanto `onKey` roda (aparece sobre a tela; o leitor de tela anuncia).
+  const [progress, setProgress] = useState('');
   const onKey = async (key: VaultKeys, pin?: string) => {
+    setProgress('Entrando…');
+    try {
+      await openWithKey(key, pin);
+    } catch (e) {
+      // Rebaixamento (v2 com marcador) ou cabeçalho alterado descoberto depois do PIN: mesma tela, sem "PIN incorreto".
+      const info = tamperedInfo(e);
+      if (info === null) throw e;
+      setPhase({ name: 'tampered', ...info });
+    } finally {
+      setProgress('');
+    }
+  };
+
+  const openWithKey = async (key: VaultKeys, pin?: string) => {
     // Migração transparente do cofre v1 para o v2 no primeiro desbloqueio depois da atualização.
     const migration = await migrateVault(db, key);
     if (migration.status === 'migrated' && migration.droppedContacts > 0) {
@@ -69,8 +98,12 @@ function Root({ db }: { db: Db }) {
     if (migration.status === 'migrated' && migration.droppedStaff > 0) {
       notify(`${migration.droppedStaff} pessoas da equipe ilegíveis foram descartadas.`, 'error');
     }
+    // Cofre v2 -> v4 (fechadura nº 0, mesmo PIN, mesmo M): só com o PIN digitado; sem ele fica para o próximo desbloqueio.
+    const locks = await migrateToLocks(db, migration.keys, pin, undefined, () => setProgress('Atualizando o app… não feche.'));
+    if (locks.status === 'needs-pin-change') notify('Troque o PIN em Ajustes para atualizar a segurança.', 'error');
+    if (locks.status === 'failed') notify('Atualização de segurança adiada.');
     resumeSyncRequests(); // o bloqueio anterior fechou o transporte; a sessão nova reabre
-    const session = await Session.open(db, migration.keys);
+    const session = await Session.open(db, locks.keys);
     if (pin !== undefined && (await applyPendingRenewal(session, pin)) === 'blocked') {
       notify('Troca de chave pendente: repare os registros corrompidos em Ajustes.', 'error');
     }
@@ -91,7 +124,7 @@ function Root({ db }: { db: Db }) {
         const sync = sessionSyncController(session);
         // O PIN acabou de abrir o cofre: se não abre o conteúdo selado do pendente, ele está quebrado.
         if (sync && e instanceof RotationUnreadableError) return setPhase({ name: 'rotation-unreadable', session, sync });
-        notify(errorMessage(e), 'error');
+        notify(handleError(e), 'error');
       }
     }
     setPhase({ name: 'operator', session });
@@ -121,12 +154,24 @@ function Root({ db }: { db: Db }) {
     if (current.name === 'operator' || current.name === 'ready' || current.name === 'rotation' || current.name === 'rotation-unreadable') {
       lock();
       notify('O app foi alterado em outra janela. Entre de novo.', 'error');
-    } else if (current.name === 'setup' || current.name === 'locked' || current.name === 'loading') {
+    } else if (current.name === 'setup' || current.name === 'locked' || current.name === 'loading' || current.name === 'tampered') {
       reset().catch(() => setPhase({ name: 'fatal', message: 'Não foi possível abrir o armazenamento do navegador.' }));
     }
   }, [lock, reset, notify]);
 
   useEffect(() => browserCoordinator().listen(changedElsewhere), [changedElsewhere]);
+
+  // Erro de cofre alterado vindo de qualquer tela (Ajustes, restauração...): descarta a sessão e vai para a fase `tampered`.
+  useEffect(
+    () =>
+      setTamperedHandler((info) => {
+        const current = phaseRef.current;
+        if (current.name === 'operator' || current.name === 'ready' || current.name === 'rotation' || current.name === 'rotation-unreadable') current.session.dispose();
+        phaseRef.current = { name: 'tampered', ...info };
+        setPhase({ name: 'tampered', ...info });
+      }),
+    [],
+  );
 
   const openSession = phase.name === 'operator' || phase.name === 'ready' || phase.name === 'rotation' || phase.name === 'rotation-unreadable' ? phase.session : null;
   useEffect(() => openSession?.onInvalidated(changedElsewhere), [openSession, changedElsewhere]);
@@ -153,6 +198,7 @@ function Root({ db }: { db: Db }) {
   // Auto-lock vale em qualquer fase com sessão aberta (operador e pronto).
   useAutoLock(phase.name === 'operator' || phase.name === 'ready' || phase.name === 'rotation' || phase.name === 'rotation-unreadable' ? phase.session : null, lock);
 
+  const screen = (() => {
   switch (phase.name) {
     case 'loading':
       return <main class="auth">Carregando…</main>;
@@ -173,6 +219,8 @@ function Root({ db }: { db: Db }) {
       return <Setup db={db} onKey={onKey} />;
     case 'locked':
       return <Unlock db={db} onKey={onKey} onWiped={lock} />;
+    case 'tampered':
+      return <Unlock key="tampered" db={db} onKey={onKey} onWiped={lock} tampered={{ kind: phase.kind, message: phase.message }} />;
     case 'rotation':
       return <RotationPending run={phase.run} onContinue={() => setPhase({ name: 'operator', session: phase.session })} />;
     case 'rotation-unreadable':
@@ -206,6 +254,17 @@ function Root({ db }: { db: Db }) {
         />
       );
   }
+  })();
+  return (
+    <>
+      {screen}
+      {progress && (
+        <p class="busy-status" role="status" aria-live="polite">
+          {progress}
+        </p>
+      )}
+    </>
+  );
 }
 
 type Tab = 'receber' | 'retirar' | 'portaria' | 'historico' | 'ajustes';

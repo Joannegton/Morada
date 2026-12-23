@@ -12,6 +12,7 @@ import {
 import { DB_VERSION, openDatabase, readLockout, watchClose, wipeAll, writeLockout, type Db } from '../src/db/database';
 import { readVaultHeader } from './helpers/header';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { attemptPin } from '../src/db/pin';
 import { parseBackup, restoreBackup } from '../src/db/backup';
 import { exportV3 } from './helpers/backup-fixtures';
@@ -62,7 +63,7 @@ async function twoTabs(makeCoord: () => TabCoordinator = memoryBus()) {
   const coordA = makeCoord();
   const coordB = makeCoord();
   const db = await freshDb();
-  const keyA = await initializeVault(db, PIN, coordA);
+  const keyA = await initializeVaultV2(db, PIN, coordA);
   const a = await Session.open(db, keyA, coordA);
   await a.setOperator('Ana');
   const header = (await readVaultHeader(db))!;
@@ -318,7 +319,7 @@ describe('trava de escrita', () => {
     const waiter = createCoordinator({ lockTimeoutMs: 50 });
     try {
       const db = await freshDb();
-      const s = await Session.open(db, await initializeVault(db, PIN, passthroughCoordinator), waiter);
+      const s = await Session.open(db, await initializeVaultV2(db, PIN, passthroughCoordinator), waiter);
       await s.setOperator('Ana');
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
@@ -381,7 +382,7 @@ describe('trava sem AbortSignal.timeout (navegadores antigos)', () => {
 describe('tentativas de PIN entre abas', () => {
   it('falha interna devolve só a falha reservada, preservando as somadas por outra aba', async () => {
     const db = await freshDb();
-    await initializeVault(db, PIN, passthroughCoordinator);
+    await initializeVaultV2(db, PIN, passthroughCoordinator);
     await writeLockout(db, { failures: 2, lockedUntil: 0 });
     vi.spyOn(crypto.subtle, 'deriveKey').mockImplementationOnce(async () => {
       await writeLockout(db, { failures: 4, lockedUntil: 0 }); // outra aba errou enquanto derivávamos
@@ -421,7 +422,7 @@ describe('restauração, apagar tudo e configuração em outra aba', () => {
     await wipeAll(db, coordB);
     await expect(Session.open(db, oldKey, passthroughCoordinator)).rejects.toBeInstanceOf(VaultChangedError);
 
-    await initializeVault(db, NEW_PIN, coordB);
+    await initializeVaultV2(db, NEW_PIN, coordB);
     await expect(Session.open(db, oldKey, passthroughCoordinator)).rejects.toBeInstanceOf(VaultChangedError);
     await expectAllReadable(db, NEW_PIN);
   });
@@ -437,11 +438,10 @@ describe('restauração, apagar tudo e configuração em outra aba', () => {
     const db = await freshDb();
     const coord = memoryBus()();
     await initializeVault(db, PIN, coord);
-    const first = (await readVaultHeader(db))!;
+    const first = await db.get('meta', 'vault');
     await expect(initializeVault(db, NEW_PIN, coord)).rejects.toThrow('O app já foi configurado em outra janela.');
-    const after = (await readVaultHeader(db))!;
-    expect([...after.salt]).toEqual([...first.salt]);
-    await openVault(PIN, after);
+    expect(await db.get('meta', 'vault')).toEqual(first);
+    expect((await attemptPin(db, PIN, Date.now, coord)).ok).toBe(true);
   });
 });
 

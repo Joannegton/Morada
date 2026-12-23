@@ -197,6 +197,20 @@ A migração vale para todos os aparelhos, com ou sem sincronização. Assim há
 - **Encomenda ou assinatura corrompida.** A migração **não roda a cada desbloqueio**. O app grava `meta.migrationBlocked = {reason: 'corrupt', count}` (sem dado pessoal) e mostra em Ajustes: "Há N registros corrompidos." **Reparar (N13)** pede o PIN. Antes, oferece **"Baixar cópia dos registros ilegíveis"**: um arquivo com os bytes cifrados como estão no banco, já que não dá para decifrá-los. A tela avisa: "Esses registros não entram no backup e serão apagados deste aparelho." Depois de confirmado, descarta os ilegíveis e migra. Enquanto isso, o app funciona em v1 e a sincronização fica indisponível.
 - **Falha transitória** (ex.: transação abortada). Não grava a marca; tenta de novo no próximo desbloqueio.
 
+### 3.3b Migração v2 → v4 (ID-057d)
+
+Depois do ID-057d o cofre é o **v4** (fechaduras, `docs/cofre-fechaduras.md`). O v2 (PIN único) só existe como ponto de partida da migração.
+
+- **Cofre novo** (Setup, entrada num condomínio, restauração em aparelho vazio) já nasce v4, com a fechadura nº 0 (administração provisória).
+- **Cofre v2 existente** migra no primeiro desbloqueio **com PIN digitado**, logo depois da migração v1 → v2 e antes de abrir a sessão. Só troca o cabeçalho: o M continua o mesmo e **nenhum registro é recifrado**. O mesmo PIN embrulha o mesmo M na fechadura nº 0.
+  - Numa **única transação**: cabeçalho v4 (conferido contra o v2 lido) + canário `vault-epoch`. O marcador local `pe:cofre-v4` só é gravado depois do commit.
+  - Fail-closed: se algo falhar ou o app cair no meio, tudo continua v2 (e tenta de novo no próximo desbloqueio); se o commit passou, é v4 completo, com canário.
+  - Fica para o próximo desbloqueio sem PIN digitado (entrada por backup) ou com troca de chave pendente (o `next` dela é v2).
+  - Não aplica as regras de PIN novo (`existingPin`): o PIN já abriu o cofre.
+  - O M só existe em bytes dentro da migração, transitório, e é zerado no `finally`. Custo: 2 PBKDF2 a mais, uma vez.
+  - Outras abas são avisadas por `pin-changed`. `DB_VERSION` sobe para 5 (sem mudar o esquema): abas com código antigo recebem `versionchange` e pedem "Recarregue", em vez de gravar um cabeçalho v2 por cima do v4.
+- Ativação da sincronização, pareamento e entrada no condomínio funcionam em v4 (`activationBlocker` só recusa o v1). `sync-join.create` cria o v4 sobre o M do condomínio, com PIN de 8+ dígitos.
+
 ### 3.4 Criação do condomínio (primeiro aparelho)
 
 1. **Código de cadastro.** No servidor, rodar `docker compose exec api node src/cli.ts enroll`. A CLI também tem `reset-recovery <condoId> <deviceId>` (o aparelho precisa estar ativo), `authorize-rotation <condoId>` (recusado se o condomínio tem código de recuperação) e `reenroll <condoId>` (códigos de uso único; `rotation` vale 24 h e `reenroll` 2 h). `reset-recovery` passa pela API (ver 4.2). O comando gera um código de uso único, com cerca de 100 bits, válido por 24 h. O servidor guarda só o hash (`cli_codes`, `purpose='enroll'`).

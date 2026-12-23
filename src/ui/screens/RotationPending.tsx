@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { RotationRun } from '../../db/sync-rotation';
 import { ROTATION_DONE_TEXT } from '../../db/sync-rotation';
-import { AsyncButton, errorMessage, useNotify } from '../common';
+import { AsyncButton, handleError, useNotify } from '../common';
 import type { Session } from '../../db/session';
 import type { SyncController } from '../../db/sync-controller';
 import { DiscardUnreadableRotation, RotationPanel } from '../components/RotationCard';
@@ -27,7 +27,7 @@ export function RotationPending({ run, onContinue }: { run: RotationRun; onConti
       },
       (e) => {
         if (!alive) return;
-        setError(errorMessage(e));
+        setError(handleError(e));
         setChecking(false);
       },
     );

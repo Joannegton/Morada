@@ -85,7 +85,7 @@ const SIGN_LABEL = 'pe:vault-header:v4';
 const CURVE = { name: 'ECDH', namedCurve: 'P-256' } as const;
 const SIGN_CURVE = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGN_ALG = { name: 'ECDSA', hash: 'SHA-256' } as const;
-const MAX_EPOCH = 0xffffffff;
+export const MAX_EPOCH = 0xffffffff;
 const ADMIN_PIN_MIN_LENGTH = 10;
 const SHARED_LOCK_NUMBER = 0;
 const HEADER_KEYS = ['epoch', 'keyId', 'locks', 'signature', 'verifier', 'version'];
@@ -409,35 +409,44 @@ export async function createLockedVault(
 }
 
 /** Monta o cofre com a primeira fechadura (administração) para o `m` dado. Não zera `m`. */
-async function buildVault(number: number, pin: string, m: Bytes): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys> }> {
+async function buildVault(number: number, pin: string, m: Bytes, baseEpoch = 0): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys> }> {
   const master = await crypto.subtle.importKey('raw', m, 'HKDF', false, ['deriveKey', 'deriveBits']);
   const keys = await deriveUseKeys(master);
   const signing = await crypto.subtle.generateKey(SIGN_CURVE, true, ['sign', 'verify']);
   const anchorRaw = new Uint8Array(await crypto.subtle.exportKey('raw', signing.publicKey));
   const lock = await makeLock(m, keys.keyId, number, pin, anchorRaw, signing.privateKey);
   const verifier = await encryptBytes(keys.data, encoder.encode(VERIFIER_TEXT), VERIFIER_AAD);
-  return { header: await signHeader({ version: 4, epoch: 0, locks: [lock], keyId: keys.keyId, verifier }, signing.privateKey), keys };
+  return { header: await signHeader({ version: 4, epoch: baseEpoch, locks: [lock], keyId: keys.keyId, verifier }, signing.privateKey), keys };
+}
+
+/** Formato mínimo de um PIN que já abriu um cofre anterior (só dígitos, 6+). Conferido ANTES de qualquer PBKDF2 na migração. */
+export function existingPinFormatOk(pin: string): boolean {
+  return /^[0-9]+$/.test(pin) && pin.length >= PIN_MIN_LENGTH;
 }
 
 /**
  * Cofre v4 com UMA fechadura, a nº 0 (PIN compartilhado da portaria), de administração provisória (ver o topo do arquivo).
  * - Sem opções: M aleatório e PIN novo (regras do PIN comum).
  * - `m`: usa o M dado (ex.: o do cofre v2 na migração, ou o do condomínio). Quem passou `m` o zera; esta função não o zera.
+ * - `baseEpoch`: epoch de partida (o cabeçalho nasce em `baseEpoch + 1`). Cofre novo passa a maior epoch já vista neste aparelho (marcador), para
+ *   nunca ficar atrás dele (R15).
  * - `existingPin`: SÓ na migração e na restauração em aparelho vazio (o PIN já abriu o cofre anterior). Não aplica as
  *   regras de PIN novo, mas exige só dígitos e 6 ou mais.
  */
 export async function createSharedLockVault(
   pin: string,
-  options: { m?: Bytes; existingPin?: boolean } = {},
+  options: { m?: Bytes; existingPin?: boolean; baseEpoch?: number } = {},
 ): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys>; keyId: Bytes }> {
   if (options.existingPin) {
     // O PIN já abriu o cofre anterior (migração, restauração em aparelho vazio): sem as regras de PIN novo, só o formato mínimo.
-    if (!/^[0-9]+$/.test(pin) || pin.length < PIN_MIN_LENGTH) throw new UserError('O PIN precisa ter só dígitos, no mínimo 6.');
+    if (!existingPinFormatOk(pin)) throw new UserError('O PIN precisa ter só dígitos, no mínimo 6.');
   } else checkAdminPin(pin, SHARED_LOCK_NUMBER);
   if (options.m !== undefined && options.m.length !== MASTER_BYTES) throw new Error('M precisa de 32 bytes');
   const m = options.m ?? randomBytes(MASTER_BYTES);
   try {
-    const built = await buildVault(SHARED_LOCK_NUMBER, pin, m);
+    const base = options.baseEpoch ?? 0;
+    if (!Number.isInteger(base) || base < 0 || base > 1_000_000) throw new Error('epoch inicial inválida');
+    const built = await buildVault(SHARED_LOCK_NUMBER, pin, m, base);
     return { ...built, keyId: built.header.keyId };
   } finally {
     if (options.m === undefined) m.fill(0);

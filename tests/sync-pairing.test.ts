@@ -7,7 +7,10 @@ import { buildPairingQr } from '../src/domain/pairing-qr';
 import { condoShortId } from '../src/domain/pairing-wire';
 import { openDatabase, readLockout, type Db } from '../src/db/database';
 import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { readStoredHeader } from '../src/db/vault-header';
+import { openedLockOf } from '../src/db/pin';
+import { Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { createSyncEngine } from '../src/db/sync-engine';
 import { startJoin, QR_USED_TEXT, CANCELLED_TEXT, EXPIRED_TEXT, PIN_WINDOW_MS, type JoinAttempt, type JoinDeps } from '../src/db/sync-join';
 import { startPairing, CONFIRMED_NOT_REJECTABLE_TEXT } from '../src/db/sync-pair-host';
@@ -100,7 +103,8 @@ describe('pareamento em duas etapas: caminho feliz', () => {
     expect(await readVaultHeader(b.db)).toBeUndefined(); // nada gravado antes do PIN
 
     const keys = await received.create(SYNC_PIN);
-    expect(await readVaultHeader(b.db)).toBeDefined();
+    expect((await readStoredHeader(b.db))?.version).toBe(4); // aparelho novo já nasce v4 (fechadura nº 0)
+    expect(openedLockOf(keys)).toBe(0);
     const cfg = await readSyncConfig(b.db, keys.data);
     expect(cfg?.condoId).toBe(server.condoId());
     await vi_waitFor(() => server.deviceLabel(cfg!.deviceId) !== undefined); // rótulo enviado em segundo plano
@@ -371,7 +375,7 @@ describe('QR e aparelho de B', () => {
     const { server, a } = await setup();
     const host = await startPairing(a.session, a.deps, { pin: SYNC_PIN });
     const full = await emptyDevice(server);
-    await initializeVault(full.db, SYNC_PIN, C); // já tem cofre
+    await initializeVaultV2(full.db, SYNC_PIN, C); // já tem cofre
     const before = server.requests.length;
     await expect(startJoin(full.db, full.deps, { qrText: host.qr })).rejects.toThrow(/já tem dados/);
     expect(server.requests.length).toBe(before);

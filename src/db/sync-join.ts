@@ -1,6 +1,7 @@
 import { confirmationCodeFor, derivePairingKeys, sha256 } from '../crypto/keys';
 import { openPairingBlob } from '../crypto/pairing';
-import { createVaultFromMaster, keyIdOfMaster, randomBytes, sameBytes, validateNewPin, type VaultKeys } from '../crypto/vault';
+import { createSharedLockVault } from '../crypto/locks';
+import { keyIdOfMaster, randomBytes, sameBytes, validateNewPin, type VaultKeys } from '../crypto/vault';
 import { SyncAbortedError, SyncApiError, SyncAuthError, SyncRateLimitedError, SyncTransientError, UserError } from '../errors';
 import { toBase64Url } from '../domain/base64url';
 import { checkPairingQr } from '../domain/pairing-qr';
@@ -8,8 +9,10 @@ import { condoShortId, parseClaimResponse, parsePairingPayload, parsePairingResu
 import type { PendingAudit, SyncConfig } from '../domain/sync-config';
 import { syncPinProblem } from '../domain/sync-pin';
 import { browserCoordinator, type TabCoordinator } from './coordination';
-import type { Db } from './database';
-import { readStoredHeader } from './vault-header';
+import { ALL_STORES, clearAllStores, type Db } from './database';
+import { atomicWrite } from './atomic';
+import { bindSharedLock } from './pin';
+import { markVaultV4, newVaultBaseEpoch, readStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY } from './vault-header';
 import { OFFLINE_TEXT, transportFailure } from './sync-errors';
 import type { Session } from './session';
 import { sendLabel, type SetupDeps } from './sync-setup';
@@ -22,8 +25,8 @@ import type { ApiResponse } from './sync-transport';
  * 1. `startJoin`: confere o QR e o aparelho, reivindica o pareamento e calcula o código de 6 dígitos.
  * 2. `receive`: espera A confirmar, abre o blob, confere `condoId`, `apiOrigin` e `HKDF(M) = keyId` e devolve o
  *    identificador curto do condomínio para o porteiro comparar com o de A. M é zerado logo depois da conferência.
- * 3. `create(pin)`: só agora o PIN (8 ou mais dígitos). Reabre o blob, cria o cofre (PIN novo embrulhando o M do
- *    condomínio) e grava, num só commit, o cabeçalho e a configuração de sincronização (cifrada).
+ * 3. `create(pin)`: só agora o PIN (8 ou mais dígitos, `syncPinProblem`). Reabre o blob, cria o cofre v4 (fechadura nº 0, PIN novo
+ *    embrulhando o M do condomínio) e grava, num só commit, o cabeçalho, o canário `vault-epoch` e a configuração de sincronização (cifrada).
  *
  * Nada é gravado antes do passo 3. O estado (token, `Kp`, blob) vive só na memória; se a página recarregar, o servidor
  * expira o pareamento e revoga o aparelho. O JavaScript não garante apagar a memória: zerar M só reduz a janela.
@@ -277,7 +280,9 @@ export function joinReceived(env: ReceivedEnv): JoinReceived {
         throw new UserError(MISMATCH_TEXT);
       }
       try {
-        const vault = await createVaultFromMaster(pin, again.m);
+        // Cofre v4 com a fechadura nº 0 (administração provisória) sobre o M do condomínio; `again.m` é zerado no `finally`.
+        const vault = await createSharedLockVault(pin, { m: again.m, baseEpoch: newVaultBaseEpoch() });
+        const epoch = await sealVaultEpoch(vault.keys.data, vault.header);
         const cfg: SyncConfig = {
           v: 1,
           condoId: env.condoId,
@@ -297,13 +302,19 @@ export function joinReceived(env: ReceivedEnv): JoinReceived {
           cancelled(createSignal); // conferido de novo já dentro da trava, imediatamente antes de gravar
           if (await readStoredHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
           cancelled(createSignal);
-          const tx = db.transaction('meta', 'readwrite');
-          await Promise.all([tx.store.put(vault.header, 'vault'), tx.store.put(sealed, 'sync-config'), tx.done]);
+          // Banco sem cabeçalho mas possivelmente com dados de um cofre antigo: limpa TODOS os stores na mesma transação.
+          await atomicWrite(db, ALL_STORES, (tx, add) => {
+            clearAllStores(tx, add);
+            add(tx.objectStore('meta').put(vault.header, 'vault'));
+            add(tx.objectStore('meta').put(epoch, VAULT_EPOCH_KEY));
+            add(tx.objectStore('meta').put(sealed, 'sync-config'));
+          }, { accept: (cur) => !cur, reject: () => new UserError('O app já foi configurado em outra janela.') }); // conferido na própria transação (corrida entre abas)
         });
+        markVaultV4(vault.header.epoch);
         coord.announce('created');
         // Rótulo é só conforto: não segura a entrada (o transporte tem prazo próprio).
         void sendLabel({ syncKeys: () => ({ data: vault.keys.data, keyId: vault.keys.keyId }) }, deps, cfg);
-        return vault.keys;
+        return bindSharedLock(vault.keys);
       } finally {
         again.m.fill(0);
       }

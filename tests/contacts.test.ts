@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { decryptJson, openVault, WrongPinError } from '../src/crypto/vault';
 import { passthroughCoordinator } from '../src/db/coordination';
 import { openDatabase, wipeAll, type Db, type StoredRecord } from '../src/db/database';
-import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { openKeys } from './helpers/header';
+import { readStoredHeader } from '../src/db/vault-header';
+import { Session, initializeVault } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { parseBackup, restoreBackup } from '../src/db/backup';
 import { exportV3 } from './helpers/backup-fixtures';
 import { contactContext } from '../src/db/contexts';
@@ -20,16 +22,22 @@ const NEW_PIN = '159357';
 const A = '11987654321';
 const B = '1134567890';
 
-async function setup(pin = PIN) {
+/**
+ * Cofre v4 (o que o app cria hoje) por padrão. `legacy`: cofre v2, para o que só existe nele: tolerar registro corrompido
+ * (no v4 o R8 estrito recusa a abertura) e backup gerado/restaurado pelo caminho v2 (o v4 restaura por `restoreIntoLocked`).
+ */
+async function setup(pin = PIN, legacy = false) {
   const db = await freshDb();
-  const key = await initializeVault(db, pin, passthroughCoordinator);
+  const key = await (legacy ? initializeVaultV2 : initializeVault)(db, pin, passthroughCoordinator);
   const s = await Session.open(db, key, passthroughCoordinator);
   await s.setOperator('Ana');
   return { db, s, key };
 }
 
+const setupV2 = (pin = PIN) => setup(pin, true);
+
 const reopen = async (db: Db, pin: string) =>
-  Session.open(db, await openVault(pin, (await readVaultHeader(db))!), passthroughCoordinator);
+  Session.open(db, await openKeys(db, pin), passthroughCoordinator);
 
 describe('contatos cifrados', () => {
   it('ida e volta, com normalização do apto', async () => {
@@ -122,9 +130,9 @@ describe('contatos cifrados', () => {
     await s.changePin(PIN, NEW_PIN);
     expect(await s.getContact('A', '302')).toEqual(saved);
     expect(await (await reopen(db, NEW_PIN)).listContacts()).toEqual([saved]);
-    await expect(openVault(PIN, (await readVaultHeader(db))!)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(openKeys(db, PIN)).rejects.toBeInstanceOf(WrongPinError);
     const [raw] = await db.getAll('contacts');
-    const newKey = await openVault(NEW_PIN, (await readVaultHeader(db))!);
+    const newKey = await openKeys(db, NEW_PIN);
     await expect(decryptJson(newKey.data, raw as StoredRecord, contactContext(raw!.id))).resolves.toBeDefined();
   });
 
@@ -187,7 +195,7 @@ describe('contatos cifrados', () => {
   });
 
   it('contato que não decifra: Session.open funciona, listContacts rejeita', async () => {
-    const { s, db } = await setup();
+    const { s, db } = await setupV2();
     const a = await s.saveContact('', '1', [{ phone: A }]);
     const raw = (await db.get('contacts', a!.id))!;
     await db.put('contacts', { id: raw.id, iv: raw.iv, data: new Uint8Array(raw.data.byteLength).buffer });
@@ -239,9 +247,9 @@ describe('contatos cifrados', () => {
 
 describe('contatos e backup', () => {
   it('restore de backup v1 (sem contatos) de outro cofre esvazia contacts', async () => {
-    const src = await setup(OTHER_PIN);
+    const src = await setupV2(OTHER_PIN);
     const backup = parseBackup(await (await exportV3(src.db, OTHER_PIN)).text());
-    const dest = await setup();
+    const dest = await setupV2();
     await dest.s.saveContact('', '1', [{ phone: A }]);
     const key = await restoreBackup(dest.db, backup, OTHER_PIN, passthroughCoordinator);
     expect(await dest.db.count('contacts')).toBe(0);
@@ -253,10 +261,10 @@ describe('contatos e backup', () => {
   });
 
   it('restore com PIN errado ou backup adulterado mantém os contatos', async () => {
-    const src = await setup(OTHER_PIN);
+    const src = await setupV2(OTHER_PIN);
     await src.s.receive({ code: 'ML1', carrier: 'mercado_livre', block: '', unit: '1', recipientName: 'M' });
     const backup = parseBackup(await (await exportV3(src.db, OTHER_PIN)).text());
-    const dest = await setup();
+    const dest = await setupV2();
     await dest.s.saveContact('', '1', [{ phone: A }]);
     await expect(restoreBackup(dest.db, backup, PIN, passthroughCoordinator)).rejects.toBeDefined();
     const bad = new Uint8Array(backup.packages[0]!.data);

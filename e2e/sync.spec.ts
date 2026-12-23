@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openEnvelope, sealEnvelope } from '../src/crypto/envelope';
 import { fromHex, hmacRid, toHex } from '../src/crypto/keys';
-import { openVault, type VaultHeaderV2 } from '../src/crypto/vault';
+import { isVaultHeaderV4, openVaultLock, type VaultHeaderV4 } from '../src/crypto/locks';
 import { createFakeSyncServer, type FakeSyncServer } from '../tests/helpers/fake-sync-server';
 import { criarContaEAjustes, ligaServidor, ORIGIN, PIN, receber } from './sync-helpers';
 
@@ -19,15 +19,21 @@ test.setTimeout(180_000);
 const b64 = (b: Uint8Array): string => Buffer.from(b).toString('base64');
 const b64url = (b: Uint8Array): string => Buffer.from(b).toString('base64url');
 
-/** O Playwright não leva ArrayBuffer aninhado: os blobs vão como Uint8Array e voltam a ArrayBuffer aqui. */
-type RawBlob = { iv: Uint8Array; data: Uint8Array };
-type RawHeader = Omit<VaultHeaderV2, 'wrapped' | 'verifier'> & { wrapped: RawBlob; verifier: RawBlob };
-const toBuffer = (u: Uint8Array): ArrayBuffer => new Uint8Array(u).buffer;
-
-async function lerCabecalho(page: Page): Promise<VaultHeaderV2> {
+/**
+ * Cabeçalho do cofre v4 (fechaduras) como está no IndexedDB. O Playwright não leva ArrayBuffer aninhado: dentro da página
+ * os blobs viram marcas (`$ab`/`$u8`, listas de bytes) e aqui voltam ao que eram.
+ */
+async function lerCabecalho(page: Page): Promise<VaultHeaderV4> {
   const raw = await page.evaluate(
     () =>
-      new Promise<RawHeader>((resolve, reject) => {
+      new Promise<unknown>((resolve, reject) => {
+        const enc = (v: unknown): unknown => {
+          if (v instanceof ArrayBuffer) return { $ab: Array.from(new Uint8Array(v)) };
+          if (v instanceof Uint8Array) return { $u8: Array.from(v) };
+          if (Array.isArray(v)) return v.map(enc);
+          if (typeof v === 'object' && v !== null) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, enc(x)]));
+          return v;
+        };
         const open = indexedDB.open('portaria-encomendas');
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
@@ -35,25 +41,31 @@ async function lerCabecalho(page: Page): Promise<VaultHeaderV2> {
           const get = db.transaction('meta').objectStore('meta').get('vault');
           get.onsuccess = () => {
             db.close();
-            const h = get.result as { wrapped: { iv: Uint8Array; data: ArrayBuffer }; verifier: { iv: Uint8Array; data: ArrayBuffer } } & Record<string, unknown>;
-            const blob = (b: { iv: Uint8Array; data: ArrayBuffer }) => ({ iv: b.iv, data: new Uint8Array(b.data) });
-            resolve({ ...h, wrapped: blob(h.wrapped), verifier: blob(h.verifier) } as unknown as RawHeader);
+            resolve(enc(get.result));
           };
           get.onerror = () => reject(get.error);
         };
       }),
   );
-  return {
-    ...raw,
-    wrapped: { iv: new Uint8Array(raw.wrapped.iv), data: toBuffer(raw.wrapped.data) },
-    verifier: { iv: new Uint8Array(raw.verifier.iv), data: toBuffer(raw.verifier.data) },
+  const dec = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(dec);
+    if (typeof v === 'object' && v !== null) {
+      const o = v as Record<string, unknown>;
+      if (Array.isArray(o.$ab)) return new Uint8Array(o.$ab as number[]).buffer;
+      if (Array.isArray(o.$u8)) return new Uint8Array(o.$u8 as number[]);
+      return Object.fromEntries(Object.entries(o).map(([k, x]) => [k, dec(x)]));
+    }
+    return v;
   };
+  const header = dec(raw);
+  if (!isVaultHeaderV4(header)) throw new Error('cofre v4 esperado');
+  return header;
 }
 
 /** Aparelho par em Node: mesmas chaves do condomínio, cadastrado no servidor falso. */
-async function criarPar(server: FakeSyncServer, header: VaultHeaderV2) {
-  const keys = await openVault(PIN, header);
-  if (!keys.keyId || !keys.rid) throw new Error('cofre v2 esperado');
+async function criarPar(server: FakeSyncServer, header: VaultHeaderV4) {
+  const keys = await openVaultLock(header, 0, PIN); // mesma fechadura nº 0, mesmo M do condomínio
+  if (!keys.keyId || !keys.rid) throw new Error('cofre v4 esperado');
   const reg = await server.addDevice();
   const condoId = server.condoId()!;
   const auth = { authorization: `Bearer ${reg.token}`, 'x-key-id': b64url(keys.keyId!) };

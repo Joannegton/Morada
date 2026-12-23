@@ -18,7 +18,8 @@ import {
 import { passthroughCoordinator } from '../src/db/coordination';
 import { openDatabase, type Db } from '../src/db/database';
 import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { OLD_BACKUP_WARNING, shortPinBackupWarning, unsentChangesWarning } from '../src/domain/restore-warning';
 import { UserError, VaultChangedError } from '../src/errors';
 import { exportV3, legacyBackupText } from './helpers/backup-fixtures';
@@ -37,7 +38,7 @@ afterEach(() => vi.restoreAllMocks());
 
 async function source() {
   const db = await freshDb();
-  const s = await Session.open(db, await initializeVault(db, PIN, C), C);
+  const s = await Session.open(db, await initializeVaultV2(db, PIN, C), C);
   await s.setOperator('Ana');
   const p = await s.receive(input('BK1'));
   await s.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71, 9, 9]));
@@ -47,7 +48,7 @@ async function source() {
 
 async function destination() {
   const db = await freshDb();
-  const s = await Session.open(db, await initializeVault(db, DEST_PIN, C), C);
+  const s = await Session.open(db, await initializeVaultV2(db, DEST_PIN, C), C);
   await s.setOperator('Bia');
   const p = await s.receive(input('DEST1'));
   return { db, p, header: (await readVaultHeader(db))! };
@@ -98,7 +99,7 @@ describe('backup v3: formato e round-trip', () => {
       return out;
     }) as typeof crypto.getRandomValues);
     const db = await freshDb();
-    const s = await Session.open(db, await initializeVault(db, PIN, C), C);
+    const s = await Session.open(db, await initializeVaultV2(db, PIN, C), C);
     spy.mockRestore();
     expect(sorted).toHaveLength(1);
     const m = sorted[0]!;

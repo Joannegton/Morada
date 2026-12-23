@@ -17,7 +17,8 @@ import { readVaultHeader } from './helpers/header';
 import { migrateVault } from '../src/db/migration';
 import { attemptPin } from '../src/db/pin';
 import { UnreadableRecordsError } from '../src/db/rekey';
-import { initializeVault, Session } from '../src/db/session';
+import { Session } from '../src/db/session';
+import { initializeVaultV2 } from './helpers/vault-v2';
 import { sealSyncConfig } from '../src/db/sync-store';
 import { validSyncConfig } from './helpers/sync-config';
 import { UserError, VaultChangedError } from '../src/errors';
@@ -105,7 +106,7 @@ describe('cofre v2 (crypto)', () => {
 
   it('M não vai em claro no cabeçalho gravado', async () => {
     const db = await openDatabase(`v2-${++n}`);
-    await initializeVault(db, PIN, C);
+    await initializeVaultV2(db, PIN, C);
     const h = (await readVaultHeader(db))! as VaultHeaderV2;
     expect(h.wrapped.data.byteLength).toBe(32 + 16);
     db.close();
@@ -427,7 +428,7 @@ describe('Reparar (N13)', () => {
 describe('troca de PIN no cofre v2', () => {
   async function two() {
     const db = await openDatabase(`v2-${++n}`);
-    const a = await Session.open(db, await initializeVault(db, PIN, C), C);
+    const a = await Session.open(db, await initializeVaultV2(db, PIN, C), C);
     await a.setOperator('Ana');
     const b = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), C);
     return { db, a, b };
@@ -512,7 +513,7 @@ describe('troca de PIN no cofre v2', () => {
 describe('M local novo (N14)', () => {
   async function withData() {
     const db = await openDatabase(`v2-${++n}`);
-    const s = await Session.open(db, await initializeVault(db, PIN, C), C);
+    const s = await Session.open(db, await initializeVaultV2(db, PIN, C), C);
     await s.setOperator('Ana');
     const p = await s.receive(input('RN1'));
     await s.deliver([p.id], 'João', V1_PNG);
@@ -571,7 +572,7 @@ describe('M local novo (N14)', () => {
 describe('PIN e versões de cabeçalho', () => {
   it('cabeçalho de versão desconhecida não conta tentativa errada', async () => {
     const db: Db = await openDatabase(`v2-${++n}`);
-    await initializeVault(db, PIN, C);
+    await initializeVaultV2(db, PIN, C);
     const h = (await readVaultHeader(db))!;
     await db.put('meta', { ...h, version: 3 } as never, 'vault');
     await expect(attemptPin(db, '111222', () => 1000, C)).rejects.toBeInstanceOf(UserError);
@@ -583,7 +584,7 @@ describe('PIN e versões de cabeçalho', () => {
 describe('backup com o cofre v2', () => {
   it('exporta e restaura (round-trip); PIN errado e adulteração não apagam o destino', async () => {
     const db = await openDatabase(`v2-${++n}`);
-    const s = await Session.open(db, await initializeVault(db, PIN, C), C);
+    const s = await Session.open(db, await initializeVaultV2(db, PIN, C), C);
     await s.setOperator('Ana');
     const p = await s.receive(input('BK1'));
     await s.deliver([p.id], 'João', V1_PNG);
@@ -592,7 +593,7 @@ describe('backup com o cofre v2', () => {
     expect(backup.header.version).toBe(3);
 
     const dest = await openDatabase(`v2-${++n}`);
-    const d = await Session.open(dest, await initializeVault(dest, NEW_PIN, C), C);
+    const d = await Session.open(dest, await initializeVaultV2(dest, NEW_PIN, C), C);
     await d.setOperator('Bia');
     await d.receive(input('DEST'));
     const destHeader = await readVaultHeader(dest);
@@ -615,7 +616,7 @@ describe('backup com o cofre v2', () => {
     const text = await legacyBackupText(db);
     expect(parseBackup(text).header.version).toBe(1);
     const dest = await openDatabase(`v2-${++n}`);
-    await initializeVault(dest, NEW_PIN, C);
+    await initializeVaultV2(dest, NEW_PIN, C);
     const restored = await restoreBackup(dest, parseBackup(text), V1_PIN, C);
     expect((await readVaultHeader(dest))!.version).toBe(2);
     const s = await Session.open(dest, restored, C);

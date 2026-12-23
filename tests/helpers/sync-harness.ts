@@ -1,13 +1,13 @@
-import { createSharedLockVault } from '../../src/crypto/locks';
+import { openVaultLock } from '../../src/crypto/locks';
 import { sha256 } from '../../src/crypto/keys';
-import { openVault, randomBytes, type VaultHeaderV2 } from '../../src/crypto/vault';
+import { openVault, randomBytes, type VaultKeys } from '../../src/crypto/vault';
 import { toBase64Url } from '../../src/domain/base64url';
 import { bindSharedLock } from '../../src/db/pin';
-import { sealVaultEpoch, VAULT_EPOCH_KEY } from '../../src/db/vault-header';
+import { readStoredHeader, VAULT_EPOCH_KEY } from '../../src/db/vault-header';
 import { passthroughCoordinator } from '../../src/db/coordination';
 import { openDatabase, type Db } from '../../src/db/database';
-import { readVaultHeader } from './header';
 import { initializeVault, Session } from '../../src/db/session';
+import { initializeVaultV2 } from './vault-v2';
 import { createSyncEngine, type SyncEngine } from '../../src/db/sync-engine';
 import { activateLocal } from '../../src/db/sync-local';
 import { activateSync, type SetupDeps } from '../../src/db/sync-setup';
@@ -62,7 +62,16 @@ function wire(db: Db, session: Session, server: FakeSyncServer): TestDevice {
   return { db, session, engine, transport, deps: { transport, origin: server.origin, now: () => clock.now }, clock, server };
 }
 
-/** Aparelho novo (cofre v2 com o PIN de 8 dígitos), ainda sem sincronização. */
+/** Aparelho novo com cofre v2 (o formato antigo, anterior ao ID-057d) e PIN de 8 dígitos, ainda sem sincronização. */
+export async function newDeviceV2(server: FakeSyncServer): Promise<TestDevice> {
+  const db = await openDatabase(`sync-${++dbCount}`);
+  const keys = await initializeVaultV2(db, SYNC_PIN, C);
+  const session = await Session.open(db, keys, C);
+  await session.setOperator('Porteiro');
+  return wire(db, session, server);
+}
+
+/** Aparelho novo com cofre v4 (fechadura 0 com o PIN de 8 dígitos), ainda sem sincronização: o que o app cria hoje. */
 export async function newDevice(server: FakeSyncServer): Promise<TestDevice> {
   const db = await openDatabase(`sync-${++dbCount}`);
   const keys = await initializeVault(db, SYNC_PIN, C);
@@ -71,16 +80,7 @@ export async function newDevice(server: FakeSyncServer): Promise<TestDevice> {
   return wire(db, session, server);
 }
 
-/** Aparelho novo com cofre v4 (fechadura 0 com o PIN de 8 dígitos), ainda sem sincronização. O app ainda não cria v4: o cofre vai direto ao banco. */
-export async function newDeviceV4(server: FakeSyncServer): Promise<TestDevice> {
-  const db = await openDatabase(`sync-${++dbCount}`);
-  const { header, keys } = await createSharedLockVault(SYNC_PIN);
-  await db.put('meta', header, 'vault');
-  await db.put('meta', await sealVaultEpoch(keys.data, header), VAULT_EPOCH_KEY);
-  const session = await Session.open(db, bindSharedLock(keys), C);
-  await session.setOperator('Porteiro');
-  return wire(db, session, server);
-}
+export const newDeviceV4 = newDevice;
 
 /** Liga a sincronização pelo caminho real (código da CLI, PIN, M local novo). */
 export async function activate(dev: TestDevice, code = 'ENROLL-1'): Promise<void> {
@@ -89,7 +89,7 @@ export async function activate(dev: TestDevice, code = 'ENROLL-1'): Promise<void
 }
 
 /**
- * Liga a sincronização num aparelho v4 (a ativação do app ainda recusa v4: 057d). Mesmo pedido de `activateSync`, sem o M local
+ * Liga a sincronização num aparelho v4 (sem o M local novo de `activateSync`, que o teste de rotação v4 dispensa). Mesmo pedido de `activateSync`, sem o M local
  * novo: cria o condomínio com o keyId do cofre e grava a configuração.
  */
 export async function activateV4(dev: TestDevice, code = 'ENROLL-1'): Promise<void> {
@@ -110,8 +110,16 @@ export async function activateV4(dev: TestDevice, code = 'ENROLL-1'): Promise<vo
 export async function pairDevice(from: TestDevice): Promise<TestDevice> {
   const { server } = from;
   const db = await openDatabase(`sync-${++dbCount}`);
-  await db.put('meta', (await readVaultHeader(from.db))!, 'vault');
-  const keys = await openVault(SYNC_PIN, (await readVaultHeader(db)) as VaultHeaderV2);
+  const header = (await readStoredHeader(from.db))!;
+  await db.put('meta', header, 'vault');
+  let keys: VaultKeys;
+  if (header.version === 4) {
+    // Mesmo M, mesma fechadura 0 e mesmo PIN; o canário vem junto (o cofre v4 exige).
+    await db.put('meta', (await from.db.get('meta', VAULT_EPOCH_KEY))!, VAULT_EPOCH_KEY);
+    keys = bindSharedLock(await openVaultLock(header, 0, SYNC_PIN));
+  } else {
+    keys = await openVault(SYNC_PIN, header);
+  }
   const session = await Session.open(db, keys, C);
   await session.setOperator('Porteiro B');
   const dev = wire(db, session, server);
@@ -122,6 +130,14 @@ export async function pairDevice(from: TestDevice): Promise<TestDevice> {
 }
 
 export const sync = async (d: TestDevice): Promise<void> => void (await d.engine.syncNow({ manual: true }));
+
+/** Igual a `activeDevice`, com cofre v2 (legado): os fluxos que só existem no v2 (troca de chave `v:1`, entrada com dados por `createVaultFromMaster`). */
+export async function activeDeviceV2(server = createFakeSyncServer()): Promise<TestDevice> {
+  const d = await newDeviceV2(server);
+  await activate(d);
+  await sync(d);
+  return d;
+}
 
 /** Aparelho sincronizado sozinho (ativado) num servidor novo. */
 export async function activeDevice(server = createFakeSyncServer()): Promise<TestDevice> {

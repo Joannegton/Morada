@@ -26,7 +26,7 @@ import { readRemovedNotice, readSyncConfig } from '../src/db/sync-store';
 import { exportV3 } from './helpers/backup-fixtures';
 import { createFakeSyncServer, type FakeSyncServer } from './helpers/fake-sync-server';
 import { readAllMeta } from './helpers/raw-db';
-import { activeDevice, C, pairDevice, pkgInput, SYNC_PIN, sync, tinyPng, type TestDevice } from './helpers/sync-harness';
+import { activeDeviceV2, C, pairDevice, pkgInput, SYNC_PIN, sync, tinyPng, type TestDevice } from './helpers/sync-harness';
 
 /**
  * ID-040: rotação da chave do condomínio em duas fases. Fase 1 local (pendente com M′ e R′), POST idempotente, ativação só
@@ -55,7 +55,7 @@ async function setCode(d: TestDevice, currentCode?: string): Promise<string> {
 /** A, sincronizado, com dados (encomenda baixada com assinatura, telefone) e código de recuperação. */
 async function condo(opts: { recovery?: boolean } = {}) {
   const server = createFakeSyncServer();
-  const a = await activeDevice(server);
+  const a = await activeDeviceV2(server);
   const p = await a.session.receive(pkgInput('AAA111', '101'));
   await a.session.receive(pkgInput('AAA222', '102'));
   await a.session.deliver([p.id], 'João', tinyPng());

@@ -6,8 +6,8 @@ import { openDatabase } from '../src/db/database';
 import { pkgContext } from '../src/db/contexts';
 import { openVault } from '../src/crypto/vault';
 import { UserError, VaultChangedError } from '../src/errors';
-import { readVaultHeader } from './helpers/header';
-import { initializeVault, Session } from '../src/db/session';
+import { openKeys } from './helpers/header';
+import { Session, initializeVault } from '../src/db/session';
 import { createPackage } from '../src/domain/packages';
 
 const PIN = '482915';
@@ -104,7 +104,7 @@ describe('cache de decifragem das encomendas', () => {
     const key = await initializeVault(db, PIN, coord);
     const a = await Session.open(db, key, coord);
     await a.setOperator('Ana');
-    const b = await Session.open(db, await openVault(PIN, (await readVaultHeader(db))!), coord);
+    const b = await Session.open(db, await openKeys(db, PIN), coord);
     await b.setOperator('Beto');
     return { db, a, b };
   }

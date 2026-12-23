@@ -145,8 +145,16 @@ export class SyncPayloadTooLargeError extends SyncError {
 /** O cabeçalho do cofre com fechaduras não confere com a assinatura do administrador: foi alterado fora do app. */
 export class VaultTamperedError extends UserError {
   constructor() {
-    super('O cofre foi alterado e não pode ser aberto.');
+    super('Este aparelho foi alterado fora do app. Não digite o PIN de novo. Chame o síndico.');
     this.name = 'VaultTamperedError';
+  }
+}
+
+/** O cabeçalho do cofre é de uma versão que este app não conhece (app mais novo em outra aba, ou dado alterado). */
+export class UnknownVaultVersionError extends UserError {
+  constructor() {
+    super('O app foi atualizado. Recarregue a página.');
+    this.name = 'UnknownVaultVersionError';
   }
 }
 

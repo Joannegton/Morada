@@ -4,6 +4,7 @@ import type { ContactRecord } from '../domain/contacts';
 import { remainingSeconds } from '../domain/countdown';
 import { useCallback, useContext, useEffect, useReducer, useRef, useState } from 'preact/hooks';
 import type { Session } from '../db/session';
+import { tamperedInfo, type TamperedInfo } from './tampered';
 
 // ---------- avisos (toast) ----------
 
@@ -40,8 +41,30 @@ export function ToastProvider({ children }: { children: ComponentChildren }) {
 
 export const useNotify = () => useContext(ToastContext);
 
+let tamperedHandler: ((info: TamperedInfo) => void) | undefined;
+
+/** O App registra aqui o que fazer com um cofre alterado descoberto fora do desbloqueio. Devolve quem cancela. */
+export function setTamperedHandler(handler: (info: TamperedInfo) => void): () => void {
+  tamperedHandler = handler;
+  return () => {
+    if (tamperedHandler === handler) tamperedHandler = undefined;
+  };
+}
+
+/**
+ * O que as telas usam no `catch`: igual a `errorMessage`, mas um cofre alterado (ou de versão desconhecida) também leva o App à
+ * fase `tampered` (sem sessão, sem pedir PIN; `newer` mostra "Recarregar"). O efeito fica aqui, explícito, e não em `errorMessage`.
+ */
+export function handleError(error: unknown): string {
+  const info = tamperedInfo(error);
+  if (info) tamperedHandler?.(info);
+  return errorMessage(error);
+}
+
 /** Mensagem segura para o usuário: nunca mostra stack trace nem detalhes internos. */
 export function errorMessage(error: unknown): string {
+  const info = tamperedInfo(error);
+  if (info) return info.message;
   if (error instanceof UserError) return error.message;
   console.error(error);
   if (error instanceof DOMException && error.name === 'QuotaExceededError') {
@@ -137,7 +160,7 @@ export function AsyncButton({
         try {
           await onClick();
         } catch (err) {
-          notify(errorMessage(err), 'error');
+          notify(handleError(err), 'error');
         } finally {
           setBusy(false);
         }
