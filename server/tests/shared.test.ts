@@ -11,6 +11,6 @@ test('shared/domain carrega no servidor', () => {
   assert.equal(can('porteiro', 'receber'), true);
   assert.equal(can('porteiro', 'exportar-csv'), false);
   assert.equal(canManage({ id: 'a', role: 'sindico' }, { id: 'a', role: 'sindico' }), false);
-  assert.equal(validateNewPassword('Cafe!Quente-742', { admin: true }), null);
+  assert.equal(validateNewPassword('Girassol azul 42!', { admin: true }), null);
   assert.ok(new PermissionError() instanceof UserError);
 });
