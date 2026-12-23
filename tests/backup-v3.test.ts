@@ -276,7 +276,7 @@ describe('backup v3: adulteração não apaga nada', () => {
     const ids = (l: { id: string }[]) => l.map((r) => r.id).sort();
     const blob = await encryptJson(
       bk,
-      { createdAt: f.createdAt, settings: f.settings !== null, packages: ids(f.packages), signatures: ids(f.signatures), contacts: ids(f.contacts) },
+      { createdAt: f.createdAt, settings: f.settings !== null, packages: ids(f.packages), signatures: ids(f.signatures), contacts: ids(f.contacts), ...(f.staff ? { staff: ids(f.staff) } : {}) },
       'backup:v3:manifest',
     );
     f.manifest = { iv: b64(blob.iv), data: b64(new Uint8Array(blob.data)) };

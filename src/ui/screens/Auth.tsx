@@ -3,13 +3,14 @@ import { useEffect, useState } from 'preact/hooks';
 import { countUnsentChanges, MAX_BACKUP_BYTES, parseBackup, restoreBackup, type ParsedBackup } from '../../db/backup';
 import { wipeAll, type Db } from '../../db/database';
 import { attemptPin, lockedUntil, resetLockout } from '../../db/pin';
-import { initializeVault } from '../../db/session';
+import { initializeVault, type Session } from '../../db/session';
+import { activeStaff, ROLE_LABEL, type StaffRecord } from '../../domain/staff';
 import { buildSyncOrigin } from '../../db/sync-transport';
 import { validateNewPin, WrongPinError, type VaultKeys } from '../../crypto/vault';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
-import { AsyncButton, formatDateTime, pinErrorText, useCountdown } from '../common';
+import { AsyncButton, errorMessage, formatDateTime, pinErrorText, useCountdown, useNotify } from '../common';
 import { PinField } from '../components/PinField';
 import { Join } from './Join';
 
@@ -246,24 +247,78 @@ function Restore({ db, onKey, onCancel }: { db: Db; onKey: OnKey; onCancel: () =
   );
 }
 
-export function Operator({ initial, onDone }: { initial: string; onDone: (name: string) => Promise<void> }) {
+export function Operator({ session, initial, onDone }: { session: Session; initial: string; onDone: (name: string) => Promise<void> }) {
+  const notify = useNotify();
   const [name, setName] = useState(initial);
+  const [staff, setStaff] = useState<StaffRecord[] | null>(null);
+  const [other, setOther] = useState(false);
+  /** Um só estado para todos os botões: enquanto um nome está sendo gravado, nenhum outro toque dispara. */
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    session.listStaff().then(
+      (list) => alive && setStaff(activeStaff(list)),
+      (e: unknown) => {
+        console.error(e instanceof Error ? e.name : 'erro'); // só o nome do erro, nunca o conteúdo
+        if (alive) setStaff([]); // equipe ilegível: cai no campo livre
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [session]);
+
+  const pick = async (chosen: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onDone(chosen);
+    } catch (e) {
+      notify(errorMessage(e), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const listed = staff !== null && staff.length > 0;
+  const free = staff !== null && (!listed || other);
   return (
     <main class="auth">
       <h1>Quem está no turno?</h1>
       <p class="muted">Seu nome fica registrado em cada recebimento e entrega.</p>
-      <form class="stack" onSubmit={(e) => e.preventDefault()}>
-        <input
-          value={name}
-          onInput={(e) => setName(e.currentTarget.value)}
-          maxLength={LIMITS.operator}
-          autoComplete="name"
-          autoFocus
-        />
-        <AsyncButton type="submit" class="btn btn--primary" onClick={() => onDone(name)} disabled={!name.trim()}>
-          Continuar
-        </AsyncButton>
-      </form>
+      {staff === null && <p class="muted">Carregando…</p>}
+      {listed && !other && (
+        <div class="stack" role="group" aria-label="Equipe">
+          {staff.map((m) => (
+            <button key={m.id} type="button" class="btn btn--primary staff-pick" disabled={busy} aria-busy={busy} onClick={() => void pick(m.name)}>
+              <span>{m.name}</span>
+              <small>{ROLE_LABEL[m.role]}</small>
+            </button>
+          ))}
+          <button type="button" class="btn btn--ghost" disabled={busy} onClick={() => setOther(true)}>
+            Outro nome (visitante)
+          </button>
+        </div>
+      )}
+      {free && (
+        <form class="stack" onSubmit={(e) => e.preventDefault()}>
+          <input
+            value={name}
+            onInput={(e) => setName(e.currentTarget.value)}
+            maxLength={LIMITS.operator}
+            autoComplete="name"
+            autoFocus
+          />
+          <button type="submit" class="btn btn--primary" disabled={busy || !name.trim()} aria-busy={busy} onClick={() => void pick(name)}>
+            Continuar
+          </button>
+          {listed && (
+            <button type="button" class="btn btn--ghost" disabled={busy} onClick={() => setOther(false)}>
+              Voltar à lista
+            </button>
+          )}
+        </form>
+      )}
     </main>
   );
 }

@@ -13,7 +13,7 @@ import { rekeyAll, UnreadableRecordsError } from './rekey';
  */
 export type MigrationOutcome =
   | { status: 'current'; keys: VaultKeys }
-  | { status: 'migrated'; keys: VaultKeys; droppedContacts: number }
+  | { status: 'migrated'; keys: VaultKeys; droppedContacts: number; droppedStaff: number }
   | { status: 'blocked'; keys: VaultKeys; count: number }
   | { status: 'failed'; keys: VaultKeys };
 
@@ -49,7 +49,7 @@ export async function migrateVault(
           dropUnreadable: false,
           onHeaderMismatch: () => new VaultChangedError(),
         });
-        return { status: 'migrated', keys: next.keys, droppedContacts: r.droppedContacts };
+        return { status: 'migrated', keys: next.keys, droppedContacts: r.droppedContacts, droppedStaff: r.droppedStaff };
       } catch (e) {
         if (!(e instanceof UnreadableRecordsError)) throw e;
         await db.put('meta', { reason: 'corrupt', count: e.records.length } satisfies MigrationBlocked, 'migrationBlocked');

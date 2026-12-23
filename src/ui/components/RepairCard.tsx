@@ -55,7 +55,8 @@ export function RepairCard({ session }: { session: Session }) {
               const r = await session.repair(pin);
               setOpen(false);
               setMark(0);
-              notify(`Reparado. ${r.dropped.length + r.droppedContacts} registro(s) removido(s).`);
+              notify(`Reparado. ${r.dropped.length + r.droppedContacts + r.droppedStaff} registro(s) removido(s).`);
+              if (r.droppedStaff > 0) notify(`${r.droppedStaff} pessoas da equipe ilegíveis foram descartadas.`, 'error');
               if (r.dropped.some((u) => u.store === 'settings')) {
                 notify('Os ajustes voltaram ao padrão. Confira o prazo de retenção.', 'error');
               }

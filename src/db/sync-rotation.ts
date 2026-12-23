@@ -273,7 +273,7 @@ function makeRun(ctx: RunContext): RotationRun {
     record = fresh;
     // O servidor adota M′ no 200 e a ativação local recifra tudo: se algo não decifra, a ativação abortaria DEPOIS de o servidor ter
     // trocado a chave. Confere antes de enviar (telefones ilegíveis a recifragem descarta sozinha).
-    const blocking = (await session.listUnreadable()).filter((u) => u.store !== 'contacts');
+    const blocking = (await session.listUnreadable()).filter((u) => u.store !== 'contacts' && u.store !== 'staff');
     if (blocking.length > 0) throw new UnreadableRecordsError(blocking);
     if (record.postedAt === undefined) {
       // Write-ahead: se o aparelho cair depois do envio, o próximo desbloqueio sabe que o servidor pode ter aplicado.

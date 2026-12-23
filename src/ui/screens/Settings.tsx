@@ -10,6 +10,7 @@ import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
+import { StaffCard } from '../components/StaffCard';
 import { SyncCard } from '../components/SyncCard';
 import { UnitListCard } from '../components/UnitListCard';
 import { PinField } from '../components/PinField';
@@ -74,9 +75,10 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
   const summary = summarize(session.list(), now - summaryDays * 86_400_000, now);
 
   const changePin = async (currentPin: string) => {
-    const { droppedContacts: n } = await session.changePin(currentPin, newPin);
+    const { droppedContacts: n, droppedStaff: m } = await session.changePin(currentPin, newPin);
     setNewPin('');
     setNewPin2('');
+    if (m > 0) notify(`${m} pessoas da equipe ilegíveis foram descartadas.`, 'error');
     notify(
       n > 0
         ? `PIN alterado. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
@@ -117,6 +119,8 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
           Bloquear agora
         </button>
       </div>
+
+      <StaffCard session={session} />
 
       <RenewalCard session={session} />
 
