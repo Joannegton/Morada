@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
-import { readVaultHeader } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { readSyncConfig } from '../src/db/sync-store';
 import { UserError } from '../src/errors';
 import { createFakeSyncServer } from './helpers/fake-sync-server';

@@ -5,7 +5,7 @@ import { UserError } from '../src/errors';
 import { findPendingDuplicates } from '../src/domain/duplicates';
 import { JOIN_SETTINGS_AT } from '../src/domain/sync-config';
 import { parseBackup, restoreBackup } from '../src/db/backup';
-import { readVaultHeader } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { Session } from '../src/db/session';
 import { createSyncEngine } from '../src/db/sync-engine';
 import { PIN_WINDOW_MS, startJoin, type JoinDeps, type JoinReceived } from '../src/db/sync-join';

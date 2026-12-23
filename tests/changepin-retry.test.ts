@@ -2,7 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openVault } from '../src/crypto/vault';
 import { passthroughCoordinator } from '../src/db/coordination';
-import { openDatabase, readVaultHeader, type Db } from '../src/db/database';
+import { openDatabase, type Db } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { initializeVault, Session } from '../src/db/session';
 
 let n = 0;

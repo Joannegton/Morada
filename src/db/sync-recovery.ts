@@ -6,7 +6,8 @@ import { toBase64, toBase64Url } from '../domain/base64url';
 import { encodePairingPayload, parsePairingPayload, PAIRING_BLOB_MAX_BYTES, type PairingPayload } from '../domain/pairing-wire';
 import { formatRecoveryCode, parseRecoveryCode } from '../domain/recovery-code';
 import { parseRecoveryClaim, parseRecoveryOpen, type RecoveryClaim, type RecoveryOpen } from '../domain/recovery-wire';
-import { readVaultHeader, type Db } from './database';
+import type { Db } from './database';
+import { readStoredHeader } from './vault-header';
 import type { Session } from './session';
 import { OFFLINE_TEXT, transportFailure } from './sync-errors';
 import { joinReceived, type JoinDeps, type JoinReceived } from './sync-join';
@@ -155,7 +156,7 @@ export interface RecoveryPlan {
 }
 
 export async function planRecoveryJoin(db: Db, deps: JoinDeps, args: { codeText: string; withData?: boolean }): Promise<RecoveryPlan> {
-  const header = await readVaultHeader(db);
+  const header = await readStoredHeader(db);
   if (args.withData) {
     if (!header) throw new UserError('Este aparelho ainda não tem cofre.');
   } else if (header) {

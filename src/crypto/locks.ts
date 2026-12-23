@@ -8,6 +8,7 @@ import {
   KDF_ITERATIONS,
   keyIdOfMaster,
   MASTER_BYTES,
+  PIN_MIN_LENGTH,
   randomBytes,
   SALT_BYTES,
   sameBytes,
@@ -49,6 +50,13 @@ import {
  *   chave antiga (qualquer epoch). Quem digitar o PIN antigo por hábito abre um cofre com M do atacante. Por isso a tela
  *   avisa "Esqueça o PIN antigo" e o ID-057 recusa gravar quando os registros existentes não abrem com o M aberto.
  * - Administração exige PIN de 10 dígitos ou mais (`checkAdminPin`): quem a tem manda no cofre.
+ *   EXCEÇÃO PROVISÓRIA (ID-057): a fechadura nº 0, o PIN compartilhado da portaria que vem da migração, nasce como
+ *   administração com a regra do PIN comum (6 dígitos ou mais; a camada db ainda exige 8+ com sync). Hoje todos que sabem o
+ *   PIN compartilhado já mandam no cofre, então isso não piora nada. Vale SÓ para o nº 0; `grantAdmin` e `addLock` recusam o
+ *   nº 0 (ele é de administração de nascença e, depois de sair, não volta).
+ *   INVARIANTE (signHeader e isVaultHeaderV4): enquanto a fechadura 0 for de administração, ela é a ÚNICA fechadura. Assim o
+ *   PIN curto nunca coexiste com fechaduras de pessoas. A saída é a promoção do ID-058. Prazo: no ID-058, criar a primeira fechadura de administração de verdade faz,
+ *   na MESMA operação assinada, `grantAdmin` dela e `revokeAdmin(0)`; o nº 0 vira porteiro e a exceção acaba.
  * - `openAdminLock` entrega M em bytes: use SEMPRE `try { ... } finally { closeAdmin(admin) }`.
  * - A assinatura ECDSA é normalizada para s baixo (low-s) e a conferência recusa s alto (sem maleabilidade).
  *
@@ -79,6 +87,7 @@ const SIGN_CURVE = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGN_ALG = { name: 'ECDSA', hash: 'SHA-256' } as const;
 const MAX_EPOCH = 0xffffffff;
 const ADMIN_PIN_MIN_LENGTH = 10;
+const SHARED_LOCK_NUMBER = 0;
 const HEADER_KEYS = ['epoch', 'keyId', 'locks', 'signature', 'verifier', 'version'];
 const LOCK_KEYS = ['iterations', 'number', 'publicKey', 'salt', 'wrappedAnchor', 'wrappedM', 'wrappedPrivate'];
 const ADMIN_LOCK_KEYS = [...LOCK_KEYS, 'wrappedSigning'].sort();
@@ -147,6 +156,11 @@ function isNumber(n: unknown): n is number {
   return typeof n === 'number' && Number.isInteger(n) && n >= LOCK_NUMBER_MIN && n <= LOCK_NUMBER_MAX;
 }
 
+/** Fechadura 0 de administração junto com qualquer outra fechadura: proibido (ver o topo do arquivo). */
+function breaksSharedInvariant(locks: ReadonlyArray<{ number: number; wrappedSigning?: unknown }>): boolean {
+  return locks.length > 1 && locks.some((l) => l.number === SHARED_LOCK_NUMBER && l.wrappedSigning !== undefined);
+}
+
 function checkNumber(n: number): void {
   if (!isNumber(n)) throw new UserError(`O número vai de ${LOCK_NUMBER_MIN} a ${LOCK_NUMBER_MAX}.`);
 }
@@ -156,10 +170,13 @@ function checkPin(pin: string): void {
   if (problem) throw new UserError(problem);
 }
 
-/** Fechadura de administração: PIN de 10 a 12 dígitos (além das regras do PIN comum). */
-function checkAdminPin(pin: string): void {
+/**
+ * Fechadura de administração: PIN de 10 dígitos ou mais (além das regras do PIN comum).
+ * Exceção provisória, SÓ para o nº 0 (PIN compartilhado que vem da migração): vale a regra do PIN comum.
+ */
+function checkAdminPin(pin: string, number: number): void {
   checkPin(pin);
-  if (pin.length < ADMIN_PIN_MIN_LENGTH) throw new UserError(`PIN de administração: no mínimo ${ADMIN_PIN_MIN_LENGTH} dígitos.`);
+  if (number !== SHARED_LOCK_NUMBER && pin.length < ADMIN_PIN_MIN_LENGTH) throw new UserError(`PIN de administração: no mínimo ${ADMIN_PIN_MIN_LENGTH} dígitos.`);
 }
 
 /** Epoch do cabeçalho (sobe a cada alteração). O ID-057 compara com a do servidor/aparelho para detectar reposição. */
@@ -252,6 +269,7 @@ function isCanonicalSignature(sig: Uint8Array): boolean {
 async function signHeader(h: Unsigned, signingKey: CryptoKey): Promise<VaultHeaderV4> {
   if (h.epoch >= MAX_EPOCH) throw new UserError('O cofre atingiu o limite de alterações.');
   const locks = [...h.locks].sort((a, b) => a.number - b.number);
+  if (breaksSharedInvariant(locks)) throw new UserError('A fechadura 0 de administração não convive com outras fechaduras.');
   const body: VaultHeaderV4 = { ...h, epoch: h.epoch + 1, locks, signature: new Uint8Array(SIGNATURE_BYTES) };
   const signature = lowS(new Uint8Array(await crypto.subtle.sign(SIGN_ALG, signingKey, canonical(body))));
   return { ...body, signature };
@@ -381,18 +399,48 @@ export async function createLockedVault(
   pin: string,
 ): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys> }> {
   checkNumber(number);
-  checkAdminPin(pin);
+  checkAdminPin(pin, number);
   const m = randomBytes(MASTER_BYTES);
   try {
-    const master = await crypto.subtle.importKey('raw', m, 'HKDF', false, ['deriveKey', 'deriveBits']);
-    const keys = await deriveUseKeys(master);
-    const signing = await crypto.subtle.generateKey(SIGN_CURVE, true, ['sign', 'verify']);
-    const anchorRaw = new Uint8Array(await crypto.subtle.exportKey('raw', signing.publicKey));
-    const lock = await makeLock(m, keys.keyId, number, pin, anchorRaw, signing.privateKey);
-    const verifier = await encryptBytes(keys.data, encoder.encode(VERIFIER_TEXT), VERIFIER_AAD);
-    return { header: await signHeader({ version: 4, epoch: 0, locks: [lock], keyId: keys.keyId, verifier }, signing.privateKey), keys };
+    return await buildVault(number, pin, m);
   } finally {
     m.fill(0);
+  }
+}
+
+/** Monta o cofre com a primeira fechadura (administração) para o `m` dado. Não zera `m`. */
+async function buildVault(number: number, pin: string, m: Bytes): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys> }> {
+  const master = await crypto.subtle.importKey('raw', m, 'HKDF', false, ['deriveKey', 'deriveBits']);
+  const keys = await deriveUseKeys(master);
+  const signing = await crypto.subtle.generateKey(SIGN_CURVE, true, ['sign', 'verify']);
+  const anchorRaw = new Uint8Array(await crypto.subtle.exportKey('raw', signing.publicKey));
+  const lock = await makeLock(m, keys.keyId, number, pin, anchorRaw, signing.privateKey);
+  const verifier = await encryptBytes(keys.data, encoder.encode(VERIFIER_TEXT), VERIFIER_AAD);
+  return { header: await signHeader({ version: 4, epoch: 0, locks: [lock], keyId: keys.keyId, verifier }, signing.privateKey), keys };
+}
+
+/**
+ * Cofre v4 com UMA fechadura, a nº 0 (PIN compartilhado da portaria), de administração provisória (ver o topo do arquivo).
+ * - Sem opções: M aleatório e PIN novo (regras do PIN comum).
+ * - `m`: usa o M dado (ex.: o do cofre v2 na migração, ou o do condomínio). Quem passou `m` o zera; esta função não o zera.
+ * - `existingPin`: SÓ na migração e na restauração em aparelho vazio (o PIN já abriu o cofre anterior). Não aplica as
+ *   regras de PIN novo, mas exige só dígitos e 6 ou mais.
+ */
+export async function createSharedLockVault(
+  pin: string,
+  options: { m?: Bytes; existingPin?: boolean } = {},
+): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys>; keyId: Bytes }> {
+  if (options.existingPin) {
+    // O PIN já abriu o cofre anterior (migração, restauração em aparelho vazio): sem as regras de PIN novo, só o formato mínimo.
+    if (!/^[0-9]+$/.test(pin) || pin.length < PIN_MIN_LENGTH) throw new UserError('O PIN precisa ter só dígitos, no mínimo 6.');
+  } else checkAdminPin(pin, SHARED_LOCK_NUMBER);
+  if (options.m !== undefined && options.m.length !== MASTER_BYTES) throw new Error('M precisa de 32 bytes');
+  const m = options.m ?? randomBytes(MASTER_BYTES);
+  try {
+    const built = await buildVault(SHARED_LOCK_NUMBER, pin, m);
+    return { ...built, keyId: built.header.keyId };
+  } finally {
+    if (options.m === undefined) m.fill(0);
   }
 }
 
@@ -501,6 +549,7 @@ export async function unwrapLockMasterBytes(header: VaultHeaderV4, number: numbe
 export async function addLock(header: VaultHeaderV4, admin: AdminAccess, number: number, pin: string): Promise<VaultHeaderV4> {
   await authorize(header, admin);
   checkNumber(number);
+  if (number === SHARED_LOCK_NUMBER) throw new UserError('O número 0 é reservado.');
   checkPin(pin);
   if (header.locks.some((l) => l.number === number)) throw new UserError('Já existe uma fechadura com esse número.');
   const lock = await makeLock(admin.m, header.keyId, number, pin, admin.anchorRaw);
@@ -541,7 +590,7 @@ export async function changeLockPin(header: VaultHeaderV4, admin: AdminAccess, n
 
 /** O administrador troca o próprio PIN (confere o atual) e assina a troca. Duas derivações (a do PIN atual e a do novo). */
 export async function changeAdminPin(header: VaultHeaderV4, number: number, currentPin: string, newPin: string): Promise<VaultHeaderV4> {
-  checkAdminPin(newPin);
+  checkAdminPin(newPin, number);
   const admin = await openAdminInternal(header, number, currentPin, true);
   try {
     const lock = await makeLock(admin.m, header.keyId, number, newPin, admin.anchorRaw, admin.signingKey);
@@ -565,7 +614,8 @@ export async function grantAdmin(
   number: number,
   pin: string,
 ): Promise<VaultHeaderV4> {
-  checkAdminPin(pin);
+  if (number === SHARED_LOCK_NUMBER) throw new UserError('A fechadura 0 já nasce de administração.');
+  checkAdminPin(pin, number);
   const admin = await openAdminInternal(header, adminNumber, adminPin, true);
   try {
     const target = header.locks.find((l) => l.number === number);
@@ -653,7 +703,7 @@ export async function rotateAdminKey(
     const old = header.locks.find((l) => l.number === p.number);
     if (!old) throw new UserError('Fechadura não encontrada.');
     if (p.newPin === p.currentPin) throw new UserError('O PIN novo precisa ser diferente do atual.');
-    if (old.wrappedSigning) checkAdminPin(p.newPin);
+    if (old.wrappedSigning) checkAdminPin(p.newPin, p.number);
     else checkPin(p.newPin);
   }
   if (!pins.some((p) => header.locks.find((l) => l.number === p.number)!.wrappedSigning)) {
@@ -729,7 +779,7 @@ export function isVaultHeaderV4(value: unknown): value is VaultHeaderV4 {
     const it = lock.iterations;
     if (typeof it !== 'number' || !Number.isInteger(it) || it < KDF_ITERATIONS || it > MAX_ITERATIONS) return false;
   }
-  return admins >= 1;
+  return admins >= 1 && !breaksSharedInvariant(h.locks);
 }
 
 /** Cabeçalhos iguais (versão e assinatura incluídas), todas as fechaduras byte a byte. Síncrono: serve dentro de uma transação. */

@@ -6,7 +6,7 @@ import { openDatabase } from '../src/db/database';
 import { pkgContext } from '../src/db/contexts';
 import { openVault } from '../src/crypto/vault';
 import { UserError, VaultChangedError } from '../src/errors';
-import { readVaultHeader } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { initializeVault, Session } from '../src/db/session';
 import { createPackage } from '../src/domain/packages';
 

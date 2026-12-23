@@ -141,3 +141,11 @@ export class VaultTamperedError extends UserError {
     this.name = 'VaultTamperedError';
   }
 }
+
+/** Há registros no aparelho, mas nenhum abre com a chave do cofre (cabeçalho reposto, PIN antigo ou M imposto), ou a epoch local é maior. */
+export class VaultKeyMismatchError extends UserError {
+  constructor() {
+    super('A chave do cofre não confere. Chame o síndico.');
+    this.name = 'VaultKeyMismatchError';
+  }
+}

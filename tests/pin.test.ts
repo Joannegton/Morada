@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { UserError } from '../src/errors';
-import { lockoutDelayMs, openDatabase, readLockout, readVaultHeader, writeLockout } from '../src/db/database';
+import { lockoutDelayMs, openDatabase, readLockout, writeLockout } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { attemptPin } from '../src/db/pin';
 import { initializeVault, Session } from '../src/db/session';
 import { openVault } from '../src/crypto/vault';

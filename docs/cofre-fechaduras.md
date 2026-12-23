@@ -27,3 +27,14 @@ requisitos abaixo, consolidados nas 4 rodadas de revisão de segurança do ID-05
 | R15 | O aparelho guarda a maior `epoch` vista (e, com sync, o servidor também); recusar cabeçalho com epoch menor. Sem sync, vale o R8. |
 | R16 | Subsíndico tem em cripto os mesmos poderes do síndico (decisão técnica do ID-056). Na interface: não troca a chave do condomínio, não guarda o código de recuperação, não remove nem rebaixa o síndico. A restrição é só de interface. |
 | R17 | PIN de administração (síndico e subsíndico) com 10 dígitos ou mais, já imposto na camada crypto; a interface explica o motivo. |
+
+## Fechadura 0: administração provisória (ID-057)
+
+A migração (v2 para v4) cria a fechadura nº 0 com o PIN compartilhado atual. Ela nasce de **administração**, porque hoje quem sabe o PIN já manda no cofre.
+
+- **Exceção ao R17, só para o nº 0:** vale a regra do PIN comum (6 dígitos ou mais; a camada db ainda exige 8+ com sync). Para qualquer outro número, 10 dígitos ou mais.
+- **Nº 0 reservado:** `grantAdmin` e `addLock` recusam o nº 0. Depois que ele sai, não volta.
+- **Invariante (em `signHeader` e `isVaultHeaderV4`):** enquanto a fechadura 0 for de administração, ela é a única fechadura do cofre. O PIN curto nunca coexiste com fechaduras de pessoas.
+- **Saída (ID-058):** a promoção do síndico é uma operação só: fechadura do síndico (10+ dígitos) mais `rotateAdminKey`; a fechadura 0 sai (preferível) ou fica sem administração com PIN compartilhado novo. Nunca `revokeAdmin(0)` sozinho.
+- **Canário e marcador (R15):** `meta['vault-epoch']` (AAD `vault-epoch:v1:<keyId>`) é obrigatório no v4 e precisa ter a mesma epoch do cabeçalho; `localStorage['pe:cofre-v4']` guarda a maior epoch vista. Divergência: `VaultKeyMismatchError`. v1/v2 com marcador ou canário: `VaultTamperedError` (R3).
+- **R8 estrito (só v4):** qualquer registro que não autentica com a chave é divergência de chave. v1/v2 seguem como antes.

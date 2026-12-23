@@ -4,12 +4,11 @@ import {
   decryptJson,
   encryptBytes,
   encryptJson,
-  sameVaultHeader,
   type Bytes,
-  type VaultHeader,
   type VaultHeaderV2,
   type VaultKeys,
 } from '../crypto/vault';
+import type { VaultHeaderV4 } from '../crypto/locks';
 import { parseContactRecord, type ContactRecord } from '../domain/contacts';
 import { parseStaffRecord, type StaffRecord } from '../domain/staff';
 import { parsePackage } from '../domain/package-parse';
@@ -18,6 +17,7 @@ import { DEFAULT_SETTINGS, SIGNATURE_LOST_DETAIL, type PackageRecord, type Setti
 import { atomicWrite, type WriteTx } from './atomic';
 import { contactContext, pkgContext, staffContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import type { Db, StoredRecord } from './database';
+import { sameStoredHeader, type StoredVaultHeader } from './vault-header';
 
 /**
  * Máquina de recifragem: lê tudo com a chave antiga, cifra com a chave nova e grava o cabeçalho novo
@@ -53,42 +53,70 @@ export function fingerprint(records: StoredRecord[]): string {
     .join(',');
 }
 
+/** O registro autentica (AES-GCM) com a chave? Falhar aqui é divergência de chave; falhar só no esquema, depois, não é. */
+async function authenticates(key: CryptoKey, r: StoredRecord, context: string): Promise<boolean> {
+  try {
+    await decryptBytes(key, r, context);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Decifra e valida os contatos; o que não decifra, não valida ou tem id diferente da chave do store vai em `unreadable`. */
 export async function decryptContactsLenient(
   key: CryptoKey,
   stored: StoredRecord[],
-): Promise<{ records: ContactRecord[]; unreadable: StoredRecord[] }> {
+): Promise<{ records: ContactRecord[]; unreadable: StoredRecord[]; unauthenticated: number }> {
   const records: ContactRecord[] = [];
   const unreadable: StoredRecord[] = [];
+  let unauthenticated = 0;
   for (const r of stored) {
+    let plain: unknown;
     try {
-      const record = parseContactRecord(await decryptJson<unknown>(key, r, contactContext(r.id)));
+      plain = await decryptJson<unknown>(key, r, contactContext(r.id));
+    } catch {
+      if (!(await authenticates(key, r, contactContext(r.id)))) unauthenticated++;
+      unreadable.push(r);
+      continue;
+    }
+    try {
+      const record = parseContactRecord(plain);
       if (record.id !== r.id) throw new UserError('Contato inválido: id.');
       records.push(record);
     } catch {
       unreadable.push(r);
     }
   }
-  return { records, unreadable };
+  return { records, unreadable, unauthenticated };
 }
 
 /** Decifra e valida a equipe; o que não decifra, não valida ou tem id diferente da chave do store vai em `unreadable`. */
 export async function decryptStaffLenient(
   key: CryptoKey,
   stored: StoredRecord[],
-): Promise<{ records: StaffRecord[]; unreadable: StoredRecord[] }> {
+): Promise<{ records: StaffRecord[]; unreadable: StoredRecord[]; unauthenticated: number }> {
   const records: StaffRecord[] = [];
   const unreadable: StoredRecord[] = [];
+  let unauthenticated = 0;
   for (const r of stored) {
+    let plain: unknown;
     try {
-      const record = parseStaffRecord(await decryptJson<unknown>(key, r, staffContext(r.id)));
+      plain = await decryptJson<unknown>(key, r, staffContext(r.id));
+    } catch {
+      if (!(await authenticates(key, r, staffContext(r.id)))) unauthenticated++;
+      unreadable.push(r);
+      continue;
+    }
+    try {
+      const record = parseStaffRecord(plain);
       if (record.id !== r.id) throw new UserError('Equipe inválida: id.');
       records.push(record);
     } catch {
       unreadable.push(r);
     }
   }
-  return { records, unreadable };
+  return { records, unreadable, unauthenticated };
 }
 
 export interface Scan {
@@ -108,6 +136,8 @@ export interface Scan {
   staff: StaffRecord[];
   settings: Settings | null; // null: não existe ou ilegível
   unreadable: UnreadableRecord[];
+  /** Quantos registros NÃO autenticam (AES-GCM) com a chave: no cofre v4, qualquer um é divergência de chave (R8). */
+  unauthenticated: number;
 }
 
 /**
@@ -126,12 +156,21 @@ export async function scan(db: Db, key: CryptoKey, opts: { light?: boolean } = {
   ]).then(([s, p, g, c, t]) => [s, p, g, c, t] as const);
 
   const unreadable: UnreadableRecord[] = [];
+  let unauthenticated = 0;
   const packages: PackageRecord[] = [];
   const packageEntries: Scan['packageEntries'] = [];
   for (const r of rawPackages) {
+    let plain: unknown;
+    try {
+      plain = await decryptJson<unknown>(key, r, pkgContext(r.id));
+    } catch {
+      if (!(await authenticates(key, r, pkgContext(r.id)))) unauthenticated++;
+      unreadable.push({ store: 'packages', record: r });
+      continue;
+    }
     try {
       // Mesma validação estrita da restauração de backup: o que ela recusaria é tratado como ilegível.
-      const record = parsePackage(await decryptJson<unknown>(key, r, pkgContext(r.id)));
+      const record = parsePackage(plain);
       if (record.id !== r.id) throw new UserError('id');
       packages.push(record);
       packageEntries.push({ record, stored: r });
@@ -146,14 +185,15 @@ export async function scan(db: Db, key: CryptoKey, opts: { light?: boolean } = {
       const bytes = await decryptBytes(key, r, sigContext(r.id));
       signatures.push({ id: r.id, bytes: opts.light ? new Uint8Array(0) : bytes });
     } catch {
+      unauthenticated++; // assinatura é só bytes: não decifrar = não autenticar
       unreadable.push({ store: 'signatures', record: r });
     }
   }
-  const { records: contacts, unreadable: badContacts } = await decryptContactsLenient(key, rawContacts);
+  const { records: contacts, unreadable: badContacts, unauthenticated: badContactAuth } = await decryptContactsLenient(key, rawContacts);
   for (const r of badContacts) unreadable.push({ store: 'contacts', record: r });
-  const { records: staff, unreadable: badStaff } = await decryptStaffLenient(key, rawStaff);
+  const { records: staff, unreadable: badStaff, unauthenticated: badStaffAuth } = await decryptStaffLenient(key, rawStaff);
   for (const r of badStaff) unreadable.push({ store: 'staff', record: r });
-  if (opts.light) staff.length = 0;
+  unauthenticated += badContactAuth + badStaffAuth;
   if (opts.light) contacts.length = 0; // light: telefones só conferidos, não guardados
   let settings: Settings | null = null;
   if (rawSettings) {
@@ -161,13 +201,14 @@ export async function scan(db: Db, key: CryptoKey, opts: { light?: boolean } = {
       // Decifrou: leitura tolerante (campo inválido vira o padrão daquele campo). Só o que NÃO decifra é ilegível.
       settings = parseSettings(await decryptJson<unknown>(key, rawSettings, SETTINGS_CONTEXT), 'lenient');
     } catch {
+      if (!(await authenticates(key, rawSettings, SETTINGS_CONTEXT))) unauthenticated++;
       unreadable.push({ store: 'settings', record: rawSettings });
     }
   }
   // Encomenda que cita uma assinatura que não existe no banco (nem ilegível): o backup não restauraria.
   const signatureIds = new Set(rawSignatures.map((r) => r.id));
   const dangling = packageEntries.filter((e) => e.record.signatureId && !signatureIds.has(e.record.signatureId)).map((e) => e.record.id);
-  return { dangling, packageEntries, rawPackages, rawSignatures, rawContacts, rawStaff, rawSettings, packages, signatures, contacts, staff, settings, unreadable };
+  return { dangling, packageEntries, rawPackages, rawSignatures, rawContacts, rawStaff, rawSettings, packages, signatures, contacts, staff, settings, unreadable, unauthenticated };
 }
 
 /** Todos os registros ilegíveis com `key` (inclusive telefones), como estão no banco. */
@@ -179,12 +220,12 @@ export interface RekeyArgs {
   db: Db;
   oldKey: CryptoKey;
   /** Cabeçalho que o banco deve ter agora (conferido byte a byte dentro da transação). */
-  expected: VaultHeader;
+  expected: StoredVaultHeader;
   /**
    * Cofre novo: recifra tudo com `next.keys` e grava `next.header`.
    * Ausente: modo "no lugar" (Reparar no cofre v2): mantém a chave e o cabeçalho e só apaga os ilegíveis.
    */
-  next?: { header: VaultHeaderV2; keys: VaultKeys };
+  next?: { header: VaultHeaderV2 | VaultHeaderV4; keys: VaultKeys };
   /**
    * false: encomenda, assinatura ou ajustes ilegíveis abortam com UnreadableRecordsError (nada é gravado).
    * true: são descartados (Reparar). Telefones ilegíveis são sempre descartados e contados.
@@ -323,7 +364,9 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     },
     {
       accept: (h) => {
-        if (!h || !sameVaultHeader(h, a.expected)) return false;
+        if (!h || !sameStoredHeader(h, a.expected)) return false;
+        // Fail-closed: com cofre v4 gravado, só um cabeçalho v4 novo pode substituí-lo (nunca um v2, nunca "no lugar").
+        if (h.version === 4 && (!a.next || a.next.header.version !== 4)) return false;
         try {
           a.beforeCommit?.();
         } catch (e) {

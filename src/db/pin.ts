@@ -1,7 +1,9 @@
 import { UserError } from '../errors';
-import { openVault, WrongPinError, type VaultHeader, type VaultKeys } from '../crypto/vault';
+import { openVaultLock } from '../crypto/locks';
+import { openVault, WrongPinError, type VaultKeys } from '../crypto/vault';
 import { browserCoordinator, type TabCoordinator } from './coordination';
-import { lockoutDelayMs, readLockout, readVaultHeader, writeLockout, type Db, type LockoutState } from './database';
+import { lockoutDelayMs, readLockout, writeLockout, type Db, type LockoutState } from './database';
+import { assertNotDowngraded, readStoredHeader, type StoredVaultHeader } from './vault-header';
 
 export type PinAttempt =
   | { ok: true; key: VaultKeys }
@@ -16,18 +18,51 @@ function serialized<T>(db: Db, task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+// A fechadura que abriu fica amarrada às chaves devolvidas (opaco: só `Session.open` e a migração leem/gravam).
+const openedLocks = new WeakMap<object, number>();
+
+function bindOpenedLock<K extends object>(keys: K, lock: number): K {
+  if (openedLocks.has(keys)) throw new Error('Chaves já amarradas a uma fechadura.');
+  openedLocks.set(keys, lock);
+  return keys;
+}
+
+/** Só para a migração (ID-057d) e a criação do cofre: amarra as chaves à fechadura nº 0. Recusa reamarrar. */
+export function bindSharedLock<K extends object>(keys: K): K {
+  return bindOpenedLock(keys, 0);
+}
+
+/** Fechadura que abriu estas chaves (v4), ou undefined se as chaves não vieram de um desbloqueio por fechadura. */
+export function openedLockOf(keys: object): number | undefined {
+  return openedLocks.get(keys);
+}
+
+export interface AttemptOptions {
+  /** Número da fechadura (cofre v4). Ignorado no v1/v2. Padrão 0. */
+  lock?: number;
+}
+
 /**
  * Confere o PIN contra o cabeçalho gravado, com bloqueio progressivo persistido.
  * A falha é gravada ANTES de derivar a chave (pessimista) e zerada se o PIN estiver certo.
  * Durante o bloqueio não deriva a chave nem soma falha.
+ * Cofre v4 (fechaduras): `opts.lock` é o número da fechadura (padrão 0). O bloqueio continua GLOBAL (um contador por cofre).
  */
 export async function attemptPin(
   db: Db,
   pin: string,
   now: () => number = Date.now,
   coord: TabCoordinator = browserCoordinator(),
+  opts: AttemptOptions = {},
 ): Promise<PinAttempt> {
-  const r = await attemptWith(db, pin, openVault, now, coord);
+  const r = await attemptWith(
+    db,
+    pin,
+    async (p, h, lock) => (h.version === 4 ? bindOpenedLock(await openVaultLock(h, lock, p), lock) : openVault(p, h)),
+    now,
+    coord,
+    opts,
+  );
   return r.ok ? { ok: true, key: r.value } : r;
 }
 
@@ -38,20 +73,20 @@ export async function attemptPin(
 export async function attemptWith<T>(
   db: Db,
   pin: string,
-  open: (pin: string, header: VaultHeader) => Promise<T>,
+  open: (pin: string, header: StoredVaultHeader, lock: number) => Promise<T>,
   now: () => number = Date.now,
   coord: TabCoordinator = browserCoordinator(),
+  opts: AttemptOptions = {},
 ): Promise<{ ok: true; value: T } | Exclude<PinAttempt, { ok: true }>> {
   // Só a reserva (ler/gravar bloqueio) fica na trava entre abas; o PBKDF2 roda fora dela.
   const reserved = await serialized(db, () => coord.withWriteLock(async () => {
     const state = await readLockout(db);
     if (state.lockedUntil > now()) return { locked: true as const, lockedUntil: state.lockedUntil };
-    const header = await readVaultHeader(db);
+    // Cabeçalho v4 inválido (VaultTamperedError), versão desconhecida (app mais novo em outra aba) e rebaixamento
+    // para v1/v2 (R3): todos lançam ANTES de gravar a falha, então não contam tentativa.
+    const header = await readStoredHeader(db);
     if (!header) throw new UserError('Dados não encontrados. Feche e abra o app.');
-    // Cabeçalho de versão que este código não conhece (app mais novo em outra aba): não conta tentativa errada.
-    if ((header.version as number) !== 1 && (header.version as number) !== 2) {
-      throw new UserError('O app foi atualizado. Recarregue a página.');
-    }
+    await assertNotDowngraded(db, header);
     const failures = state.failures + 1;
     const lockedUntil = now() + lockoutDelayMs(failures);
     await writeLockout(db, { failures, lockedUntil });
@@ -60,7 +95,7 @@ export async function attemptWith<T>(
   if (reserved.locked) return { ok: false, reason: 'locked', lockedUntil: reserved.lockedUntil };
 
   try {
-    const value = await open(pin, reserved.header);
+    const value = await open(pin, reserved.header, opts.lock ?? 0);
     await resetLockout(db, coord);
     return { ok: true, value };
   } catch (e) {

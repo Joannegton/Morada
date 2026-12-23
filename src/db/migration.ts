@@ -1,7 +1,8 @@
 import { VaultChangedError } from '../errors';
-import { keyOpensHeader, migrateFromV1, sameVaultHeader, type VaultKeys } from '../crypto/vault';
+import { keyOpensHeader, migrateFromV1, type VaultKeys } from '../crypto/vault';
 import { browserCoordinator, type TabCoordinator } from './coordination';
-import { readVaultHeader, type Db, type MigrationBlocked } from './database';
+import type { Db, MigrationBlocked } from './database';
+import { readStoredHeader, sameStoredHeader } from './vault-header';
 import { rekeyAll, UnreadableRecordsError } from './rekey';
 
 /**
@@ -22,9 +23,9 @@ export async function migrateVault(
   keys: VaultKeys,
   coord: TabCoordinator = browserCoordinator(),
 ): Promise<MigrationOutcome> {
-  const header = await readVaultHeader(db);
+  const header = await readStoredHeader(db);
   if (!header) throw new VaultChangedError();
-  if (header.version === 2) {
+  if (header.version !== 1) {
     // Chaves sem `rid` são do v1: outra janela já migrou e esta sessão não vale mais.
     if (!keys.rid) throw new VaultChangedError();
     return { status: 'current', keys };
@@ -35,8 +36,8 @@ export async function migrateVault(
   let outcome: MigrationOutcome;
   try {
     outcome = await coord.withWriteLock(async (): Promise<MigrationOutcome> => {
-      const current = await readVaultHeader(db);
-      if (!current || current.version !== 1 || !sameVaultHeader(current, header) || !(await keyOpensHeader(keys.data, current))) {
+      const current = await readStoredHeader(db);
+      if (!current || current.version !== 1 || !sameStoredHeader(current, header) || !(await keyOpensHeader(keys.data, current))) {
         throw new VaultChangedError();
       }
       const next = await migrateFromV1(keys.data, current);

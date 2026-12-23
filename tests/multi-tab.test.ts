@@ -9,7 +9,8 @@ import {
   type TabCoordinator,
   type VaultChange,
 } from '../src/db/coordination';
-import { DB_VERSION, openDatabase, readLockout, readVaultHeader, watchClose, wipeAll, writeLockout, type Db } from '../src/db/database';
+import { DB_VERSION, openDatabase, readLockout, watchClose, wipeAll, writeLockout, type Db } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { DuplicatePackageError, initializeVault, Session } from '../src/db/session';
 import { attemptPin } from '../src/db/pin';
 import { parseBackup, restoreBackup } from '../src/db/backup';
