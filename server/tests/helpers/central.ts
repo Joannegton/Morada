@@ -111,8 +111,6 @@ async function seedPackage(env: CentralEnv, condoId: string, receivedBy: string 
 const countIn = async (db: Db, condoId: string, sql: string): Promise<number> =>
   withCondo(db, condoId, async (q) => Number((await q.query<{ n: string }>(`SELECT count(*)::text AS n FROM (${sql}) x`)).rows[0]!.n));
 
-/** Tabelas da sincronização antiga (0001-0007), sem RLS: a lista só pode encolher e some no PR 2b. */
-const LEGACY_SYNC_TABLES = ['cli_codes', 'devices', 'records', 'pairings', 'security_events'];
 /** O que o portaria_app consegue ler (sem sessions e access_log). */
 const APP_READABLE = ['condos', 'units', 'signatures', 'packages', 'package_events', 'contacts', 'resident_invites', 'audit_log'];
 
@@ -125,8 +123,7 @@ export const centralScenarios: Scenario[] = [
       const found = await admin.query<{ table_name: string }>(
         `SELECT DISTINCT c.table_name FROM information_schema.columns c JOIN information_schema.tables t
            ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND t.table_type = 'BASE TABLE'
-          WHERE c.table_schema = current_schema() AND c.column_name = 'condo_id' AND c.table_name <> ALL($1)`,
-        [LEGACY_SYNC_TABLES],
+          WHERE c.table_schema = current_schema() AND c.column_name = 'condo_id'`,
       );
       const tables = [...new Set([...found.rows.map((x) => x.table_name), 'condos'])].sort();
       assert.ok(tables.length >= 11, tables.join(','));

@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { makeApi, PASSWORD } from './helpers/api-env.ts';
+
+const login = (e: Awaited<ReturnType<typeof makeApi>>, username: string, password: string) =>
+  e.call('POST', '/api/v1/auth/login', { body: { username, password }, ip: '203.0.113.9' });
+
+test('access_log (S11): desligado, nada é gravado; ligado nos dois lados, grava só logins de conta que existe', async () => {
+  // Desligado na API (ACCESS_LOG=off), mesmo com a chave ligada no banco: nada.
+  const off = await makeApi({ accessLog: false });
+  try {
+    const u = await off.seedUser(await off.seedCondo());
+    await off.sql('UPDATE instance_settings SET access_log = true');
+    await login(off, u.username, PASSWORD);
+    await login(off, u.username, 'Errada senha 1!');
+    assert.equal((await off.sql('SELECT 1 FROM access_log')).length, 0);
+  } finally {
+    await off.close();
+  }
+  // Ligado na API e no banco: login certo e errado de conta existente; inexistente não grava (não há usuário).
+  const on = await makeApi({ accessLog: true });
+  try {
+    const condo = await on.seedCondo();
+    const u = await on.seedUser(condo);
+    await login(on, u.username, 'Errada senha 1!');
+    assert.equal((await on.sql('SELECT 1 FROM access_log')).length, 0, 'API ligada, banco desligado: nada');
+    await on.sql('UPDATE instance_settings SET access_log = true');
+    await login(on, u.username, 'Errada senha 1!');
+    await login(on, 'fantasma.sumido', 'Errada senha 1!');
+    await login(on, u.username, PASSWORD);
+    const rows = await on.sql<{ ok: boolean; ip: string; user_id: string }>('SELECT ok, ip, user_id FROM access_log ORDER BY id');
+    assert.deepEqual(rows.map((r) => r.ok), [false, true]);
+    assert.ok(rows.every((r) => r.user_id === u.id && r.ip === '203.0.113.9'));
+    // Troca de senha não é login: não grava.
+    const { cookie } = await on.login(u.username, PASSWORD, '198.51.100.4');
+    const before = (await on.sql('SELECT 1 FROM access_log')).length;
+    await on.call('POST', '/api/v1/auth/password', { cookie, body: { current: PASSWORD, next: 'Violeta rosa 77?' }, ip: '198.51.100.4' });
+    assert.equal((await on.sql('SELECT 1 FROM access_log')).length, before);
+  } finally {
+    await on.close();
+  }
+});

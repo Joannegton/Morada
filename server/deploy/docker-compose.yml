@@ -1,7 +1,7 @@
 # Entrega no servidor caseiro (ID-027 + ID-041). Guia completo: ../README.md ("Operação").
 # Uso: sh gerar-segredos.sh && cp env.example .env && docker compose up -d --build
 #
-# Só o Caddy publica porta (80 e 443). A API, o banco e o listener administrativo (ADMIN_PORT) não são publicados.
+# Só o Caddy publica porta (80 e 443). A API e o banco não são publicados.
 # Todas as imagens estão fixadas por digest (para atualizar, veja "Atualização das imagens" no README do servidor).
 services:
   db:
@@ -112,23 +112,17 @@ services:
       DATABASE_URL: postgres://portaria_app@db:5432/portaria
       DATABASE_PASSWORD_FILE: /run/secrets/app_password
       PORT: "8080"
-      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      # Mesma origem do app (sem CORS): o CSRF exige Origin igual a esta (S8). Obrigatória.
+      APP_ORIGIN: ${APP_ORIGIN:?defina APP_ORIGIN no .env (https://seu.dominio)}
+      # S11: grava o IP dos logins no access_log. Desligado até a confirmação jurídica (Marco Civil, art. 15).
+      ACCESS_LOG: ${ACCESS_LOG:-off}
       # O Caddy é a única entrada: o IP do cliente vem do último item do X-Forwarded-For, e só se o socket for da rede proxy.
+      # Obrigatório com APP_ORIGIN https (a API não sobe sem ele, S4).
       TRUST_PROXY: ${TRUST_PROXY-caddy}
       TRUST_PROXY_FROM: ${TRUST_PROXY_FROM:-172.29.41.0/24}
-      JOURNAL_DIR: /journal
-      # Listener administrativo (CLI `reset-recovery`): só 127.0.0.1 dentro do container, NÃO publicado em "ports".
-      # O segredo é gerado a cada subida e fica em ADMIN_SECRET_PATH (tmpfs, 0600), fora do volume do diário.
-      # A API é instância única (escritor único do diário): não escale. A garantia é o advisory lock (writer-lock.ts),
-      # não a porta fechada.
-      ADMIN_PORT: "8788"
-      ADMIN_SECRET_PATH: /tmp/portaria-admin.secret
     read_only: true
     tmpfs:
       - /tmp
-    volumes:
-      # Diário de segurança: fora do volume do Postgres e fora dos dumps (4.2).
-      - journal:/journal
     cap_drop:
       - ALL
     security_opt: ["no-new-privileges:true"]
@@ -170,7 +164,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-    # Usuário comum (uid 1001, próprio: não é o dono de secrets/, backups/ nem do diário; ver caddy/Dockerfile): sem capabilities; as portas baixas vêm do sysctl.
+    # Usuário comum (uid 1001, próprio: não é o dono de secrets/ nem de backups/; ver caddy/Dockerfile): sem capabilities; as portas baixas vêm do sysctl.
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     cap_drop:
@@ -184,15 +178,14 @@ services:
     mem_limit: 256m
     pids_limit: 200
 
-  # Dump diário (pg_dump -Fc) com rotação de 7 diários + 4 semanais, e cópia do diário ao lado de cada dump.
+  # Dump diário (pg_dump -Fc) com rotação de 7 diários + 4 semanais.
   # Só lê: papel portaria_backup (só SELECT no schema public). Sem internet (só a rede backend).
   backup:
     build:
       context: ./backup
     image: portaria-backup:local
     restart: unless-stopped
-    # Mesmo uid do `node` da API: é o dono do diário (diretório 0700, arquivo 0600) e precisa lê-lo. O diretório
-    # BACKUP_DIR no host precisa ser desse uid, com modo 0700 (gerar-segredos.sh cria).
+    # uid 1000 (o mesmo do `node` da API). O diretório BACKUP_DIR no host precisa ser desse uid, com modo 0700 (gerar-segredos.sh cria).
     user: "1000:1000"
     depends_on:
       db:
@@ -203,8 +196,6 @@ services:
       BACKUP_HOUR: ${BACKUP_HOUR:-3}
     volumes:
       - ${BACKUP_DIR:-./backups}:/backups
-      # Só leitura: o backup nunca escreve no diário (só a API escreve).
-      - journal:/journal:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -227,37 +218,6 @@ services:
       # Docker Engine 25+: checa a cada 10 s durante o start_period (o `up --wait` não espera a primeira hora).
       start_interval: 10s
 
-  # Opcional (profile "offsite"): copia o diário de hora em hora para outra máquina (rsync por SSH, chave restrita).
-  # Sem acesso ao banco, sem segredo do banco: só o diário (somente leitura) e a chave SSH.
-  # Ligar: JOURNAL_RSYNC_TARGET no .env e `docker compose --profile offsite up -d --build`.
-  journal-offsite:
-    profiles: ["offsite"]
-    build:
-      context: ./backup
-    image: portaria-backup:local
-    command: ["backup.sh", "offsite-loop"]
-    restart: unless-stopped
-    user: "1000:1000"
-    networks: [edge]
-    secrets: [backup_ssh_key, backup_known_hosts]
-    environment:
-      JOURNAL_RSYNC_TARGET: ${JOURNAL_RSYNC_TARGET:-}
-    volumes:
-      - journal:/journal:ro
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt: ["no-new-privileges:true"]
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    mem_limit: 128m
-    pids_limit: 100
-
 networks:
   # Só db + api + backup, sem saída.
   backend:
@@ -268,7 +228,7 @@ networks:
     ipam:
       config:
         - subnet: 172.29.41.0/24
-  # Única com saída para a internet e portas publicadas (só o Caddy e, se ligado, o journal-offsite).
+  # Única com saída para a internet e portas publicadas (só o Caddy).
   edge: {}
 
 secrets:
@@ -283,15 +243,8 @@ secrets:
   # Só o `db` (initdb) e, no PR 2c, o contêiner `support`. Nunca o `api` (S2).
   maint_password:
     file: ./secrets/maint_password
-  # Opcionais: arquivos vazios por padrão (gerar-segredos.sh cria). Só o profile "offsite" os usa.
-  backup_ssh_key:
-    file: ./secrets/backup_ssh_key
-  backup_known_hosts:
-    file: ./secrets/backup_known_hosts
 
 volumes:
   pgdata:
-  # Diário de segurança: volume próprio, fora do pgdata e dos dumps. Montado com escrita só na api.
-  journal:
   caddy_data:
   caddy_config:

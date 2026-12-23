@@ -25,16 +25,16 @@ test('adaptador pg: migrations, idempotência, rollback e lock entre instâncias
 
     // Duas instâncias subindo ao mesmo tempo: o esquema é aplicado uma única vez.
     const [r1, r2] = await Promise.all([runMigrations(a, REAL_DIR), runMigrations(b, REAL_DIR)]);
-    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert.deepEqual(await runMigrations(a, REAL_DIR), []);
 
     await assert.rejects(
       a.transaction(async (tx) => {
-        await tx.query("INSERT INTO cli_codes (code_hash, purpose, expires_at) VALUES (decode(repeat('01', 32), 'hex'), 'enroll', now())");
+        await tx.query("INSERT INTO login_failures (username, ip_prefix) VALUES ('rollback', '10.0.0.0/24')");
         throw new Error('falha');
       }),
     );
-    const n = await a.query('SELECT 1 FROM cli_codes');
+    const n = await a.query("SELECT 1 FROM login_failures WHERE username = 'rollback'");
     assert.equal(n.rows.length, 0);
   } finally {
     await a.close();
@@ -75,29 +75,18 @@ test('pool: statement_timeout derruba consulta lenta e a conexão continua utili
   }
 });
 
-test('papel portaria_app: usa as tabelas, mas não consegue DDL nem criar papéis/bancos', { skip: skip || (!appUrl && 'TEST_APP_DATABASE_URL não definida') }, async () => {
+test('papel portaria_app: não consegue DDL, criar papéis/bancos nem mexer no controle de migrations', { skip: skip || (!appUrl && 'TEST_APP_DATABASE_URL não definida') }, async () => {
   const owner = createPgDb(url!);
   const app = createPgDb(appUrl!);
   try {
     await owner.exec(RESET);
     await runMigrations(owner, REAL_DIR);
 
-    // Tabelas criadas pelo dono depois do GRANT já saem com os privilégios padrão.
-    await app.query("INSERT INTO cli_codes (code_hash, purpose, expires_at) VALUES (decode(repeat('01', 32), 'hex'), 'enroll', now())");
-    await app.query('UPDATE cli_codes SET used = true');
-    assert.equal((await app.query('SELECT 1 FROM cli_codes')).rows.length, 1);
-    await app.query("INSERT INTO sync_condos (id, key_id) VALUES (gen_random_uuid(), decode(repeat('00', 16), 'hex'))");
-    await app.query("INSERT INTO security_events (condo_id, type) SELECT id, 'device-added' FROM sync_condos"); // usa a sequence
-    await app.query('DELETE FROM cli_codes');
-    // A API não reescreve eventos de segurança nem mexe em schema_migrations.
-    await assert.rejects(app.query("UPDATE security_events SET via_recovery = true"), /permission denied/);
-    await assert.rejects(app.query('DELETE FROM security_events'), /permission denied/);
     await assert.rejects(app.query('SELECT 1 FROM schema_migrations'), /permission denied/);
-
     await assert.rejects(app.query('CREATE TABLE intruso (x int)'), /permission denied/);
-    await assert.rejects(app.query('DROP TABLE records'), /must be owner|permission denied/);
-    await assert.rejects(app.query('ALTER TABLE records ADD COLUMN x int'), /must be owner|permission denied/);
-    await assert.rejects(app.query('TRUNCATE records'), /permission denied/);
+    await assert.rejects(app.query('DROP TABLE users'), /must be owner|permission denied/);
+    await assert.rejects(app.query('ALTER TABLE users ADD COLUMN x int'), /must be owner|permission denied/);
+    await assert.rejects(app.query('TRUNCATE users'), /permission denied/);
     await assert.rejects(app.query('CREATE ROLE intruso'), /permission denied/);
     await assert.rejects(app.query('CREATE DATABASE intruso'), /permission denied/);
     await assert.rejects(app.query('CREATE SCHEMA intruso'), /permission denied/);

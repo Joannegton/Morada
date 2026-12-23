@@ -23,7 +23,7 @@ function service(name: string): string {
   return m[1]!;
 }
 
-test('compose: só o Caddy publica porta; a API e o ADMIN_PORT não', () => {
+test('compose: só o Caddy publica porta; a API não, e não há mais porta administrativa', () => {
   const published = [...compose.matchAll(/^\s+- "?((?:\d{1,3}(?:\.\d{1,3}){3}:)?\d+:\d+(?:\/udp)?)"?\s*$/gm)].map((m) => m[1]);
   assert.deepEqual(published, ['80:80', '443:443', '443:443/udp']);
   assert.doesNotMatch(service('api'), /^\s+ports:/m);
@@ -39,7 +39,9 @@ test('compose: só o Caddy publica porta; a API e o ADMIN_PORT não', () => {
   assert.match(service('backup'), /start_interval: 10s/);
   assert.match(service('db'), /- "log_line_prefix=%m \[%p\] "/);
   assert.match(compose, /TRUST_PROXY: \$\{TRUST_PROXY-caddy\}/);
-  assert.match(service('api'), /ADMIN_SECRET_PATH: \/tmp\/portaria-admin\.secret/);
+  assert.doesNotMatch(compose, /ADMIN_PORT|ADMIN_SECRET_PATH|CORS_ORIGIN|JOURNAL_DIR/);
+  assert.match(service('api'), /APP_ORIGIN: \$\{APP_ORIGIN:\?/);
+  assert.match(service('api'), /ACCESS_LOG: \$\{ACCESS_LOG:-off\}/);
   assert.match(service('api'), /tmpfs:\n\s+- \/tmp/);
   // A API não tem rede com saída: só `backend` e `proxy`, ambas internas.
   assert.match(service('api'), /networks: \[backend, proxy\]/);
@@ -69,10 +71,11 @@ test('Postgres sem IP, SQL nem tempos nos logs; WAL arquivado desligado', () => 
   assert.doesNotMatch(caddyfile, /^\s*log\s*\{[^}]*output file/m);
 });
 
-test('Caddy: corpo de 4 MiB, HSTS, só /healthz e /v1/*', () => {
+test('Caddy: corpo de 4 MiB, HSTS, só /healthz e /api/* (sem /v1 nem porta administrativa)', () => {
   assert.match(caddyfile, /request_body \{\s*max_size 4MiB\s*\}/);
   assert.match(caddyfile, /Strict-Transport-Security/);
-  assert.match(caddyfile, /@api path \/healthz \/v1\/\*/);
+  assert.match(caddyfile, /@api path \/healthz \/api\/\*/);
+  assert.doesNotMatch(caddyfile, /\/v1/);
   assert.match(caddyfile, /reverse_proxy api:8080/);
   assert.doesNotMatch(caddyfile, /8788/);
   assert.match(caddyfile, /^\s*admin off$/m);
@@ -80,17 +83,16 @@ test('Caddy: corpo de 4 MiB, HSTS, só /healthz e /v1/*', () => {
   assert.match(caddyfile, /header_up -CF-Connecting-IP/);
 });
 
-test('diário: volume próprio, só a API escreve (backup e offsite só leem)', () => {
-  assert.match(service('api'), /- journal:\/journal\n/);
-  assert.match(service('backup'), /- journal:\/journal:ro\n/);
-  assert.match(service('journal-offsite'), /- journal:\/journal:ro\n/);
-  assert.doesNotMatch(service('journal-offsite'), /backup_password/, 'a cópia externa não tem a senha do banco');
-  assert.doesNotMatch(service('journal-offsite'), /networks: \[[^\]]*backend/);
-  assert.match(read('../Dockerfile'), /mkdir -m 0700 \/journal/);
-  assert.match(read('../src/journal.ts'), /open\(path, 'a', 0o600\)/);
+test('sem restos do sync antigo: sem diário, offsite, CLI antiga nem listener administrativo', () => {
+  assert.doesNotMatch(compose, /journal|offsite|JOURNAL|backup_ssh_key|backup_known_hosts/);
+  assert.doesNotMatch(read('env.example'), /JOURNAL/);
+  assert.doesNotMatch(read('../Dockerfile'), /journal/);
+  assert.doesNotMatch(read('backup/backup.sh'), /journal|offsite|rsync/i);
+  assert.doesNotMatch(read('restore.sh'), /cli\.ts|restore-journal|diario|diário/);
+  for (const f of ['journal', 'admin-server', 'admin', 'cli', 'restore', 'writer-lock', 'sync']) assert.ok(!existsSync(join(deploy, `../src/${f}.ts`)), f);
 });
 
-test('scripts: umask 077, restore confere a cadeia antes do pg_restore, e restaura numa transação', () => {
+test('scripts: umask 077, restore confere o SHA-256 antes de tudo e restaura numa transação', () => {
   for (const f of ['backup/backup.sh', 'restore.sh', 'gerar-segredos.sh']) assert.match(read(f), /^umask 077$/m, f);
   const restore = read('restore.sh');
   const at = (t: string): number => {
@@ -98,13 +100,9 @@ test('scripts: umask 077, restore confere a cadeia antes do pg_restore, e restau
     assert.ok(i >= 0, t);
     return i;
   };
-  assert.equal(restore.match(/^ {2}check_chain$/gm)?.length, 2, 'a cadeia é conferida antes e depois do stop api');
-  assert.ok(at('\n  check_chain\n') < at('$compose stop api'));
-  assert.ok(at('$compose stop api') < restore.lastIndexOf('\n  check_chain\n'));
-  assert.ok(restore.lastIndexOf('\n  check_chain\n') < at('cli restore-journal --mark-pending'));
-  assert.ok(at('cli restore-journal --mark-pending') < at('exec -T db sh -c'));
+  assert.ok(at('sha256sum <"$dump"') < at('$compose stop api'));
+  assert.ok(at('$compose stop api') < at('exec -T db sh -c'));
   assert.ok(at('exec -T db sh -c') < at('run --rm --no-deps -T api-migrate'));
-  assert.ok(at('run --rm --no-deps -T api-migrate') < at('cli restore-journal --sem-diario'));
   assert.ok(at('pending=1') < at('exec -T db sh -c') && at('exec -T db sh -c') < restore.lastIndexOf('pending=0'));
   assert.match(restore, /NÃO suba a API/);
   assert.match(restore, /-U portaria_owner/);
@@ -139,7 +137,7 @@ test('shellcheck nos scripts (se estiver instalado)', { skip: !hasShellcheck }, 
   }
 });
 
-test('backup.sh dump: pg_dump fake, permissões 0700/0600, cópia do diário e rotação 7 + 4', { skip: !hasSh }, () => {
+test('backup.sh dump: pg_dump fake, permissões 0700/0600 e rotação 7 + 4', { skip: !hasSh }, () => {
   const root = mkdtempSync(join(tmpdir(), 'portaria-backup-'));
   dirs.push(root);
   const bin = join(root, 'bin');
@@ -152,16 +150,12 @@ test('backup.sh dump: pg_dump fake, permissões 0700/0600, cópia do diário e r
     '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -f) shift; echo dump > "$1";; esac; shift; done\n[ -f "$PGPASSFILE" ] || exit 1\n',
     { mode: 0o755 },
   );
-  const journal = join(root, 'security.log');
-  writeFileSync(journal, '{"seq":1}\n');
   const password = join(root, 'pw');
   writeFileSync(password, 'senha-de-teste-123456');
-  // Já existem 9 diários, 6 semanais, 9 cópias diárias e 6 semanais do diário (nomes com carimbo antigo).
+  // Já existem 9 diários e 6 semanais (nomes com carimbo antigo).
   for (const [sub, prefix, ext, n] of [
     ['daily', 'portaria', 'dump', 9],
     ['weekly', 'portaria', 'dump', 6],
-    ['journal-daily', 'security', 'log', 9],
-    ['journal-weekly', 'security', 'log', 6],
   ] as const) {
     mkdirSync(join(out, sub), { recursive: true });
     for (let i = 1; i <= n; i++) writeFileSync(join(out, sub, `${prefix}-2020010${i}-000000.${ext}`), 'velho');
@@ -181,7 +175,6 @@ test('backup.sh dump: pg_dump fake, permissões 0700/0600, cópia do diário e r
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
         BACKUP_DIR: out,
-        JOURNAL_FILE: journal,
         BACKUP_PASSWORD_FILE: password,
         TMPDIR: join(root, 'tmp'),
         ...extra,
@@ -193,18 +186,16 @@ test('backup.sh dump: pg_dump fake, permissões 0700/0600, cópia do diário e r
   const names = (sub: string) => readdirSync(join(out, sub)).filter((f) => !f.endsWith('.sha256')).sort();
   assert.equal(names('daily').length, 7);
   assert.equal(names('weekly').length, 4);
-  assert.equal(names('journal-daily').length, 7);
-  assert.equal(names('journal-weekly').length, 4);
   assert.ok(names('daily').at(-1)!.startsWith(`portaria-${new Date().getUTCFullYear()}`), 'o dump novo é o mais recente e fica');
   assert.ok(!existsSync(oldPre) && existsSync(newPre), 'pre-restauracao antigo podado');
   assert.ok(!existsSync(join(root, 'tmp', '.pgpass')), '.pgpass removido');
   assert.ok(existsSync(join(root, 'tmp', 'ultimo-dump-ok')));
   if (process.platform !== 'win32') {
-    for (const sub of ['', 'daily', 'weekly', 'journal-daily', 'journal-weekly']) {
+    for (const sub of ['', 'daily', 'weekly']) {
       const d = join(out, sub);
       if (sub) assert.equal(statSync(d).mode & 0o777, 0o700, sub);
       for (const f of readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile())) {
-        if (f.name.startsWith('portaria-2020') || f.name.startsWith('security-2020')) continue; // criados pelo próprio teste
+        if (f.name.startsWith('portaria-2020')) continue; // criados pelo próprio teste
         assert.equal(statSync(join(d, f.name)).mode & 0o777, 0o600, `${sub}/${f.name}`);
       }
     }
@@ -231,14 +222,11 @@ test('backup.sh dump: falha no cp ou no mv não marca ok; .dump.tmp órfão é l
     writeFileSync(join(out, 'daily', 'portaria-2020-orfao.dump.tmp'), 'parcial');
     writeFileSync(join(bin, 'pg_dump'), '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -f) shift; echo dump > "$1";; esac; shift; done\n', { mode: 0o755 });
     if (failing !== 'none') writeFileSync(join(bin, failing), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    // O fake de mv só falha para o dump; o do cp falha sempre (a cópia do diário é o primeiro cp).
-    const journal = join(root, 'security.log');
-    writeFileSync(journal, '{"seq":1}\n');
     const password = join(root, 'pw');
     writeFileSync(password, 'senha-de-teste-123456');
     const r = spawnSync('sh', [join(deploy, 'backup/backup.sh'), 'dump'], {
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BACKUP_DIR: out, JOURNAL_FILE: journal, BACKUP_PASSWORD_FILE: password, TMPDIR: join(root, 'tmp') },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BACKUP_DIR: out, BACKUP_PASSWORD_FILE: password, TMPDIR: join(root, 'tmp'), ...(failing === 'cp' ? { BACKUP_DOW: '7' } : {}) },
     });
     const marked = existsSync(join(root, 'tmp', 'ultimo-dump-ok'));
     if (failing === 'none') {

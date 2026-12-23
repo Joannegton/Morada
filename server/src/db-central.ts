@@ -87,6 +87,8 @@ export interface FailResult {
 /** Todos os parâmetros `ipPrefix` (/24 ou /64) são obrigatórios e não vazios: o banco recusa de outro jeito. */
 export interface Central {
   withCondo<T>(condoId: string, fn: (q: Queryable) => Promise<T>): Promise<T>;
+  /** `SELECT 1`, para o /healthz. */
+  ping(): Promise<void>;
   auth: {
     login(username: string, ipPrefix: string): Promise<LoginRow | null>;
     /** Trava do par (usuário digitado, prefixo), também para usuário que não existe. */
@@ -106,6 +108,9 @@ export function createCentral(db: Db): Central {
   const bytes = (b: Uint8Array) => Buffer.from(b);
   return {
     withCondo: (condoId, fn) => withCondo(db, condoId, fn),
+    async ping() {
+      await db.query('SELECT 1');
+    },
     auth: {
       async login(username, ipPrefix) {
         const r = await db.query<LoginRow>('SELECT * FROM auth_login($1, $2)', [username, ipPrefix]);

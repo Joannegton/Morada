@@ -6,14 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 // S2: a única via de consulta das rotas é `withCondo` (src/db-central.ts). Chamada solta de `.query(`, `.exec(` ou
 // `.transaction(` (inclusive com genérico, `db.query<T>(`, quebra de linha, `db['query']` e desestruturação
-// `{ query } = db`) só é aceita na camada de banco (src/db*.ts, src/migrate.ts) e nos arquivos da sincronização antiga
-// abaixo, que o PR 2b apaga. A lista só pode encolher: arquivo novo (em qualquer subpasta de src/) com chamada solta falha.
+// `{ query } = db`) só é aceita na camada de banco (src/db*.ts, src/migrate.ts). Arquivo novo (em qualquer subpasta de src/) com chamada solta falha.
 const SRC = fileURLToPath(new URL('../src', import.meta.url));
 const DB_LAYER = /^(db(-[a-z]+)?|migrate)\.ts$/;
-const LEGACY_SYNC = new Set([
-  'admin.ts', 'admin-server.ts', 'app.ts', 'auth.ts', 'codes.ts', 'condo.ts', 'devices.ts', 'journal.ts', 'limits.ts',
-  'pairing.ts', 'ratelimit.ts', 'recovery.ts', 'restore.ts', 'rotation.ts', 'routes.ts', 'sync.ts', 'util.ts', 'writer-lock.ts',
-]);
 export const RAW_CALL = /\.\s*(query|exec|transaction)\s*(<[^()]*>)?\s*\(|\[\s*['"`](query|exec|transaction)['"`]\s*\]|\{[^{}]*\b(query|exec|transaction)\b[^{}]*\}\s*=\s*[\w.]+/;
 
 const files = (): string[] => readdirSync(SRC, { recursive: true, encoding: 'utf8' }).map((f) => f.replaceAll('\\', '/')).filter((f) => f.endsWith('.ts'));
@@ -28,13 +23,8 @@ test('o detector pega as formas de chamada solta', () => {
 
 test('consulta ao banco só por withCondo/auth_*: sem query solta fora de db*.ts', () => {
   const all = files();
-  const offenders = all.filter((f) => !(DB_LAYER.test(f) || LEGACY_SYNC.has(f)) && RAW_CALL.test(read(f)));
+  const offenders = all.filter((f) => !DB_LAYER.test(f) && RAW_CALL.test(read(f)));
   assert.deepEqual(offenders, [], 'use withCondo (src/db-central.ts) em vez de db.query/pool.query');
-  // Entrada velha na lista que já não existe ou já não consulta: tire da lista.
-  for (const f of LEGACY_SYNC) {
-    assert.ok(all.includes(f), `${f} saiu: remova da lista`);
-    assert.ok(RAW_CALL.test(read(f)), `${f} não consulta mais: remova da lista`);
-  }
 });
 
 test('withCondo é a única que define app.condo_id', () => {
