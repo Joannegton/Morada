@@ -650,8 +650,9 @@ function clearAndPut(
 ): void {
   const meta = tx.objectStore('meta');
   if (keepLockout) {
-    // Tudo do meta, menos o bloqueio; 'vault' e 'vault-epoch' caem na faixa e são regravados logo abaixo.
-    add(meta.delete(IDBKeyRange.upperBound('lockout', true)));
+    // Tudo do meta, menos os bloqueios ('approval-lockout' < 'lockout'); 'vault' e 'vault-epoch' caem na faixa e são regravados logo abaixo.
+    add(meta.delete(IDBKeyRange.upperBound('approval-lockout', true)));
+    add(meta.delete(IDBKeyRange.bound('approval-lockout', 'lockout', true, true)));
     add(meta.delete(IDBKeyRange.lowerBound('lockout', true)));
   } else {
     add(meta.clear()); // inclui `sync-config`: a sincronização do aparelho é desligada

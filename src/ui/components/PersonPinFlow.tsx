@@ -8,6 +8,7 @@ import { UserError } from '../../errors';
 import { useNotify } from '../common';
 import { setEntryNotice } from '../entry-notice';
 import { ConfirmWithPin } from './ConfirmWithPin';
+import { HandoverDialog } from './HandoverDialog';
 import { KeyChangeOption, ProgressStatus } from './KeyChangeOption';
 import { PasswordField, SAVE_PASSWORD_HINT } from './LoginFields';
 
@@ -46,12 +47,11 @@ export function PersonPinFlow({ session, person, reset, onCancel, onLock }: { se
 }
 
 /**
- * Passo 2: `<dialog>` nativo com `showModal()` (fundo inerte, foco preso). Esc cancela. Qualquer saída bloqueia a sessão (`finish`);
+ * Passo 2: `HandoverDialog` (`<dialog>` modal, fundo inerte, foco preso). Esc cancela. Qualquer saída bloqueia a sessão (`finish`);
  * se o componente sumir sem `finish` (falha segura), bloqueia ao desmontar: a senha do administrador não fica numa tela aberta.
  */
 function Handover({ session, person, reset, adminPw, onLock }: { session: Session; person: StaffRecord; reset: boolean; adminPw: string; onLock: () => void }) {
   const notify = useNotify();
-  const dialog = useRef<HTMLDialogElement>(null);
   const finished = useRef(false);
   const lockRef = useRef(onLock);
   lockRef.current = onLock;
@@ -71,9 +71,7 @@ function Handover({ session, person, reset, adminPw, onLock }: { session: Sessio
   const rule = admin ? 'Mínimo de 12 caracteres. Frase longa também vale.' : 'Mínimo de 8 caracteres (10 se for só números). Frase longa também vale.';
 
   useEffect(() => {
-    const d = dialog.current;
-    if (d && !d.open) d.showModal();
-    pwRef.current?.focus();
+    pwRef.current?.focus(); // depois do showModal do HandoverDialog (o efeito do filho roda antes)
     return () => {
       if (!finished.current) {
         finished.current = true;
@@ -115,65 +113,50 @@ function Handover({ session, person, reset, adminPw, onLock }: { session: Sessio
   };
 
   return (
-    <dialog
-      ref={dialog}
-      class="handover"
-      aria-labelledby="handover-title"
-      data-testid="fluxo-senha"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) finish('Cancelado. Devolva o celular ao síndico.');
-      }}
+    <HandoverDialog
+      title={`Entregue o celular a ${person.name}`}
+      testId="fluxo-senha"
+      busy={busy}
+      error={error}
+      progress={progress}
+      describedBy="senha-regra"
+      onCancel={() => finish('Cancelado. Devolva o celular ao síndico.')}
+      submit={{ label: reset ? 'Redefinir senha' : 'Criar senha', disabled: busy || !pw || !pw2 || mismatch, onClick: () => void submit() }}
     >
-      <h2 id="handover-title">Entregue o celular a {person.name}</h2>
       <p>
         {ROLE_LABEL[person.role]}, usuário <strong>{person.username}</strong>. Só {person.name} deve saber a senha.
       </p>
       <p class="warning">{STRONG_PASSWORD_WARNING}</p>
-      <form class="stack" aria-busy={busy} onSubmit={(e) => e.preventDefault()}>
-        <p class="muted" id="senha-regra">
-          {rule}
-        </p>
-        <PasswordField label="Senha nova" value={pw} onInput={setPw} inputRef={pwRef} isNew describedBy="senha-regra" enterKeyHint="next" onEnter={() => pw2Ref.current?.focus()} />
-        <p class="muted" role="status" aria-live="polite" id="senha-faltam">
-          {pw && length < min ? `Faltam ${min - length} caracteres.` : ''}
-        </p>
-        <PasswordField
-          label="Repita a senha nova"
-          value={pw2}
-          onInput={setPw2}
-          inputRef={pw2Ref}
-          isNew
-          invalid={mismatch}
-          enterKeyHint="go"
-          onBlur={() => setRepeatTouched(true)}
-          describedBy="senha-faltam"
-        />
-        {mismatch && (
-          <small class="error" role="alert">
-            As senhas não conferem.
-          </small>
-        )}
-        {!mismatch && ruleProblem && (
-          <small class="error" role="status">
-            {ruleProblem}
-          </small>
-        )}
-        <p class="muted">{SAVE_PASSWORD_HINT}</p>
-        <ProgressStatus text={progress} busy={busy} />
-        {error && (
-          <p class="error" role="alert">
-            {error}
-          </p>
-        )}
-        <button type="submit" class="btn btn--primary" disabled={busy || !pw || !pw2 || mismatch} aria-busy={busy} aria-describedby="senha-regra" onClick={() => void submit()}>
-          {busy ? 'Aguarde…' : reset ? 'Redefinir senha' : 'Criar senha'}
-        </button>
-      </form>
-      <button type="button" class="btn" disabled={busy} onClick={() => finish('Cancelado. Devolva o celular ao síndico.')}>
-        Cancelar
-      </button>
-    </dialog>
+      <p class="muted" id="senha-regra">
+        {rule}
+      </p>
+      <PasswordField label="Senha nova" value={pw} onInput={setPw} inputRef={pwRef} isNew describedBy="senha-regra" enterKeyHint="next" onEnter={() => pw2Ref.current?.focus()} />
+      <p class="muted" role="status" aria-live="polite" id="senha-faltam">
+        {pw && length < min ? `Faltam ${min - length} caracteres.` : ''}
+      </p>
+      <PasswordField
+        label="Repita a senha nova"
+        value={pw2}
+        onInput={setPw2}
+        inputRef={pw2Ref}
+        isNew
+        invalid={mismatch}
+        enterKeyHint="go"
+        onBlur={() => setRepeatTouched(true)}
+        describedBy="senha-faltam"
+      />
+      {mismatch && (
+        <small class="error" role="alert">
+          As senhas não conferem.
+        </small>
+      )}
+      {!mismatch && ruleProblem && (
+        <small class="error" role="status">
+          {ruleProblem}
+        </small>
+      )}
+      <p class="muted">{SAVE_PASSWORD_HINT}</p>
+    </HandoverDialog>
   );
 }
 

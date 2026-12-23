@@ -12,6 +12,7 @@ import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
 import { SindicoPinCard } from '../components/SindicoPinCard';
 import { SharedPinCard } from '../components/SharedPinCard';
+import { ChangeOwnPasswordCard } from '../components/ChangeOwnPasswordCard';
 import { StaffCard } from '../components/StaffCard';
 import { SyncCard } from '../components/SyncCard';
 import { UnitListCard } from '../components/UnitListCard';
@@ -73,6 +74,8 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
       </select>
     </label>
   );
+  // Fechadura pessoal (cofre v4, não a 0 compartilhada): troca a própria senha com a confirmação do síndico (ID-058e).
+  const personal = session.vaultVersion === 4 && session.lockNumber !== 0;
   const now = Date.now();
   const summary = summarize(session.list(), now - summaryDays * 86_400_000, now);
 
@@ -246,23 +249,27 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
         </label>
       </div>
 
-      <div class="card stack">
-        <h3>Trocar senha</h3>
-        <p class="muted" id="rule-hint">{session.lockNumber !== 0 ? 'Mínimo de 12 caracteres (administração). Evite datas e sequências.' : 'Mínimo de 8 caracteres (10 se for só números). Evite datas e sequências.'}</p>
-        <PasswordField label="Nova senha" value={newPin} onInput={setNewPin} describedBy="rule-hint" enterKeyHint="next" />
-        <PasswordField label="Repita a nova senha" value={newPin2} onInput={setNewPin2} describedBy="rule-hint" enterKeyHint="next" />
-        <ConfirmWithPin
-          session={session}
-          label="Trocar senha"
-          ariaLabel="Senha atual para trocar a senha"
-          disabled={!newPin || !newPin2}
-          selfChecking
-          validate={() =>
-            validateNewPassword(newPin, { admin: session.lockNumber !== 0 }) ?? (session.syncEnabled ? syncPinProblem(newPin) : null) ?? (newPin !== newPin2 ? 'As senhas não conferem.' : null)
-          }
-          onConfirmed={changePin}
-        />
-      </div>
+      {personal ? (
+        <ChangeOwnPasswordCard session={session} onLock={onLock} />
+      ) : (
+        <div class="card stack">
+          <h3>Trocar senha</h3>
+          <p class="muted" id="rule-hint">{session.lockNumber !== 0 ? 'Mínimo de 12 caracteres (administração). Evite datas e sequências.' : 'Mínimo de 8 caracteres (10 se for só números). Evite datas e sequências.'}</p>
+          <PasswordField label="Nova senha" value={newPin} onInput={setNewPin} describedBy="rule-hint" enterKeyHint="next" />
+          <PasswordField label="Repita a nova senha" value={newPin2} onInput={setNewPin2} describedBy="rule-hint" enterKeyHint="next" />
+          <ConfirmWithPin
+            session={session}
+            label="Trocar senha"
+            ariaLabel="Senha atual para trocar a senha"
+            disabled={!newPin || !newPin2}
+            selfChecking
+            validate={() =>
+              validateNewPassword(newPin, { admin: session.lockNumber !== 0 }) ?? (session.syncEnabled ? syncPinProblem(newPin) : null) ?? (newPin !== newPin2 ? 'As senhas não conferem.' : null)
+            }
+            onConfirmed={changePin}
+          />
+        </div>
+      )}
 
       <div class="card stack card--danger">
         <h3>Apagar todos os dados</h3>
