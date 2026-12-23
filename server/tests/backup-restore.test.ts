@@ -16,7 +16,9 @@ import { after, test } from 'node:test';
 const server = fileURLToPath(new URL('../', import.meta.url));
 const has = (cmd: string, arg = '--version'): boolean => spawnSync(cmd, [arg]).status === 0;
 const urls = ['TEST_ADMIN_DATABASE_URL', 'TEST_DATABASE_URL', 'TEST_APP_DATABASE_URL', 'TEST_MAINT_DATABASE_URL', 'TEST_BACKUP_DATABASE_URL'].map((k) => process.env[k]);
-const ready = urls.every(Boolean) && has('age') && has('age-keygen') && has('pg_dump') && has('pg_restore') && has('psql') && spawnSync('sh', ['-c', 'true']).status === 0;
+const ready = urls.every(Boolean) && has('age') && has('age-keygen') && has('pg_dump') && has('pg_restore') && has('psql') && spawnSync('ssh-keygen', ['-?']).error === undefined && spawnSync('sh', ['-c', 'true']).status === 0;
+// No CI (CI=true) a falta de ferramenta ou de URL é FALHA, não pulo: o teste de restauração não pode sumir em silêncio.
+const skip = ready || process.env.CI === 'true' ? false : 'precisa de age, pg_dump/pg_restore/psql, ssh-keygen e TEST_*_DATABASE_URL';
 
 const dirs: string[] = [];
 const dbs: string[] = [];
@@ -63,13 +65,14 @@ function newDb(name: string): void {
   assert.equal(r.status, 0, r.stderr);
 }
 
-test('teste de restauração (S19): backup.sh cifrado com age -> restauração num banco limpo com a chave privada -> dados conferem', { skip: !ready }, () => {
+test('teste de restauração (S19): backup.sh cifrado com age -> restauração num banco limpo com a chave privada -> dados conferem', { skip }, () => {
+  assert.ok(ready, 'CI: age, pg_dump/pg_restore/psql (17), ssh-keygen e as TEST_*_DATABASE_URL são obrigatórios');
   const stamp = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
   const src = `bk_src_${stamp}`;
   const dst = `bk_dst_${stamp}`;
   const root = mkdtempSync(join(tmpdir(), 'portaria-restauracao-'));
   dirs.push(root);
-  const [admin, owner, , , backup] = urls as string[];
+  const [admin, owner, app, , backup] = urls as string[];
 
   // Banco de origem: migrations reais + dados.
   newDb(src);
@@ -88,6 +91,11 @@ test('teste de restauração (S19): backup.sh cifrado com age -> restauração n
   });
   const recipients = join(root, 'age-recipients.txt');
   writeFileSync(recipients, keys.map((k) => k.pub).join('\n') + '\n');
+  // Chave de assinatura dos .sha256 (a que o gerar-segredos.sh cria) e o allowed_signers que o restore.sh confere.
+  const signKey = join(root, 'sign-key');
+  assert.equal(spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'teste', '-f', signKey]).status, 0);
+  const signers = join(root, 'allowed_signers');
+  writeFileSync(signers, `backup ${readFileSync(`${signKey}.pub`, 'utf8')}`);
   const pwFile = join(root, 'backup-pw');
   const b = conn(backup!);
   writeFileSync(pwFile, b.password);
@@ -97,6 +105,7 @@ test('teste de restauração (S19): backup.sh cifrado com age -> restauração n
     BACKUP_DIR: join(root, 'backups'),
     BACKUP_PASSWORD_FILE: pwFile,
     AGE_RECIPIENTS_FILE: recipients,
+    BACKUP_SIGN_KEY: signKey,
     PGHOST: b.host,
     PGPORT: b.port,
     PGUSER: b.user,
@@ -110,6 +119,8 @@ test('teste de restauração (S19): backup.sh cifrado com age -> restauração n
   // Nunca em claro: o arquivo não é um dump do Postgres e não há .dump solto em lugar nenhum.
   assert.ok(!readFileSync(file).subarray(0, 5).equals(Buffer.from('PGDMP')));
   assert.ok(!readdirSync(root, { recursive: true, encoding: 'utf8' }).some((f) => f.endsWith('.dump')));
+  const verify = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', signers, '-I', 'backup', '-n', 'portaria-backup', '-s', `${file}.sha256.sig`], { input: readFileSync(`${file}.sha256`), encoding: 'utf8' });
+  assert.equal(verify.status, 0, verify.stderr);
   const sha = sh(`cd "${daily}" && sha256sum -c "${file}.sha256"`, {});
   assert.equal(sha.status, 0, sha.stderr);
 
@@ -125,6 +136,25 @@ test('teste de restauração (S19): backup.sh cifrado com age -> restauração n
     assert.equal(r.status, 0, r.stderr);
     assert.equal(psql(admin!, "SELECT count(*) || ':' || (SELECT count(*) FROM schema_migrations) FROM condos", target), before, `chave ${i === 0 ? 'A' : 'B'}`);
     assert.equal(psql(admin!, "SELECT name FROM condos WHERE name LIKE 'Condominio Rest%'", target), 'Condominio Restauracao Teste');
+    // A restauração leva junto a segurança: políticas de RLS iguais às da origem, RLS forçado e o papel da API funcionando.
+    const policies = (db: string): string => psql(admin!, 'SELECT count(*) FROM pg_policies', db);
+    assert.ok(Number(policies(src)) > 0);
+    assert.equal(policies(target), policies(src), 'pg_policies igual à origem');
+    assert.equal(psql(admin!, "SELECT count(*) FROM pg_class WHERE relname IN ('users', 'packages') AND relforcerowsecurity", target), '2', 'FORCE RLS preservado');
+    // Como portaria_app: sem app.condo_id a RLS devolve zero linhas; com o id do condomínio, enxerga só o dele.
+    const appUrl = withDb(app!, target);
+    const condoId = psql(admin!, "SELECT id FROM condos WHERE name = 'Condominio Restauracao Teste'", target);
+    const asApp = (...cmds: string[]): string => {
+      const ap = conn(appUrl);
+      const r = spawnSync('psql', ['-h', ap.host, '-p', ap.port, '-U', ap.user, '-d', target, '-v', 'ON_ERROR_STOP=1', '-tA', ...cmds.flatMap((c) => ['-c', c])], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: ap.password } });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim().split('\n').at(-1)!;
+    };
+    assert.equal(asApp('SELECT count(*) FROM condos'), '0', 'sem app.condo_id, RLS: zero linhas');
+    assert.equal(asApp(`SET app.condo_id = '${condoId}'`, 'SELECT count(*) FROM condos'), '1', 'com o condomínio: só o dele');
+    const c = conn(appUrl);
+    const denied = spawnSync('psql', ['-h', c.host, '-p', c.port, '-U', c.user, '-d', target, '-tA', '-c', 'SELECT count(*) FROM sessions'], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: c.password } });
+    assert.notEqual(denied.status, 0, 'portaria_app não lê sessions');
   }
 
   // Chave que não é destinatária não abre o dump, e a falha não deixa nada em claro.

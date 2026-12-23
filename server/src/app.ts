@@ -250,7 +250,7 @@ function hasRequestBody(req: http.IncomingMessage): boolean {
 }
 
 /**
- * IP para o access_log (S11). Sem proxy, `ip:porta` do socket. Atrás do proxy, o IP do cliente e a porta de origem que o
+ * IP para o access_log (S11). Sem proxy, `ip:porta` do socket. Atrás do Caddy (só `caddy`: com `cloudflare` o X-Client-Port não existe), o IP do cliente e a porta de origem que o
  * Caddy repassa em `X-Client-Port` (lida só com o socket em TRUST_PROXY_FROM; ausente ou inválida, grava só o IP).
  */
 function accessIpOf(req: http.IncomingMessage, clientAddr: string, trust: TrustProxy, from: net.BlockList | null): string {
@@ -258,7 +258,7 @@ function accessIpOf(req: http.IncomingMessage, clientAddr: string, trust: TrustP
   let full = clientAddr;
   if (trust === 'none') {
     if (addr) full = `${addr}:${req.socket.remotePort ?? 0}`;
-  } else if (isTrustedPeer(req, trust, from) && net.isIP(clientAddr) !== 0 && clientAddr !== addr) {
+  } else if (trust === 'caddy' && isTrustedPeer(req, trust, from) && net.isIP(clientAddr) !== 0 && clientAddr !== addr) {
     const raw = req.headers['x-client-port'];
     const port = typeof raw === 'string' && /^\d{1,5}$/.test(raw) ? Number(raw) : 0;
     if (port >= 1 && port <= 65535) full = `${clientAddr}:${port}`;

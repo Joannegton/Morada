@@ -34,20 +34,12 @@
 		max_size 4MiB
 	}
 
-	# S21: EXATAMENTE os cabeçalhos de public/_headers (server/tests/deploy.test.ts compara os dois).
+	# HSTS e sem "Server" em TODAS as respostas (app e API). Atenção: includeSubDomains vale para o domínio inteiro; em staging use um
+	# domínio que não tenha outros subdomínios sem HTTPS (ou um domínio de teste só para isso).
 	header {
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "DENY"
-		Referrer-Policy "no-referrer"
-		Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"
-		Cross-Origin-Opener-Policy "same-origin"
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
-	# O service worker nunca fica em cache do navegador (atualização do app).
-	@sw path /sw.js
-	header @sw Cache-Control "no-cache"
 
 	# Só a API: /api/* (mesma origem do app, sem CORS) e o /healthz.
 	@api path /healthz /api/*
@@ -61,8 +53,24 @@
 			header_up -CF-Connecting-IP
 		}
 	}
-	# O app (dist/ embutido na imagem, ver caddy/Dockerfile). Qualquer outro caminho que não seja arquivo dá 404.
+	# O app (dist/ embutido na imagem, ver caddy/Dockerfile). Qualquer outro caminho que não seja arquivo dá 404 (o app não tem rotas:
+	# é uma página só). S21: os cabeçalhos de segurança do app são EXATAMENTE os de public/_headers (server/tests/deploy.test.ts compara,
+	# somando o HSTS acima) e valem SÓ aqui: a API define os dela (ex.: a CSP `sandbox` da assinatura, S12) e o Caddy não os sobrescreve.
 	handle {
+		header {
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"
+			Cross-Origin-Opener-Policy "same-origin"
+		}
+		# O service worker nunca fica em cache do navegador (atualização do app).
+		@sw path /sw.js
+		header @sw Cache-Control "no-cache"
+		# /assets/* tem hash no nome (Vite): cache longo e imutável.
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
 		root * /srv
 		encode zstd gzip
 		file_server

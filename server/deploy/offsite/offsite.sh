@@ -22,7 +22,7 @@ send() {
   [ -s "$KEY" ] && [ -s "$KNOWN" ] || { log "faltam secrets/backup_ssh_key e secrets/backup_known_hosts"; return 1; }
   # Só arquivos cifrados: nada de .tmp nem outra coisa que apareça no diretório.
   rsync -rt --chmod=F600,D700 \
-    --include='daily/' --include='weekly/' --include='*.dump.age' --include='*.dump.age.sha256' --exclude='*' \
+    --include='daily/' --include='weekly/' --include='*.dump.age' --include='*.dump.age.sha256' --include='*.dump.age.sha256.sig' --exclude='*' \
     -e "ssh -i $KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN" \
     "$SRC/" "$TARGET" || { log "cópia externa falhou"; return 1; }
   log "cópia externa ok"

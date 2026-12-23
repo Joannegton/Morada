@@ -66,9 +66,11 @@ services:
 
   # Execução única: aplica as migrations com o dono do schema e sai. Só ele tem a credencial do dono.
   api-migrate:
+    # Mesma imagem da `api` (build idêntico: o Compose constrói uma vez só).
     build:
       context: ../..
       dockerfile: server/Dockerfile
+    image: portaria-server:local
     restart: "no"
     command: ["node", "src/migrate-cli.ts"]
     depends_on:
@@ -226,7 +228,9 @@ services:
       db:
         condition: service_healthy
     networks: [backend]
-    secrets: [backup_password]
+    secrets: [backup_password, backup_sign_key]
+    # init: reaproveita o processo-filho encerrado (o loop do sh roda pg_dump, age e ssh-keygen).
+    init: true
     environment:
       BACKUP_HOUR: ${BACKUP_HOUR:-3}
     volumes:
@@ -309,6 +313,10 @@ secrets:
   maint_password:
     file: ./secrets/maint_password
   # Só o `offsite` (opcional). Arquivos vazios por padrão (gerar-segredos.sh).
+  # Chave de ASSINATURA dos .sha256 (ssh-keygen -Y sign), só no `backup`. A pública de verificação (secrets/backup_sign_key.pub) vai
+  # para FORA da VPS e da cópia externa (veja docs/deploy-vps.md).
+  backup_sign_key:
+    file: ./secrets/backup_sign_key
   backup_ssh_key:
     file: ./secrets/backup_ssh_key
   backup_known_hosts:

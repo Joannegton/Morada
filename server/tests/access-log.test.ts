@@ -44,7 +44,13 @@ test('access_log (S11): desligado, nada é gravado; ligado nos dois lados, grava
 test('access_log (S11): atrás do proxy confiável grava ip:porta de X-Client-Port; porta inválida ou socket fora de TRUST_PROXY_FROM não conta', async () => {
   const on = await makeApi({ accessLog: true });
   const off = await makeApi({ accessLog: true, trustProxyFrom: ['10.255.0.0/16'] });
+  // Cloudflare: não há Caddy para pôr X-Client-Port; um valor vindo no cabeçalho é ignorado (grava só o IP).
+  const cf = await makeApi({ accessLog: true, trustProxy: 'cloudflare' });
   try {
+    const cu = await cf.seedUser(await cf.seedCondo());
+    await cf.sql('UPDATE instance_settings SET access_log = true');
+    await cf.call('POST', '/api/v1/auth/login', { body: { username: cu.username, password: PASSWORD }, headers: { 'CF-Connecting-IP': '203.0.113.9', 'X-Client-Port': '54321' } });
+    assert.deepEqual((await cf.sql<{ ip: string }>('SELECT ip FROM access_log WHERE user_id = $1', [cu.id])).map((r) => r.ip), ['203.0.113.9']);
     for (const [env, port, want] of [
       [on, '54321', '203.0.113.9:54321'],
       [on, '0', '203.0.113.9'],
@@ -63,5 +69,6 @@ test('access_log (S11): atrás do proxy confiável grava ip:porta de X-Client-Po
   } finally {
     await on.close();
     await off.close();
+    await cf.close();
   }
 });
