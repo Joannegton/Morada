@@ -1,3 +1,5 @@
+> **Superado pela decisão de 2026-12-23 (servidor central; `docs/arquitetura-servidor-central.md`). Vale só para o código legado até a remoção.**
+
 # Arquitetura da sincronização entre aparelhos (ID-012)
 
 Status: desenho revisado após três passadas de segurança (rev. 4). Nenhum código do app implementado nesta frente; ID-027 (servidor) e ID-028 (domínio) em andamento por outros devs.
