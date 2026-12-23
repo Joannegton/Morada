@@ -388,7 +388,7 @@ describe('tentativas de PIN entre abas', () => {
       await writeLockout(db, { failures: 4, lockedUntil: 0 }); // outra aba errou enquanto derivávamos
       throw new Error('falha interna');
     });
-    await expect(attemptPin(db, PIN, () => 1000, passthroughCoordinator)).rejects.toThrow('falha interna');
+    await expect(attemptPin(db, PIN, () => 1000, passthroughCoordinator, { lock: 0 })).rejects.toThrow('falha interna');
     expect((await readLockout(db)).failures).toBe(3); // 4 - 1 (e não 2, o valor de antes)
   }, 30_000);
 });
@@ -441,7 +441,7 @@ describe('restauração, apagar tudo e configuração em outra aba', () => {
     const first = await db.get('meta', 'vault');
     await expect(initializeVault(db, NEW_PIN, coord)).rejects.toThrow('O app já foi configurado em outra janela.');
     expect(await db.get('meta', 'vault')).toEqual(first);
-    expect((await attemptPin(db, PIN, Date.now, coord)).ok).toBe(true);
+    expect((await attemptPin(db, PIN, Date.now, coord, { lock: 0 })).ok).toBe(true);
   });
 });
 

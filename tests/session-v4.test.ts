@@ -136,7 +136,7 @@ describe('desbloqueio v4 (attemptPin)', () => {
 
     // Assinatura inválida só descoberta na abertura (formato ok): a reserva é desfeita.
     await db.put('meta', bad, 'vault');
-    await expect(attemptPin(db, PIN, NOW, C)).rejects.toBeInstanceOf(VaultTamperedError);
+    await expect(attemptPin(db, PIN, NOW, C, { lock: 0 })).rejects.toBeInstanceOf(VaultTamperedError);
     expect((await readLockout(db)).failures).toBe(0);
   });
 
@@ -145,12 +145,12 @@ describe('desbloqueio v4 (attemptPin)', () => {
     const db = await openDatabase(`v2-${++n}`);
     await initializeVaultV2(db, PIN, C);
     markVaultV4(3);
-    await expect(attemptPin(db, PIN, NOW, C)).rejects.toBeInstanceOf(VaultTamperedError);
+    await expect(attemptPin(db, PIN, NOW, C, { lock: 0 })).rejects.toBeInstanceOf(VaultTamperedError);
     expect((await readLockout(db)).failures).toBe(0);
     clearVaultV4Marker();
-    expect((await attemptPin(db, PIN, NOW, C)).ok).toBe(true);
+    expect((await attemptPin(db, PIN, NOW, C, { lock: 0 })).ok).toBe(true);
     await db.put('meta', { id: VAULT_EPOCH_KEY, iv: new Uint8Array(12), data: new ArrayBuffer(16) }, VAULT_EPOCH_KEY);
-    await expect(attemptPin(db, PIN, NOW, C)).rejects.toBeInstanceOf(VaultTamperedError);
+    await expect(attemptPin(db, PIN, NOW, C, { lock: 0 })).rejects.toBeInstanceOf(VaultTamperedError);
   });
 });
 

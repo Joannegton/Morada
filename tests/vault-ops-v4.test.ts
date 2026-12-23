@@ -786,7 +786,7 @@ describe('revisão do 057b: restauração', () => {
     const s = await Session.open(src, srcKeys, C);
     await s.setOperator('Zeca');
     await s.receive(input('ZZ999'));
-    await s.saveStaff({ name: 'Ana Souza', role: 'sindico', number: 1 });
+    await s.saveStaff({ name: 'Ana Souza', role: 'sindico', number: 1, username: 'ana.souza' });
     const v3 = await (await exportV3(src, '915372')).text();
     const v2 = await legacyBackupText(src);
     await src.delete('meta', 'settings');
@@ -804,7 +804,7 @@ describe('revisão do 057b: restauração', () => {
         expect((await db.getAll('packages')).length).toBe(1);
         continue;
       }
-      const keys = await restoreIntoLocked(db, parseBackup(text), '915372', { number: 1, pin: ADMIN_PIN }, C);
+      const keys = await restoreIntoLocked(db, parseBackup(text), '915372', { number: 1, pin: ADMIN_PIN, username: 'Ana.Souza' }, C);
       const { header: now } = await assertHealthy(db, 1, ADMIN_PIN, header.epoch);
       expect(now.locks.map((l) => l.number)).toEqual([1]);
       expect((await db.getAll('packages')).length).toBe(1);

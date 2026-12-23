@@ -53,11 +53,11 @@ describe('sessão (cofre v4, o que o app cria hoje)', () => {
     await expect(session.receive(input)).rejects.toBeInstanceOf(DuplicatePackageError);
     const p = session.list()[0]!;
     await session.deliver([p.id], 'João', new Uint8Array([137, 80, 78, 71]));
-    const r = await attemptPin(db, PIN);
+    const r = await attemptPin(db, PIN, undefined, undefined, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     const reopened = await Session.open(db, r.key);
     expect(reopened.get(p.id)?.status).toBe('entregue');
-    expect((await attemptPin(db, '159357')).ok).toBe(false);
+    expect((await attemptPin(db, '159357', undefined, undefined, { lock: 0 })).ok).toBe(false);
   }, 60_000);
 
   it('trocar PIN (sem sync) recifra tudo: o PIN antigo não abre os dados novos', async () => {
@@ -66,8 +66,8 @@ describe('sessão (cofre v4, o que o app cria hoje)', () => {
     await session.setOperator('Ana');
     await session.receive(input);
     await session.changePin(PIN, '730164');
-    expect((await attemptPin(db, PIN)).ok).toBe(false);
-    const r = await attemptPin(db, '730164');
+    expect((await attemptPin(db, PIN, undefined, undefined, { lock: 0 })).ok).toBe(false);
+    const r = await attemptPin(db, '730164', undefined, undefined, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     expect((await Session.open(db, r.key)).list()).toHaveLength(1);
   }, 120_000);

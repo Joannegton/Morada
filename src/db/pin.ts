@@ -38,7 +38,10 @@ export function openedLockOf(keys: object): number | undefined {
 }
 
 export interface AttemptOptions {
-  /** Número da fechadura (cofre v4). Ignorado no v1/v2. Padrão 0. */
+  /**
+   * Número da fechadura (cofre v4). Ignorado no v1/v2. OBRIGATÓRIO no v4 (sem padrão): usuário desconhecido passa um número
+   * inexistente (-1), que cai no caminho falso de `findLock`, e nunca na fechadura 0.
+   */
   lock?: number;
 }
 
@@ -46,7 +49,7 @@ export interface AttemptOptions {
  * Confere o PIN contra o cabeçalho gravado, com bloqueio progressivo persistido.
  * A falha é gravada ANTES de derivar a chave (pessimista) e zerada se o PIN estiver certo.
  * Durante o bloqueio não deriva a chave nem soma falha.
- * Cofre v4 (fechaduras): `opts.lock` é o número da fechadura (padrão 0). O bloqueio continua GLOBAL (um contador por cofre).
+ * Cofre v4 (fechaduras): `opts.lock` é o número da fechadura (obrigatório). O bloqueio continua GLOBAL (um contador por cofre).
  */
 export async function attemptPin(
   db: Db,
@@ -78,24 +81,11 @@ export async function attemptWith<T>(
   coord: TabCoordinator = browserCoordinator(),
   opts: AttemptOptions = {},
 ): Promise<{ ok: true; value: T } | Exclude<PinAttempt, { ok: true }>> {
-  // Só a reserva (ler/gravar bloqueio) fica na trava entre abas; o PBKDF2 roda fora dela.
-  const reserved = await serialized(db, () => coord.withWriteLock(async () => {
-    const state = await readLockout(db);
-    if (state.lockedUntil > now()) return { locked: true as const, lockedUntil: state.lockedUntil };
-    // Cabeçalho v4 inválido (VaultTamperedError), versão desconhecida (app mais novo em outra aba) e rebaixamento
-    // para v1/v2 (R3): todos lançam ANTES de gravar a falha, então não contam tentativa.
-    const header = await readStoredHeader(db);
-    if (!header) throw new UserError('Dados não encontrados. Feche e abra o app.');
-    await assertNotDowngraded(db, header);
-    const failures = state.failures + 1;
-    const lockedUntil = now() + lockoutDelayMs(failures);
-    await writeLockout(db, { failures, lockedUntil });
-    return { locked: false as const, header, failures, lockedUntil, previous: state };
-  }));
+  const reserved = await reserve(db, now, coord, opts, 1);
   if (reserved.locked) return { ok: false, reason: 'locked', lockedUntil: reserved.lockedUntil };
 
   try {
-    const lock = opts.lock ?? 0;
+    const lock = opts.lock ?? 0; // só v1/v2 (ignorado lá); no v4 já foi exigido acima
     // `bind` amarra chaves à fechadura que este PIN abre; só quem recebe o resultado da abertura o usa (nunca um número solto).
     const value = await open(pin, reserved.header, lock, (keys) => bindOpenedLock(keys, lock));
     await resetLockout(db, coord);
@@ -110,6 +100,55 @@ export async function attemptWith<T>(
   }
 }
 
+/** Reserva `count` falhas de uma vez (uma só checagem de bloqueio), na trava entre abas; o PBKDF2 roda fora dela. */
+async function reserve(db: Db, now: () => number, coord: TabCoordinator, opts: AttemptOptions, count: number) {
+  return serialized(db, () => coord.withWriteLock(async () => {
+    const state = await readLockout(db);
+    if (state.lockedUntil > now()) return { locked: true as const, lockedUntil: state.lockedUntil };
+    const header = await readStoredHeader(db);
+    if (!header) throw new UserError('Dados não encontrados. Feche e abra o app.');
+    await assertNotDowngraded(db, header);
+    // Erro de programação, antes de gravar a falha: no v4 quem chama diz a fechadura (nunca um padrão 0).
+    if (header.version === 4 && opts.lock === undefined) throw new Error('Cofre v4: informe a fechadura.');
+    const failures = state.failures + count;
+    const lockedUntil = now() + lockoutDelayMs(failures);
+    await writeLockout(db, { failures, lockedUntil });
+    return { locked: false as const, header, failures, lockedUntil, previous: state, count };
+  }));
+}
+
+/**
+ * Rodada com várias fechaduras (modo degradado do login): reserva as N falhas ANTES, com uma só checagem de bloqueio, e roda as N
+ * derivações sem checar de novo. Sucesso zera o bloqueio; erro interno devolve as N reservas; tudo errado deixa as N contadas.
+ * `open` lança WrongPinError para a fechadura que não vale (conta e segue).
+ */
+export async function attemptRound<T>(
+  db: Db,
+  pin: string,
+  locks: readonly number[],
+  open: (pin: string, header: StoredVaultHeader, lock: number, bind: <K extends object>(keys: K) => K) => Promise<T>,
+  now: () => number = Date.now,
+  coord: TabCoordinator = browserCoordinator(),
+): Promise<{ ok: true; value: T } | Exclude<PinAttempt, { ok: true }>> {
+  const reserved = await reserve(db, now, coord, { lock: locks[0] }, Math.max(1, locks.length));
+  if (reserved.locked) return { ok: false, reason: 'locked', lockedUntil: reserved.lockedUntil };
+  try {
+    for (const lock of locks) {
+      try {
+        const value = await open(pin, reserved.header, lock, (keys) => bindOpenedLock(keys, lock));
+        await resetLockout(db, coord);
+        return { ok: true, value };
+      } catch (e) {
+        if (!(e instanceof WrongPinError)) throw e;
+      }
+    }
+  } catch (e) {
+    await releaseReservation(db, reserved, coord).catch(() => {});
+    throw e;
+  }
+  return { ok: false, reason: 'wrong', failures: reserved.failures, lockedUntil: reserved.lockedUntil };
+}
+
 /** Zera o bloqueio (PIN certo ou backup restaurado), na trava entre abas. */
 export function resetLockout(db: Db, coord: TabCoordinator = browserCoordinator()): Promise<void> {
   return coord.withWriteLock(() => writeLockout(db, { failures: 0, lockedUntil: 0 }));
@@ -118,13 +157,13 @@ export function resetLockout(db: Db, coord: TabCoordinator = browserCoordinator(
 /** Desfaz a reserva desta tentativa sobre o estado ATUAL (outra aba pode ter somado falhas desde então). */
 function releaseReservation(
   db: Db,
-  r: { failures: number; lockedUntil: number; previous: LockoutState },
+  r: { failures: number; lockedUntil: number; previous: LockoutState; count: number },
   coord: TabCoordinator,
 ): Promise<void> {
   return coord.withWriteLock(async () => {
     const now = await readLockout(db);
     await writeLockout(db, {
-      failures: Math.max(0, now.failures - 1),
+      failures: Math.max(0, now.failures - r.count),
       lockedUntil: now.lockedUntil === r.lockedUntil ? r.previous.lockedUntil : now.lockedUntil,
     });
   });

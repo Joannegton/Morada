@@ -52,6 +52,16 @@ export interface MasterRenewalMark {
   pending: true;
 }
 
+/**
+ * Índice de entrada (ID-058u): acha a fechadura de um usuário SEM gravar o usuário. `tag` = HMAC-SHA-256 (chave não extraível,
+ * só deste aparelho) de "pe:login:v1:" + usuário normalizado. Local: fora de backup, sincronização e cópia. Ver `login-index.ts`.
+ */
+export interface LoginIndex {
+  v: 1;
+  key: CryptoKey;
+  entries: { tag: Bytes; lock: number }[];
+}
+
 export interface PortariaSchema extends DBSchema {
   meta: {
     key:
@@ -65,10 +75,11 @@ export interface PortariaSchema extends DBSchema {
       | 'master-renewal'
       | 'pending-activation'
       | 'pending-rotation'
+      | 'login-index'
       | `audit:${string}`
       | `quarantine:${string}`
       | `prev:${string}`;
-    value: VaultHeader | VaultHeaderV4 | LockoutState | StoredRecord | MigrationBlocked | RemovedNotice | MasterRenewalMark | PendingRotation;
+    value: VaultHeader | VaultHeaderV4 | LockoutState | StoredRecord | MigrationBlocked | RemovedNotice | MasterRenewalMark | PendingRotation | LoginIndex;
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };

@@ -6,6 +6,7 @@ import {
   createVault,
   decryptBytes,
   decryptJson,
+  deriveUseKeys,
   encryptBytes,
   encryptJson,
   MASTER_BYTES,
@@ -22,16 +23,17 @@ import { parseContactRecord, pickLatestPerUnit } from '../domain/contacts';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
 import type { ContactRecord } from '../domain/contacts';
-import { assertStaffList, parseStaffRecord, type StaffRecord } from '../domain/staff';
+import { assertStaffList, normalizeUsername, parseStaffRecord, type StaffRecord } from '../domain/staff';
 import type { PackageRecord } from '../domain/types';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
 import { atomicWrite, type StoreName, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
-import type { Db, StoredRecord } from './database';
+import type { Db, LoginIndex, StoredRecord } from './database';
 import { markVaultV4, newVaultBaseEpoch, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, vaultV4MarkerEpoch, type StoredVaultHeader } from './vault-header';
 import { bindSharedLock } from './pin';
+import { buildLoginIndex, indexPeople, writeLoginIndex } from './login-index';
 import { assertCanChangeMaster, withAdmin } from './vault-admin';
-import type { UnreadableRecord } from './rekey';
+import { decryptStaffLenient, type UnreadableRecord } from './rekey';
 import { hasPendingRotation } from './sync-store';
 
 const V4_RESTORE_TEXT = 'Este aparelho foi atualizado. Peça ao síndico para restaurar o backup.';
@@ -207,6 +209,8 @@ const decoder = new TextDecoder();
 
 const v3Context = (context: string) => V3_PREFIX + context;
 const sameContext = (context: string) => context;
+
+const RESTORE_USERS_TEXT = 'Este backup não tem os usuários de quem tem senha neste aparelho. Use um backup mais recente.';
 
 const CORRUPT_MESSAGE = 'Há registros corrompidos. Use Reparar em Ajustes antes de baixar o backup.';
 
@@ -640,6 +644,7 @@ function clearAndPut(
   vault: { header: VaultHeader | VaultHeaderV4 | VaultHeaderV2; epoch: StoredRecord | null },
   sealed: SealedBackup,
   keepLockout: boolean,
+  loginIndex: LoginIndex | null = null,
 ): void {
   const meta = tx.objectStore('meta');
   if (keepLockout) {
@@ -661,6 +666,8 @@ function clearAndPut(
   for (const r of sealed.contacts) add(tx.objectStore('contacts').put(r));
   for (const r of sealed.staff) add(tx.objectStore('staff').put(r));
   if (sealed.settings) add(meta.put(sealed.settings, 'settings'));
+  // O índice de entrada é local (fora do backup): o meta foi apagado, então o novo sai da equipe restaurada, na mesma transação.
+  if (loginIndex) writeLoginIndex(tx, add, loginIndex);
 }
 
 /** Abre e confere o backup (nada é gravado). O PIN do backup errado é um erro próprio, que não conta no bloqueio do aparelho. */
@@ -749,15 +756,15 @@ export async function restoreIntoLocked(
   db: Db,
   backup: ParsedBackup,
   backupPin: string,
-  admin: { number: number; pin: string },
+  admin: { number: number; pin: string; username?: string },
   coord: TabCoordinator = browserCoordinator(),
 ): Promise<VaultKeys> {
   if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
   const verified = await verifyBackupWithPin(backup, backupPin);
+  const people = verified.staff.map((r) => parseStaffRecord(JSON.parse(decoder.decode(r.plain))));
   if (admin.number >= 1) {
     // Fechadura de pessoa (1 a 99) só abre sessão se a equipe tiver essa pessoa ativa. Um backup sem ela deixaria quem restaura
     // sem poder entrar depois de apagar tudo: recusa antes de apagar.
-    const people = verified.staff.map((r) => parseStaffRecord(JSON.parse(decoder.decode(r.plain))));
     if (!people.some((m) => m.active && m.number === admin.number)) {
       throw new UserError('Este backup não tem o seu número na equipe. Use um backup mais recente.');
     }
@@ -767,6 +774,22 @@ export async function restoreIntoLocked(
     admin.number,
     admin.pin,
     async (access, header, bind) => {
+      // Antes de apagar qualquer coisa: toda fechadura pessoal mantida precisa ter pessoa ativa com usuário no backup (senão ela
+      // ficaria sem poder entrar), e o administrador que restaura precisa ser, no backup, o usuário que digitou (número reutilizado).
+      const kept = header.locks.filter((l) => l.number >= 1).map((l) => l.number);
+      if (kept.some((n) => !people.some((p) => p.active && p.number === n && p.username !== undefined))) throw new UserError(RESTORE_USERS_TEXT);
+      if (admin.number >= 1 && admin.username !== undefined) {
+        const me = people.find((p) => p.active && p.number === admin.number);
+        if (!me || me.username !== normalizeUsername(admin.username.trim())) throw new UserError(RESTORE_USERS_TEXT);
+      }
+      // Dono ATUAL de cada fechadura pessoal mantida: se tem outro usuário que o do backup, o backup é de outra identidade.
+      const master = await crypto.subtle.importKey('raw', access.m, 'HKDF', false, ['deriveKey', 'deriveBits']);
+      const current = (await decryptStaffLenient((await deriveUseKeys(master)).data, (await db.getAll('staff')) as StoredRecord[])).records;
+      for (const n of kept) {
+        const owner = current.find((p) => p.active && p.number === n);
+        const incoming = people.find((p) => p.active && p.number === n);
+        if (owner?.username !== undefined && owner.username !== incoming?.username) throw new UserError(RESTORE_USERS_TEXT);
+      }
       assertCanChangeMaster(header);
       const m = randomBytes(MASTER_BYTES);
       let next: Awaited<ReturnType<typeof rewrapAllLocks>>;
@@ -777,9 +800,17 @@ export async function restoreIntoLocked(
       }
       const sealed = await sealVerified(verified, next.keys.data);
       const epoch = await sealVaultEpoch(next.keys.data, next.header);
+      // Só quem tem fechadura e usuário entra no índice (backup sem usuário: sem índice, vale o modo degradado).
+      const entries = indexPeople(people, next.header);
+      let loginIndex: LoginIndex | null = null;
+      try {
+        loginIndex = entries.length > 0 ? await buildLoginIndex(entries) : null;
+      } catch (e) {
+        if (!(e instanceof UserError)) throw e; // equipe do backup inconsistente: restaura sem índice
+      }
       await coord.withWriteLock(async () => {
         if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
-        await atomicWrite(db, RESTORE_STORES, (tx, add) => clearAndPut(tx, add, { header: next.header, epoch }, sealed, true), {
+        await atomicWrite(db, RESTORE_STORES, (tx, add) => clearAndPut(tx, add, { header: next.header, epoch }, sealed, true, loginIndex), {
           accept: (cur) => !!cur && sameStoredHeader(cur, header),
           reject: () => new VaultChangedError(),
         });

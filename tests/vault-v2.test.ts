@@ -134,7 +134,7 @@ describe('migração v1 -> v2', () => {
 
   it('o app volta a funcionar com o PIN no desbloqueio (attemptPin -> migrateVault -> Session.open)', async () => {
     const { db } = await v1Db();
-    const r = await attemptPin(db, V1_PIN, Date.now, C);
+    const r = await attemptPin(db, V1_PIN, Date.now, C, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     const m = await migrateVault(db, r.key, C);
     const s = await Session.open(db, m.keys, C);
@@ -575,7 +575,7 @@ describe('PIN e versões de cabeçalho', () => {
     await initializeVaultV2(db, PIN, C);
     const h = (await readVaultHeader(db))!;
     await db.put('meta', { ...h, version: 3 } as never, 'vault');
-    await expect(attemptPin(db, '111222', () => 1000, C)).rejects.toBeInstanceOf(UserError);
+    await expect(attemptPin(db, '111222', () => 1000, C, { lock: 0 })).rejects.toBeInstanceOf(UserError);
     expect((await readLockout(db)).failures).toBe(0);
     db.close();
   });
