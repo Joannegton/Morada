@@ -1,3 +1,5 @@
+> **Superado pela decisão de 2026-12-23 (servidor central; `docs/arquitetura-servidor-central.md`). Vale só para o código legado até a remoção.**
+
 # Cofre com fechaduras (ID-056) — requisitos para o ID-057/058
 
 `src/crypto/locks.ts` implementa o cofre v4: várias fechaduras (uma por pessoa, números 0–99), cada uma abre o mesmo

@@ -1,3 +1,5 @@
+> **Superado pela decisão de 2026-12-23 (servidor central; `docs/arquitetura-servidor-central.md`): a área do morador passa a ser servida pelo servidor, com escopo pelo apto da sessão; as chaves por apto (K_u) e o cartão cifrado deixam de ser necessários. Vale só para o código legado até a remoção.**
+
 # Área do morador (ID-066)
 
 Status: desenho **rev. 3** (2026-12-22). **Aprovado pela segurança (rev. 2 + N1–N9).** A rev. 2 tratou a primeira revisão (3 altos, 6 médios, 7 baixos); a rev. 3 tratou as condições N1–N9 da segunda. Rastreio na seção 13. Nenhum código implementado.

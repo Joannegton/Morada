@@ -1,5 +1,30 @@
 # Morada — Portaria Encomendas
 
+## Mudança de arquitetura (em andamento)
+
+Decisão de 2026-12-23: o app deixa o cofre no aparelho e passa a usar um **servidor central** (API própria + Postgres numa VPS). Os dados ficam no servidor, legíveis por ele; login, permissões e hierarquia são aplicados lá, e o suporte troca o síndico e redefine senhas. Isso substitui a decisão do ID-012 (sincronização cifrada de ponta a ponta). Desenho: [`docs/arquitetura-servidor-central.md`](docs/arquitetura-servidor-central.md). O restante deste README descreve a **versão atual (cofre no aparelho), que será substituída**.
+
+**Nada disto está implementado ainda; passa a valer com os PRs da migração (o PR 9 publica o texto final).**
+
+### Segurança e LGPD do novo modelo (texto honesto)
+
+- **O servidor e quem o opera leem tudo:** nomes, aptos, códigos, assinaturas e telefones de todos os condomínios. A proteção é controle de acesso e operação (senhas com scrypt, sessão por cookie, permissão e isolamento entre condomínios no servidor, backups cifrados), não criptografia ponta a ponta.
+- **Auditoria:** protege contra erro e dá transparência (o síndico vê as ações de suporte); **não** protege contra um operador mal-intencionado com acesso ao servidor.
+- **Papéis (LGPD):** o condomínio é o **controlador**, representado pelo síndico; o responsável pelo suporte e pela hospedagem é o **operador**, com termo para cada condomínio (finalidade, segurança, prazos, incidentes, devolução ou exclusão); o provedor da VPS é **suboperador** e deve constar no aviso aos moradores (preferir datacenter no Brasil; fora dele é transferência internacional, art. 33).
+- **Incidente de segurança (previsto):** plano com prazos, comunicação ao controlador e à ANPD. **Registro das operações** de tratamento (art. 37), com modelo no guia de operação.
+- **Titulares (previsto):** moradores e também os **porteiros** (nome, usuário e trilha de ações). Direitos do titular: a administração apaga telefones, desativa moradores e corrige nome de retirada; o suporte exclui um registro a pedido ou exporta e apaga o condomínio; o morador vê as próprias encomendas.
+- **Cópias de segurança:** cifradas com `age`, com a chave privada fora da VPS e em **2 cópias** em lugares separados; o dump feito antes de cada restauração também é cifrado; restauração testada todo trimestre. Mantidas por até 30 dias. O volume do banco fica em claro se o provedor não cifrar o disco.
+- **Apagar não é imediato:** registros apagados permanecem em tuplas mortas até o VACUUM, nos arquivos de WAL e nas cópias de segurança por até 30 dias, em claro no volume (as cópias, cifradas).
+- **Minimização e retenção:** guarda apto, bloco, nome na etiqueta (opcional), código, quem retirou, assinatura, telefones opcionais e, da equipe, nome, usuário e hash da senha. Sem CPF, RG, e-mail nem IP guardado em regra (exceção: registro de logins, se ligado, art. 15). Encomendas baixadas saem após o prazo configurado (padrão 180 dias, pendentes nunca), telefones até serem apagados, auditoria por 365 dias. Os logs não têm IP.
+- **Concentração de risco:** uma invasão da VPS expõe todos os condomínios de uma vez.
+- **Disponibilidade:** sem o servidor, a portaria não registra.
+- **Marco Civil da Internet, art. 15 (pendente de confirmação jurídica):** ainda não se sabe se a aplicação é provedor obrigado a guardar registros de acesso por 6 meses. O registro de logins fica pronto e desligado até o usuário confirmar com um jurídico; o texto de LGPD muda conforme a decisão.
+- **Futuro:** 2FA (TOTP) para síndico, subsíndico e suporte.
+
+---
+
+## Versão atual (cofre no aparelho), será substituída
+
 App web (PWA) para a portaria registrar encomendas lendo o código da etiqueta, avisar os moradores e dar baixa com **assinatura na tela**. Substitui o caderno.
 
 - **Receber:** aponta a câmera para a etiqueta → digita o apto → salva. Uns 3 a 5 segundos por pacote.
@@ -84,7 +109,7 @@ No celular da portaria: abrir o endereço no Chrome → menu → **Adicionar à 
 - **Papéis (com sincronização):** controlador é o condomínio, representado pelo síndico; operador é quem hospeda e opera o servidor (se for a mesma pessoa, atua em nome do condomínio). Não há suboperador: a Let's Encrypt só emite o certificado. Se o servidor ficar atrás de um Cloudflare Tunnel (alternativa para quem está atrás de CGNAT), a Cloudflare passa a transportar os dados (cifrados) e precisa constar no aviso aos moradores.
 - **Cópias do servidor (com sincronização):** cópias de segurança cifradas do servidor são mantidas por até 30 dias (7 diárias e 4 semanais). Apagar ou substituir um registro deixa a versão antiga, cifrada, em tuplas mortas do Postgres até o VACUUM e nos arquivos de WAL até a reciclagem (WAL arquivado fica desligado). Um telefone removido pode continuar, cifrado, em cópias por até 30 dias.
 - **Logs do servidor:** o Postgres roda sem registrar comandos, conexões nem tempos; a API e o Caddy não registram IP.
-- **Aviso aos moradores (texto sugerido):** "Os dados ficam cifrados nos aparelhos da portaria e numa cópia cifrada no servidor do condomínio, que não consegue lê-los. Cópias de segurança cifradas do servidor são mantidas por até 30 dias."
+- **Aviso aos moradores (texto sugerido; válido só até a migração para o servidor central):** "Os dados ficam cifrados nos aparelhos da portaria e numa cópia cifrada no servidor do condomínio, que não consegue lê-los. Cópias de segurança cifradas do servidor são mantidas por até 30 dias."
 - **Retenção:** registros baixados são apagados automaticamente após o prazo configurado (padrão 180 dias). Pendentes nunca são apagados sozinhos.
 - **Entrada por usuário (índice local):** para achar a fechadura de quem digita usuário e senha, o aparelho guarda um índice com tags HMAC do usuário (chave não extraível, só deste aparelho) e o número da fechadura. O usuário em si não é gravado em claro nesse índice. O índice não entra em backup, não sincroniza e é apagado quando a pessoa é removida ou o aparelho é apagado. Quem conseguisse extrair a chave do aparelho (perícia) só testaria nomes e saberia quem é da equipe.
 - **Retenção da equipe:** nome, papel, número e usuário ficam até a pessoa ser removida (a remoção apaga o registro). Entram no backup cifrado: restaurar um backup antigo traz de volta quem tinha sido removido.
