@@ -18,12 +18,12 @@ import { validSyncConfig } from './helpers/sync-config';
 
 const C = passthroughCoordinator;
 const NOW = () => 1_000_000;
-const ADMIN = 'ponte de vidro 4829';
-const ADMIN2 = 'sol de inverno 7301';
-const BETO_PW = 'lua cheia 7301';
-const BETO_NEW = 'rio manso 1928';
-const DANI_PW = 'vento sul 5566';
-const SHARED = 'chuva fina 519374';
+const ADMIN = 'Ponte de vidro 4829!';
+const ADMIN2 = 'Sol de inverno 7301!';
+const BETO_PW = 'Lua cheia 7301!';
+const BETO_NEW = 'Rio manso 1928!';
+const DANI_PW = 'Vento sul 5566!';
+const SHARED = 'Chuva fina 519374!';
 let n = 0;
 
 // Poucas iterações (o cabeçalho continua dizendo 600 mil) e contagem de derivações para provar "sem PBKDF2".
@@ -84,7 +84,7 @@ async function world(opts: { zero?: boolean; sync?: boolean; sharedOnly?: boolea
     const base = await createSharedLockVault(SHARED);
     const a0 = await openAdminLock(base.header, 0, SHARED);
     try {
-      header = await promoteFromShared(base.header, a0, SHARED, { number: 1, pin: ADMIN }, { newPin: 'chuva 519374' });
+      header = await promoteFromShared(base.header, a0, SHARED, { number: 1, pin: ADMIN }, { newPin: 'Chuva 519374!' });
     } finally {
       closeAdmin(a0);
     }
@@ -304,7 +304,7 @@ describe('aposentar a senha da portaria', () => {
     expect(Array.from(after.keyId)).not.toEqual(Array.from(before.keyId));
     const stored = (await db.getAll('packages'))[0]!;
     await expect(decryptBytes(keys.data, stored, pkgContext(stored.id))).rejects.toBeDefined();
-    expect((await attemptLogin(db, 'portaria', 'chuva 519374', NOW, C)).ok).toBe(false);
+    expect((await attemptLogin(db, 'portaria', 'Chuva 519374!', NOW, C)).ok).toBe(false);
     expect((await attemptLogin(db, 'beto', BETO_PW, NOW, C)).ok).toBe(true);
     expect(await admin.canRetireSharedPin()).toBe(false);
     await expect(admin.retireSharedPin(ADMIN)).rejects.toThrow(/já foi aposentada/);

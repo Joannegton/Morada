@@ -16,7 +16,7 @@ import { createFakeSyncServer, type FakeSyncServer } from './fake-sync-server';
 import { validSyncConfig } from './sync-config';
 
 /** senha de 8+ caracteres: o mínimo para sincronizar. */
-export const SYNC_PIN = 'tomate verde 4829';
+export const SYNC_PIN = 'Tomate verde 4829!';
 export const C = passthroughCoordinator;
 let dbCount = 0;
 

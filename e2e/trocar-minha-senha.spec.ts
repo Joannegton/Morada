@@ -3,10 +3,10 @@ import { criarPinEOperador, PIN } from './helpers';
 
 test.setTimeout(480_000);
 
-const SENHA_SINDICO = 'ponte de vidro 4829';
-const SENHA_SINDICO_NOVA = 'sol de inverno 7301';
-const SENHA_BETO = 'lua cheia 7301';
-const SENHA_BETO_NOVA = 'rio manso 1928';
+const SENHA_SINDICO = 'Ponte de vidro 4829!';
+const SENHA_SINDICO_NOVA = 'Sol de inverno 7301!';
+const SENHA_BETO = 'Lua cheia 7301!';
+const SENHA_BETO_NOVA = 'Rio manso 1928!';
 
 async function entrar(page: Page, usuario: string, senha: string) {
   await page.getByPlaceholder('Usuário', { exact: true }).fill(usuario);
@@ -84,7 +84,7 @@ test('porteiro troca a própria senha com o síndico confirmando; a antiga deixa
   await telaPrincipal(page);
   await ajustes(page);
   const cartao = page.getByTestId('trocar-minha-senha');
-  await expect(cartao).toContainText('Mínimo de 8 caracteres');
+  await expect(cartao).toContainText('8 caracteres ou mais, com número, letra maiúscula e caractere especial');
   await expect(cartao.getByLabel('Trocar também a chave')).toHaveCount(0);
   await expect(cartao).toContainText('Se o celular oferecer salvar a senha, toque em Nunca.');
   await cartao.getByPlaceholder('Senha nova', { exact: true }).fill(SENHA_BETO); // igual à atual: recusada
@@ -135,7 +135,7 @@ test('síndico troca a própria senha, sem terceiro, e pode trocar a chave junto
   await promover(page);
 
   const cartao = page.getByTestId('trocar-minha-senha');
-  await expect(cartao).toContainText('Mínimo de 12 caracteres');
+  await expect(cartao).toContainText('12 caracteres ou mais, com número, letra maiúscula e caractere especial');
   await expect(cartao.getByLabel('Trocar também a chave')).toBeVisible(); // única senha do aparelho, sem sincronização
   await cartao.getByPlaceholder('Senha nova', { exact: true }).fill('curta 1234');
   await cartao.getByPlaceholder('Repita a senha nova', { exact: true }).fill('curta 1234');

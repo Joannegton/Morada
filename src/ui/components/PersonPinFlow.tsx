@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { WrongPinError } from '../../crypto/vault';
 import type { Session } from '../../db/session';
 import { lockKindForRole } from '../../domain/lock-roster';
-import { passwordLength, validateNewPassword } from '../../domain/password';
+import { passwordLength, passwordRuleText, passwordShortfall, validateNewPassword } from '../../domain/password';
 import { ROLE_LABEL, type StaffRecord } from '../../domain/staff';
 import { UserError } from '../../errors';
 import { useNotify } from '../common';
@@ -64,11 +64,10 @@ function Handover({ session, person, reset, adminPw, onLock }: { session: Sessio
   const pw2Ref = useRef<HTMLInputElement>(null);
   const pwRef = useRef<HTMLInputElement>(null);
   const admin = lockKindForRole(person.role) === 'admin';
-  const min = admin ? 12 : 8;
   const length = passwordLength(pw);
   const mismatch = !!pw2 && (repeatTouched || pw2.length >= pw.length) && pw !== pw2;
   const ruleProblem = pw2 ? validateNewPassword(pw, { admin, username: person.username }) : null;
-  const rule = admin ? 'Mínimo de 12 caracteres. Frase longa também vale.' : 'Mínimo de 8 caracteres (10 se for só números). Frase longa também vale.';
+  const rule = passwordRuleText(admin);
 
   useEffect(() => {
     pwRef.current?.focus(); // depois do showModal do HandoverDialog (o efeito do filho roda antes)
@@ -133,7 +132,7 @@ function Handover({ session, person, reset, adminPw, onLock }: { session: Sessio
       </p>
       <PasswordField label="Senha nova" value={pw} onInput={setPw} inputRef={pwRef} isNew describedBy="senha-regra" enterKeyHint="next" onEnter={() => pw2Ref.current?.focus()} />
       <p class="muted" role="status" aria-live="polite" id="senha-faltam">
-        {pw && length < min ? `Faltam ${min - length} caracteres.` : ''}
+        {passwordShortfall(pw, admin)}
       </p>
       <PasswordField
         label="Repita a senha nova"

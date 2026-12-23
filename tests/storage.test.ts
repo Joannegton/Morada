@@ -15,7 +15,7 @@ import { DEFAULT_SETTINGS } from '../src/domain/types';
 
 let n = 0;
 const freshDb = () => openDatabase(`test-${++n}`);
-const PIN = 'girassol azul 42';
+const PIN = 'Girassol azul 42!';
 const input = { code: 'ML1', carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' };
 
 describe('cofre', () => {
@@ -58,7 +58,7 @@ describe('sessão (cofre v4, o que o app cria hoje)', () => {
     if (!r.ok) throw new Error('PIN');
     const reopened = await Session.open(db, r.key);
     expect(reopened.get(p.id)?.status).toBe('entregue');
-    expect((await attemptPin(db, 'cafe com leite 15', undefined, undefined, { lock: 0 })).ok).toBe(false);
+    expect((await attemptPin(db, 'Cafe com leite 15!', undefined, undefined, { lock: 0 })).ok).toBe(false);
   }, 60_000);
 
   it('trocar PIN (sem sync) recifra tudo: o PIN antigo não abre os dados novos', async () => {
@@ -66,9 +66,9 @@ describe('sessão (cofre v4, o que o app cria hoje)', () => {
     const session = await Session.open(db, await initializeVault(db, PIN));
     await session.setOperator('Ana');
     await session.receive(input);
-    await session.changePin(PIN, 'lua cheia 7301');
+    await session.changePin(PIN, 'Lua cheia 7301!');
     expect((await attemptPin(db, PIN, undefined, undefined, { lock: 0 })).ok).toBe(false);
-    const r = await attemptPin(db, 'lua cheia 7301', undefined, undefined, { lock: 0 });
+    const r = await attemptPin(db, 'Lua cheia 7301!', undefined, undefined, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     expect((await Session.open(db, r.key)).list()).toHaveLength(1);
   }, 120_000);
@@ -109,11 +109,11 @@ describe('sessão', () => {
     await session.setOperator('Ana');
     const p = await session.receive(input);
     await session.deliver([p.id], 'João', new Uint8Array([1, 2, 3]));
-    await session.changePin(PIN, 'lua cheia 7301');
+    await session.changePin(PIN, 'Lua cheia 7301!');
 
     const header = (await readVaultHeader(db))!;
     await expect(openVault(PIN, header)).rejects.toBeInstanceOf(WrongPinError);
-    const reopened = await Session.open(db, await openVault('lua cheia 7301', header));
+    const reopened = await Session.open(db, await openVault('Lua cheia 7301!', header));
     expect(reopened.get(p.id)?.status).toBe('entregue');
     await expect(reopened.loadSignature(reopened.get(p.id)!.signatureId!)).resolves.toBeDefined();
   });
@@ -121,12 +121,12 @@ describe('sessão', () => {
   it('cofre v2: troca para senha alfanumérica válida; senha fraca não numérica continua recusada', async () => {
     const db = await freshDb();
     const session = await Session.open(db, await initializeVaultV2(db, PIN));
-    await expect(session.changePin(PIN, 'portaria1')).rejects.toBeInstanceOf(UserError);
-    await expect(session.changePin(PIN, '\uFF47irassol azul 42')).rejects.toThrow(/diferente da atual/); // mesma senha na forma NFKC
+    await expect(session.changePin(PIN, 'Portaria1!')).rejects.toBeInstanceOf(UserError);
+    await expect(session.changePin(PIN, '\uFF27irassol azul 42!')).rejects.toThrow(/diferente da atual/); // mesma senha na forma NFKC
     await expect(session.changePin(PIN, '730164')).rejects.toBeInstanceOf(UserError); // PIN de 6 dígitos não vale como senha nova
-    await session.changePin(PIN, 'rio de luz 2026');
+    await session.changePin(PIN, 'Rio de luz 2026!');
     const header = (await readVaultHeader(db))!;
-    await expect(openVault('rio de luz 2026', header)).resolves.toBeDefined();
+    await expect(openVault('Rio de luz 2026!', header)).resolves.toBeDefined();
   });
 
   it('backup restaura em outro aparelho com o PIN, e não sem ele', async () => {
@@ -160,7 +160,7 @@ describe('sessão', () => {
 
   async function destinationWithData() {
     const dest = await freshDb();
-    const s = await Session.open(dest, await initializeVaultV2(dest, 'lua cheia 7301'));
+    const s = await Session.open(dest, await initializeVaultV2(dest, 'Lua cheia 7301!'));
     await s.setOperator('Bia');
     const p = await s.receive({ ...input, code: 'DEST1' });
     return { dest, p, header: (await readVaultHeader(dest))! };
@@ -168,7 +168,7 @@ describe('sessão', () => {
 
   async function expectDestinationIntact(dest: Awaited<ReturnType<typeof freshDb>>, id: string, header: unknown) {
     expect(await readVaultHeader(dest)).toEqual(header);
-    const s = await Session.open(dest, await openVault('lua cheia 7301', (await readVaultHeader(dest))!));
+    const s = await Session.open(dest, await openVault('Lua cheia 7301!', (await readVaultHeader(dest))!));
     expect(s.get(id)?.code).toBe('DEST1');
   }
 

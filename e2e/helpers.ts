@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 
-export const PIN = 'girassol azul 42';
+export const PIN = 'Girassol azul 42!';
 /** PIN numérico antigo (cofre v2 e backup v3 semeados): a migração aceita o PIN de hoje, só dígitos. */
 export const PIN_V2 = '482915';
 

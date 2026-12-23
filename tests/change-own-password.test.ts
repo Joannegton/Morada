@@ -17,10 +17,10 @@ const C = passthroughCoordinator;
 const NOW = () => 1_000_000;
 // Depois de uma falha contada o bloqueio progressivo vale por um tempo: as conferências de entrada usam um relógio bem adiante.
 const LATER = () => 9_000_000_000_000;
-const ADMIN = 'ponte de vidro 4829';
-const ADMIN_NEW = 'sol de inverno 7301';
-const BETO_PW = 'lua cheia 7301';
-const BETO_NEW = 'rio manso 1928';
+const ADMIN = 'Ponte de vidro 4829!';
+const ADMIN_NEW = 'Sol de inverno 7301!';
+const BETO_PW = 'Lua cheia 7301!';
+const BETO_NEW = 'Rio manso 1928!';
 let n = 0;
 
 const originalDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
@@ -134,7 +134,7 @@ describe('porteiro troca a própria senha com o síndico presente', () => {
     if (!fresh.ok) return;
     expect((await Session.open(db, fresh.key, C)).list().map((p) => p.code)).toEqual(['OWN001']);
     // a senha antiga já não vale nem como "senha atual"
-    await expect(beto.changeOwnPassword(BETO_PW, 'outra senha 9921', { approver: { username: 'ana', password: ADMIN } })).rejects.toThrow(/não confere/);
+    await expect(beto.changeOwnPassword(BETO_PW, 'Outra senha 9921!', { approver: { username: 'ana', password: ADMIN } })).rejects.toThrow(/não confere/);
   });
 
   it('outra aba do mesmo usuário fica invalidada depois da troca', async () => {
@@ -142,7 +142,7 @@ describe('porteiro troca a própria senha com o síndico presente', () => {
     const a = await open(2, BETO_PW);
     const b = await open(2, BETO_PW);
     await a.changeOwnPassword(BETO_PW, BETO_NEW, { approver: { username: 'ana', password: ADMIN } });
-    await expect(b.changeOwnPassword(BETO_PW, 'outra senha 9921', { approver: { username: 'ana', password: ADMIN } })).rejects.toBeInstanceOf(VaultChangedError);
+    await expect(b.changeOwnPassword(BETO_PW, 'Outra senha 9921!', { approver: { username: 'ana', password: ADMIN } })).rejects.toBeInstanceOf(VaultChangedError);
     expect(b.isDisposed).toBe(true);
   });
 
@@ -207,8 +207,8 @@ describe('administrador troca a própria senha', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const s2 = await Session.open(db, r.key, C);
-    await s2.changeOwnPassword(ADMIN_NEW, 'rio manso 77 azul', { changeKey: true });
-    const r2 = await attemptLogin(db, 'ana', 'rio manso 77 azul', LATER, C);
+    await s2.changeOwnPassword(ADMIN_NEW, 'Rio manso 77 azul!', { changeKey: true });
+    const r2 = await attemptLogin(db, 'ana', 'Rio manso 77 azul!', LATER, C);
     expect(r2.ok).toBe(true);
     if (!r2.ok) return;
     expect((await Session.open(db, r2.key, C)).list().map((p) => p.code)).toEqual(['OWN001']);

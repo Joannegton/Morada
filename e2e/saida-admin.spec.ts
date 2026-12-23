@@ -3,12 +3,12 @@ import { criarPinEOperador, PIN } from './helpers';
 
 test.setTimeout(600_000);
 
-const SENHA_ANA = 'ponte de vidro 4829';
-const SENHA_ANA_NOVA = 'novo cais de pedra 17';
-const SENHA_CAIO = 'sol de inverno 7301';
-const SENHA_BETO = 'lua cheia 7301';
-const SENHA_LIA = 'campo aberto 8842 ok';
-const SENHA_CAIO_NOVA = 'velho rio de prata 22';
+const SENHA_ANA = 'Ponte de vidro 4829!';
+const SENHA_ANA_NOVA = 'Novo cais de pedra 17!';
+const SENHA_CAIO = 'Sol de inverno 7301!';
+const SENHA_BETO = 'Lua cheia 7301!';
+const SENHA_LIA = 'Campo aberto 8842 ok!';
+const SENHA_CAIO_NOVA = 'Velho rio de prata 22!';
 
 async function entrar(page: Page, usuario: string, senha: string) {
   await page.getByPlaceholder('Usuário', { exact: true }).fill(usuario);

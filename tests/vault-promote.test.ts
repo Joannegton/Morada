@@ -17,11 +17,11 @@ import {
 import { decryptJson, encryptJson, isGuessablePin, randomBytes, WrongPinError } from '../src/crypto/vault';
 import { UserError, VaultTamperedError } from '../src/errors';
 
-const SHARED = 'chuva 583907';
-const SHARED_NEW = 'chuva 916254';
-const SIND = 'ponte de vidro 4829';
-const OTHER = 'sol de inverno 7301';
-const THIRD = 'chuva 9153728460';
+const SHARED = 'Chuva 583907!';
+const SHARED_NEW = 'Chuva 916254!';
+const SIND = 'Ponte de vidro 4829!';
+const OTHER = 'Sol de inverno 7301!';
+const THIRD = 'Chuva 9153728460!';
 
 // Poucas iterações só aqui; o cabeçalho continua dizendo 600 mil (produção).
 const originalDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);

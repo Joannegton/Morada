@@ -38,12 +38,12 @@ import { exportV3, legacyBackupText } from './helpers/backup-fixtures';
 import { validSyncConfig } from './helpers/sync-config';
 
 const C = passthroughCoordinator;
-const PIN = 'girassol azul 42';
-const NEW_PIN = 'lua cheia 7301';
-const SYNC_PIN = 'tomate verde 4829';
-const SYNC_NEW_PIN = 'nuvem rosa 7301';
-const ADMIN_PIN = 'ponte de vidro 4829';
-const ADMIN_NEW_PIN = 'sol de inverno 7301';
+const PIN = 'Girassol azul 42!';
+const NEW_PIN = 'Lua cheia 7301!';
+const SYNC_PIN = 'Tomate verde 4829!';
+const SYNC_NEW_PIN = 'Nuvem rosa 7301!';
+const ADMIN_PIN = 'Ponte de vidro 4829!';
+const ADMIN_NEW_PIN = 'Sol de inverno 7301!';
 const NOW = () => 1_000_000;
 let n = 0;
 
@@ -260,7 +260,7 @@ describe('troca de PIN no v4 (fechadura 0)', () => {
       await session.changePin(PIN, NEW_PIN);
       const now = (await readStoredHeader(db)) as VaultHeaderV4;
       // Com a chave antiga não se autoriza nada sobre o cabeçalho novo.
-      await expect(changeLockPin(now, oldAdmin, 0, 'chuva 9153728460')).rejects.toBeInstanceOf(VaultTamperedError);
+      await expect(changeLockPin(now, oldAdmin, 0, 'Chuva 9153728460!')).rejects.toBeInstanceOf(VaultTamperedError);
       // Cabeçalho antigo reposto por inteiro (válido, assinado com a chave antiga): a epoch e o canário recusam.
       await db.put('meta', before, 'vault');
       const old = await openVaultLock(before, 0, PIN);
@@ -348,7 +348,7 @@ describe('renovação local no v4', () => {
 
   it('PIN errado conta e nada muda; com sincronização ou troca pendente recusa', async () => {
     const { db, header, session } = await fixture();
-    await expect(session.renewLocalMaster('lua cheia 7301')).rejects.toBeInstanceOf(WrongPinError);
+    await expect(session.renewLocalMaster('Lua cheia 7301!')).rejects.toBeInstanceOf(WrongPinError);
     expect((await readLockout(db)).failures).toBe(1);
     expect(await epochOf(db)).toBe(header.epoch);
     await db.put('meta', {} as never, 'pending-rotation');
@@ -394,7 +394,7 @@ describe('pareamento no v4', () => {
     } finally {
       m.fill(0);
     }
-    await expect(session.masterForPairing('lua cheia 7301')).rejects.toBeInstanceOf(WrongPinError);
+    await expect(session.masterForPairing('Lua cheia 7301!')).rejects.toBeInstanceOf(WrongPinError);
     expect((await readLockout(db)).failures).toBe(1);
     expect(await epochOf(db)).toBe(header.epoch); // só lê: não grava
   });
@@ -461,7 +461,7 @@ describe('reparar no v4', () => {
 
   it('exige administração e PIN certo; com sincronização recusa', async () => {
     const { db, header, session } = await fixture();
-    await expect(session.repair('lua cheia 7301')).rejects.toBeInstanceOf(WrongPinError);
+    await expect(session.repair('Lua cheia 7301!')).rejects.toBeInstanceOf(WrongPinError);
     expect(await epochOf(db)).toBe(header.epoch);
     const synced = await fixture(SYNC_PIN, true);
     await expect(synced.session.repair(SYNC_PIN)).rejects.toThrow(/sincroniza/);
@@ -524,7 +524,7 @@ describe('restauração com cofre v4 (R3)', () => {
     const { db, header } = await fixture();
     const { text, pin: bpin } = await backupText();
     const packages = await rowsOf(db);
-    await expect(restoreIntoLocked(db, parseBackup(text), bpin, { number: 0, pin: 'lua cheia 7301' }, C)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(restoreIntoLocked(db, parseBackup(text), bpin, { number: 0, pin: 'Lua cheia 7301!' }, C)).rejects.toBeInstanceOf(WrongPinError);
     expect((await readLockout(db)).failures).toBe(1);
     expect(await rowsOf(db)).toEqual(packages);
     expect(await epochOf(db)).toBe(header.epoch);
@@ -537,7 +537,7 @@ describe('restauração com cofre v4 (R3)', () => {
     const file = JSON.parse(text) as { packages: Array<{ data: string }> };
     file.packages[0]!.data = file.packages[0]!.data.replace(/^./, (c) => (c === 'A' ? 'B' : 'A'));
     await expect(restoreIntoLocked(db, parseBackup(JSON.stringify(file)), bpin, { number: 0, pin: PIN }, C)).rejects.toBeInstanceOf(InvalidBackupError);
-    await expect(restoreIntoLocked(db, parseBackup(text), 'lua cheia 7301', { number: 0, pin: PIN }, C)).rejects.toBeInstanceOf(WrongBackupPinError);
+    await expect(restoreIntoLocked(db, parseBackup(text), 'Lua cheia 7301!', { number: 0, pin: PIN }, C)).rejects.toBeInstanceOf(WrongBackupPinError);
     expect((await readLockout(db)).failures).toBe(0); // PIN do backup errado não é tentativa do aparelho
     expect(await rowsOf(db)).toEqual(packages);
     expect(await epochOf(db)).toBe(header.epoch);
@@ -575,7 +575,7 @@ describe('restauração com cofre v4 (R3)', () => {
   });
 
   it('backup v3 com senha alfanumérica (qualquer formato bem formado) restaura em aparelho vazio, sem regra de senha fácil no backup', async () => {
-    for (const senha of ['girassol azul 42', 'portaria1', 'abc']) {
+    for (const senha of ['Girassol azul 42!', 'Portaria1!', 'portaria1', 'abc']) {
       const { text } = await backupText('ZZ998', senha);
       const db = await openDatabase(`ops-${++n}`);
       await restoreBackup(db, parseBackup(text), senha, C, { v4: { username: 'ana.sindica', password: ADMIN_PIN, newStaffName: 'Ana Sindica' } });
@@ -745,7 +745,7 @@ describe('revisão do 057b: cabeçalho reposto, auxiliares e corridas', () => {
   it('duas trocas de PIN em paralelo: uma falha e a epoch sobe 2 (rotação e troca de M) uma vez só', async () => {
     const { db, header, session, gate } = await fixture(PIN, false, true);
     gate.arm(2);
-    const out = await Promise.allSettled([session.changePin(PIN, NEW_PIN), session.changePin(PIN, 'chuva 915372')]);
+    const out = await Promise.allSettled([session.changePin(PIN, NEW_PIN), session.changePin(PIN, 'Chuva 915372!')]);
     gate.disarm();
     expect(out.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
     const lost = out.find((o) => o.status === 'rejected') as PromiseRejectedResult;
