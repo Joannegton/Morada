@@ -70,7 +70,7 @@ describe('M local novo (recifragem): gravação concorrente durante a operação
     await a.saveContact('', '1', [{ phone: PHONE }]);
     let k = 0;
     const count = injectDuringRekey(() => write(b, ++k), 1);
-    await expect(a.renewLocalMaster(PIN)).resolves.toEqual({ droppedContacts: 0, dropped: [] });
+    await expect(a.renewLocalMaster(PIN)).resolves.toEqual({ droppedContacts: 0, droppedStaff: 0, dropped: [] });
     vi.restoreAllMocks();
     expect(count()).toBe(1);
 

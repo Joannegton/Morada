@@ -10,14 +10,14 @@ import { createV1Database, V1_PIN, V1_PNG } from './helpers/v1-fixture';
 
 let n = 0;
 
-describe('esquema do banco (v3)', () => {
-  it('banco v2 existente mantém os dados, ganha o store sync e a marca de migração', async () => {
+describe('esquema do banco (v4)', () => {
+  it('banco v2 existente mantém os dados, ganha os stores sync e staff e a marca de migração', async () => {
     const name = `mig-${++n}`;
     await createV1Database(name, { contacts: 1 });
     const db = await openDatabase(name);
     expect(db.version).toBe(DB_VERSION);
-    expect(DB_VERSION).toBe(3);
-    expect([...db.objectStoreNames].sort()).toEqual(['contacts', 'meta', 'packages', 'signatures', 'sync']);
+    expect(DB_VERSION).toBe(4);
+    expect([...db.objectStoreNames].sort()).toEqual(['contacts', 'meta', 'packages', 'signatures', 'staff', 'sync']);
     expect(await db.count('sync')).toBe(0);
     expect((await readVaultHeader(db))!.version).toBe(1); // o upgrade não toca nos registros
     expect(await db.count('packages')).toBe(2);
@@ -28,9 +28,9 @@ describe('esquema do banco (v3)', () => {
     db.close();
   });
 
-  it('instalação nova cria os 5 stores e nenhuma marca de migração', async () => {
+  it('instalação nova cria os 6 stores e nenhuma marca de migração', async () => {
     const db = await openDatabase(`mig-${++n}`);
-    expect([...db.objectStoreNames].sort()).toEqual(['contacts', 'meta', 'packages', 'signatures', 'sync']);
+    expect([...db.objectStoreNames].sort()).toEqual(['contacts', 'meta', 'packages', 'signatures', 'staff', 'sync']);
     db.close();
   });
 

@@ -11,11 +11,12 @@ import {
   type VaultKeys,
 } from '../crypto/vault';
 import { parseContactRecord, type ContactRecord } from '../domain/contacts';
+import { parseStaffRecord, type StaffRecord } from '../domain/staff';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
 import { DEFAULT_SETTINGS, SIGNATURE_LOST_DETAIL, type PackageRecord, type Settings } from '../domain/types';
 import { atomicWrite, type WriteTx } from './atomic';
-import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { contactContext, pkgContext, staffContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import type { Db, StoredRecord } from './database';
 
 /**
@@ -25,7 +26,7 @@ import type { Db, StoredRecord } from './database';
  * Quem chama garante a trava de escrita entre abas.
  */
 
-export type UnreadableStore = 'packages' | 'signatures' | 'contacts' | 'settings';
+export type UnreadableStore = 'packages' | 'signatures' | 'contacts' | 'staff' | 'settings';
 
 /** Registro que não decifra (ou não valida), guardado como está no banco. */
 export interface UnreadableRecord {
@@ -71,6 +72,25 @@ export async function decryptContactsLenient(
   return { records, unreadable };
 }
 
+/** Decifra e valida a equipe; o que não decifra, não valida ou tem id diferente da chave do store vai em `unreadable`. */
+export async function decryptStaffLenient(
+  key: CryptoKey,
+  stored: StoredRecord[],
+): Promise<{ records: StaffRecord[]; unreadable: StoredRecord[] }> {
+  const records: StaffRecord[] = [];
+  const unreadable: StoredRecord[] = [];
+  for (const r of stored) {
+    try {
+      const record = parseStaffRecord(await decryptJson<unknown>(key, r, staffContext(r.id)));
+      if (record.id !== r.id) throw new UserError('Equipe inválida: id.');
+      records.push(record);
+    } catch {
+      unreadable.push(r);
+    }
+  }
+  return { records, unreadable };
+}
+
 export interface Scan {
   /** Ids de encomendas com referência de assinatura inexistente (o Reparar remove a referência). */
   dangling: string[];
@@ -79,11 +99,13 @@ export interface Scan {
   rawPackages: StoredRecord[];
   rawSignatures: StoredRecord[];
   rawContacts: StoredRecord[];
+  rawStaff: StoredRecord[];
   rawSettings: StoredRecord | undefined;
   packages: PackageRecord[];
   /** Ids das assinaturas legíveis. */
   signatures: { id: string; bytes: Bytes }[];
   contacts: ContactRecord[];
+  staff: StaffRecord[];
   settings: Settings | null; // null: não existe ou ilegível
   unreadable: UnreadableRecord[];
 }
@@ -93,14 +115,15 @@ export interface Scan {
  * `light`: assinaturas e telefones só são conferidos (decifrados e descartados), para a abertura da sessão.
  */
 export async function scan(db: Db, key: CryptoKey, opts: { light?: boolean } = {}): Promise<Scan> {
-  const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts'], 'readonly');
-  const [rawSettings, rawPackages, rawSignatures, rawContacts] = await Promise.all([
+  const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts', 'staff'], 'readonly');
+  const [rawSettings, rawPackages, rawSignatures, rawContacts, rawStaff] = await Promise.all([
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
     tx.objectStore('packages').getAll(),
     tx.objectStore('signatures').getAll(),
     tx.objectStore('contacts').getAll(),
+    tx.objectStore('staff').getAll(),
     tx.done,
-  ]).then(([s, p, g, c]) => [s, p, g, c] as const);
+  ]).then(([s, p, g, c, t]) => [s, p, g, c, t] as const);
 
   const unreadable: UnreadableRecord[] = [];
   const packages: PackageRecord[] = [];
@@ -128,6 +151,9 @@ export async function scan(db: Db, key: CryptoKey, opts: { light?: boolean } = {
   }
   const { records: contacts, unreadable: badContacts } = await decryptContactsLenient(key, rawContacts);
   for (const r of badContacts) unreadable.push({ store: 'contacts', record: r });
+  const { records: staff, unreadable: badStaff } = await decryptStaffLenient(key, rawStaff);
+  for (const r of badStaff) unreadable.push({ store: 'staff', record: r });
+  if (opts.light) staff.length = 0;
   if (opts.light) contacts.length = 0; // light: telefones só conferidos, não guardados
   let settings: Settings | null = null;
   if (rawSettings) {
@@ -141,7 +167,7 @@ export async function scan(db: Db, key: CryptoKey, opts: { light?: boolean } = {
   // Encomenda que cita uma assinatura que não existe no banco (nem ilegível): o backup não restauraria.
   const signatureIds = new Set(rawSignatures.map((r) => r.id));
   const dangling = packageEntries.filter((e) => e.record.signatureId && !signatureIds.has(e.record.signatureId)).map((e) => e.record.id);
-  return { dangling, packageEntries, rawPackages, rawSignatures, rawContacts, rawSettings, packages, signatures, contacts, settings, unreadable };
+  return { dangling, packageEntries, rawPackages, rawSignatures, rawContacts, rawStaff, rawSettings, packages, signatures, contacts, staff, settings, unreadable };
 }
 
 /** Todos os registros ilegíveis com `key` (inclusive telefones), como estão no banco. */
@@ -194,6 +220,8 @@ export interface RekeyResult {
   packages: { record: PackageRecord; stored: StoredRecord }[];
   settings: Settings;
   droppedContacts: number;
+  /** Pessoas da equipe ilegíveis descartadas. */
+  droppedStaff: number;
   /** Encomendas, assinaturas e ajustes ilegíveis descartados (só com dropUnreadable). */
   dropped: UnreadableRecord[];
 }
@@ -205,7 +233,7 @@ async function seal(key: CryptoKey, id: string, context: string, value: unknown)
 /** Uma tentativa: lê, recifra e grava com conferência no commit. */
 async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
   const s = await scan(a.db, a.oldKey);
-  const blocking = s.unreadable.filter((u) => u.store !== 'contacts');
+  const blocking = s.unreadable.filter((u) => u.store !== 'contacts' && u.store !== 'staff');
   if (blocking.length > 0 && !a.dropUnreadable) throw new UnreadableRecordsError(blocking);
   const inPlace = !a.next;
   const newKey = a.next?.keys.data ?? a.oldKey;
@@ -232,9 +260,11 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
   );
   const signatures: StoredRecord[] = [];
   const contacts: StoredRecord[] = [];
+  const staff: StoredRecord[] = [];
   if (!inPlace) {
     for (const g of s.signatures) signatures.push({ id: g.id, ...(await encryptBytes(newKey, g.bytes, sigContext(g.id))) });
     for (const c of s.contacts) contacts.push(await seal(newKey, c.id, contactContext(c.id), c));
+    for (const m of s.staff) staff.push(await seal(newKey, m.id, staffContext(m.id), m));
   }
   // Quarentenas e versões anteriores da sincronização (`meta['quarantine:*'|'prev:*']`) sobrevivem à troca de M:
   // o contexto de cada uma é a própria chave. As ilegíveis são descartadas.
@@ -267,12 +297,13 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     packages: fingerprint(s.rawPackages),
     signatures: fingerprint(s.rawSignatures),
     contacts: fingerprint(s.rawContacts),
+    staff: fingerprint(s.rawStaff),
     meta: fingerprint(s.rawSettings ? [s.rawSettings] : []),
   };
   let veto: Error | null = null;
   await atomicWrite(
     a.db,
-    a.extra ? ['meta', 'packages', 'signatures', 'contacts', 'sync'] : ['meta', 'packages', 'signatures', 'contacts'],
+    a.extra ? ['meta', 'packages', 'signatures', 'contacts', 'staff', 'sync'] : ['meta', 'packages', 'signatures', 'contacts', 'staff'],
     (tx, add) => {
       const meta = tx.objectStore('meta');
       if (a.next) add(meta.put(a.next.header, 'vault'));
@@ -284,6 +315,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
       });
       for (const r of signatures) add(tx.objectStore('signatures').put(r));
       for (const r of contacts) add(tx.objectStore('contacts').put(r));
+      for (const r of staff) add(tx.objectStore('staff').put(r));
       for (const u of s.unreadable) {
         if (u.store !== 'settings') add(tx.objectStore(u.store).delete(u.record.id));
       }
@@ -304,7 +336,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
       // O instantâneo cobre só o que o `rekey` recifra a partir de `seen`. O que `extra` lê (store `sync`, auditoria) não entra aqui:
       // `extra` assume o trinco de escrita (`Session.exclusive`, Web Locks entre abas), que mantém os outros escritores fora.
       snapshot: {
-        stores: ['packages', 'signatures', 'contacts'],
+        stores: ['packages', 'signatures', 'contacts', 'staff'],
         metaKeys: ['settings'],
         accept: (data) => Object.keys(seen).every((name) => fingerprint(data[name] ?? []) === seen[name]),
         reject: () => new ChangedWhileRekeying(),
@@ -315,6 +347,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     packages,
     settings,
     droppedContacts: s.unreadable.filter((u) => u.store === 'contacts').length,
+    droppedStaff: s.unreadable.filter((u) => u.store === 'staff').length,
     dropped: blocking,
   };
 }
