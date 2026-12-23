@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HttpError } from '../src/http-error.ts';
 import { createPasswordService, DEFAULT_SCRYPT_PARAMS, scryptDerive, type Derive } from '../src/password.ts';
-import { freshIp, makeApi, PASSWORD } from './helpers/api-env.ts';
+import { PASSWORD, WRONG_PASSWORD, freshIp, makeApi } from './helpers/api-env.ts';
 
 const FAST = { logN: 10, r: 8, p: 3 };
 
@@ -134,7 +134,7 @@ test('custo igual: senha errada de conta existente e de inexistente fazem o mesm
     const u = await e.seedCondo().then((c) => e.seedUser(c));
     const count = async (name: string): Promise<number> => {
       const before = seen.length;
-      const r = await e.call('POST', '/api/v1/auth/login', { body: { username: name, password: 'Errada senha 1!' }, ip: freshIp() });
+      const r = await e.call('POST', '/api/v1/auth/login', { body: { username: name, password: WRONG_PASSWORD }, ip: freshIp() });
       assert.equal(r.status, 401);
       return seen.length - before;
     };

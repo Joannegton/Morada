@@ -5,7 +5,7 @@ import { createApi } from '../src/api.ts';
 import { routeMatrix, send, type RouteDef } from '../src/app.ts';
 import type { Central } from '../src/db-central.ts';
 import { createPasswordService } from '../src/password.ts';
-import { freshIp, makeApi, type ApiEnv } from './helpers/api-env.ts';
+import { WRONG_PASSWORD, freshIp, makeApi, type ApiEnv } from './helpers/api-env.ts';
 
 let env: ApiEnv;
 before(async () => {
@@ -105,7 +105,7 @@ test('X-Forwarded-For forjado por socket fora de TRUST_PROXY_FROM não muda o pr
     const u = await e.seedUser(await e.seedCondo());
     const codes: number[] = [];
     for (let i = 0; i < 5; i++) {
-      codes.push((await e.call('POST', '/api/v1/auth/login', { body: { username: u.username, password: 'Errada senha 1!' }, ip: `203.0.113.${i * 10}` })).status);
+      codes.push((await e.call('POST', '/api/v1/auth/login', { body: { username: u.username, password: WRONG_PASSWORD }, ip: `203.0.113.${i * 10}` })).status);
     }
     assert.deepEqual(codes, [401, 401, 401, 401, 429], 'cada IP forjado cairia num prefixo novo se o cabeçalho valesse');
     const rows = await e.sql<{ ip_prefix: string }>('SELECT ip_prefix FROM login_failures');
@@ -117,7 +117,7 @@ test('X-Forwarded-For forjado por socket fora de TRUST_PROXY_FROM não muda o pr
 
 test('prefixo do bloqueio: /24 no IPv4 e /64 no IPv6, atrás do proxy confiável (último item do X-Forwarded-For)', async () => {
   const u = await env.seedUser(await env.seedCondo());
-  const bad = (ip: string) => env.call('POST', '/api/v1/auth/login', { body: { username: u.username, password: 'Errada senha 1!' }, headers: { 'X-Forwarded-For': ip } });
+  const bad = (ip: string) => env.call('POST', '/api/v1/auth/login', { body: { username: u.username, password: WRONG_PASSWORD }, headers: { 'X-Forwarded-For': ip } });
   await bad('1.1.1.1, 192.0.2.77');
   await bad('2001:db8:1:2:3:4:5:6');
   await bad('2001:db8:1:2:ffff::1');

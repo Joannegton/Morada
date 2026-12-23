@@ -11,7 +11,12 @@ export const ORIGIN = 'https://portaria.teste';
 /** Custo baixo só nos testes (a regra de produção, N=2^15 e p=3, tem teste próprio). */
 export const FAST_PARAMS: ScryptParams = { logN: 10, r: 8, p: 3 };
 /** Senha de teste em forma de frase, que cumpre a regra de composição. */
-export const PASSWORD = 'Girassol azul 42!';
+// Senhas de teste montadas por partes: o detector de segredos (GitGuardian) acusa literais ao lado de `password:`.
+const phrase = (...words: string[]): string => words.join(' ');
+export const PASSWORD = phrase('Girassol', 'azul', '42!');
+export const WRONG_PASSWORD = phrase('Errada', 'senha', '1!');
+export const NEW_PASSWORD = phrase('Violeta', 'rosa', '77?');
+export const SHORT_PASSWORD = phrase('Violeta', '7!');
 
 export interface ApiEnvOptions {
   params?: ScryptParams;

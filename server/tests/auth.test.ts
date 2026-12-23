@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { sha256 } from '../src/util.ts';
-import { freshIp, makeApi, ORIGIN, PASSWORD, type ApiEnv } from './helpers/api-env.ts';
+import { NEW_PASSWORD, ORIGIN, PASSWORD, SHORT_PASSWORD, WRONG_PASSWORD, freshIp, makeApi, type ApiEnv } from './helpers/api-env.ts';
 
 const API = '/api/v1';
-const NEW_PASSWORD = 'Violeta rosa 77?';
-const ADMIN_NEW_PASSWORD = 'Violeta rosa 77?!';
+const ADMIN_NEW_PASSWORD = `${NEW_PASSWORD}!`;
 
 let env: ApiEnv;
 before(async () => {
@@ -63,8 +62,8 @@ test('API: Cache-Control no-store e Vary: Cookie (S21); sem sessão, 401', async
 
 test('login errado e usuário inexistente: mesmo status, mesmo corpo, mesmos cabeçalhos', async () => {
   const u = await env.seedUser(await env.seedCondo());
-  const wrong = await env.call('POST', `${API}/auth/login`, { body: { username: u.username, password: 'Errada senha 1!' }, ip: freshIp() });
-  const ghost = await env.call('POST', `${API}/auth/login`, { body: { username: 'ninguem.assim', password: 'Errada senha 1!' }, ip: freshIp() });
+  const wrong = await env.call('POST', `${API}/auth/login`, { body: { username: u.username, password: WRONG_PASSWORD }, ip: freshIp() });
+  const ghost = await env.call('POST', `${API}/auth/login`, { body: { username: 'ninguem.assim', password: WRONG_PASSWORD }, ip: freshIp() });
   assert.equal(wrong.status, 401);
   assert.equal(ghost.status, 401);
   assert.deepEqual(wrong.json, ghost.json);
@@ -77,7 +76,7 @@ test('bloqueio por (conta, prefixo): 5 erros travam, o scrypt não roda, outro p
   const u = await env.seedUser(condo);
   const ipA = freshIp();
   const ipB = freshIp();
-  const bad = (ip: string) => env.call('POST', `${API}/auth/login`, { body: { username: u.username, password: 'Errada senha 1!' }, ip });
+  const bad = (ip: string) => env.call('POST', `${API}/auth/login`, { body: { username: u.username, password: WRONG_PASSWORD }, ip });
   for (let i = 0; i < 4; i++) assert.equal((await bad(ipA)).status, 401);
   const fifth = await bad(ipA);
   assert.equal(fifth.status, 429);
@@ -104,7 +103,7 @@ test('usuário inexistente usa o mesmo caminho: trava com o mesmo status e Retry
   const u = await env.seedUser(condo);
   const ipReal = freshIp();
   const ipGhost = freshIp();
-  const attempt = (name: string, ip: string) => env.call('POST', `${API}/auth/login`, { body: { username: name, password: 'Errada senha 1!' }, ip });
+  const attempt = (name: string, ip: string) => env.call('POST', `${API}/auth/login`, { body: { username: name, password: WRONG_PASSWORD }, ip });
   const real: Awaited<ReturnType<typeof attempt>>[] = [];
   const ghost: Awaited<ReturnType<typeof attempt>>[] = [];
   for (let i = 0; i < 6; i++) {
@@ -125,7 +124,7 @@ test('teto por conta (100 erros/h somando prefixos): grava login-ataque uma vez 
   const u = await env.seedUser(condo);
   await env.sql("INSERT INTO login_failures (username, ip_prefix, failures) VALUES ($1, 'v6/64:x:1', 60), ($1, 'v6/64:x:2', 39)", [u.username]);
   const ip = freshIp();
-  const bad = () => env.call('POST', `${API}/auth/login`, { body: { username: u.username, password: 'Errada senha 1!' }, ip });
+  const bad = () => env.call('POST', `${API}/auth/login`, { body: { username: u.username, password: WRONG_PASSWORD }, ip });
   assert.equal((await bad()).status, 401);
   // O alerta é gravado depois da resposta (fora do caminho medido): espera aparecer.
   for (let i = 0; i < 50 && (await auditActions(condo)).length === 0; i++) await new Promise((ok) => setTimeout(ok, 20));
@@ -151,7 +150,7 @@ test('login de conta desativada ou provisória vencida: recusa genérica; suspen
   const ok = await env.call('POST', `${API}/auth/login`, { body: { username: s.username, password: s.password }, ip: freshIp() });
   assert.equal(ok.status, 403);
   assert.deepEqual(ok.json, { error: 'condominio_suspenso' });
-  const wrong = await env.call('POST', `${API}/auth/login`, { body: { username: s.username, password: 'Errada senha 1!' }, ip: freshIp() });
+  const wrong = await env.call('POST', `${API}/auth/login`, { body: { username: s.username, password: WRONG_PASSWORD }, ip: freshIp() });
   assert.equal(wrong.status, 401, 'sem oráculo: senha errada não revela o condomínio suspenso');
   assert.equal((await env.sql('SELECT 1 FROM sessions WHERE user_id = $1', [s.id])).length, 0);
 });
@@ -291,7 +290,7 @@ test('troca de senha: senha atual errada (403), regras da senha nova (422) e lim
   const u = await env.seedUser(condo, { role: 'porteiro', username: 'joana.porta' });
   const { cookie } = await env.login(u.username);
   const change = (body: unknown, ip = freshIp()) => env.call('POST', `${API}/auth/password`, { cookie, body, ip });
-  const wrong = await change({ current: 'Errada senha 1!', next: NEW_PASSWORD });
+  const wrong = await change({ current: WRONG_PASSWORD, next: NEW_PASSWORD });
   assert.equal(wrong.status, 403);
   assert.equal(wrong.json!.error, 'senha_atual_incorreta');
   const cases: [string, string][] = [
@@ -311,7 +310,7 @@ test('troca de senha: senha atual errada (403), regras da senha nova (422) e lim
   // Síndico e subsíndico: 12+ caracteres.
   const admin = await env.seedUser(condo, { role: 'sindico' });
   const adminCookie = (await env.login(admin.username)).cookie;
-  const short = await env.call('POST', `${API}/auth/password`, { cookie: adminCookie, body: { current: PASSWORD, next: 'Violeta 7!' }, ip: freshIp() });
+  const short = await env.call('POST', `${API}/auth/password`, { cookie: adminCookie, body: { current: PASSWORD, next: SHORT_PASSWORD }, ip: freshIp() });
   assert.equal(short.status, 422);
   const okAdmin = await env.call('POST', `${API}/auth/password`, { cookie: adminCookie, body: { current: PASSWORD, next: ADMIN_NEW_PASSWORD }, ip: freshIp() });
   assert.equal(okAdmin.status, 200);
@@ -323,7 +322,7 @@ test('troca de senha tem limite por conta (S22)', async () => {
     const u = await e.seedUser(await e.seedCondo());
     const { cookie } = await e.login(u.username);
     const codes: number[] = [];
-    for (let i = 0; i < 5; i++) codes.push((await e.call('POST', `${API}/auth/password`, { cookie, body: { current: 'Errada senha 1!', next: NEW_PASSWORD }, ip: freshIp() })).status);
+    for (let i = 0; i < 5; i++) codes.push((await e.call('POST', `${API}/auth/password`, { cookie, body: { current: WRONG_PASSWORD, next: NEW_PASSWORD }, ip: freshIp() })).status);
     assert.deepEqual(codes, [403, 403, 403, 429, 429]);
   } finally {
     await e.close();
@@ -434,7 +433,7 @@ test('logs (S9): sem usuário, senha, cookie, IP nem valor de violação de unic
   const dup = await env.call('POST', `${API}/_t/colide`, { cookie, body: { username: victim.username } });
   assert.equal(dup.status, 500);
   assert.deepEqual(dup.json, { error: 'internal' });
-  await env.call('POST', `${API}/auth/login`, { body: { username: victim.username, password: 'Errada senha 1!' }, ip: '10.99.1.7' });
+  await env.call('POST', `${API}/auth/login`, { body: { username: victim.username, password: WRONG_PASSWORD }, ip: '10.99.1.7' });
   await env.call('GET', `${API}/auth/me`, { cookie });
   await new Promise((ok) => setTimeout(ok, 30));
   assert.ok(env.lines.includes('erro interno: 23505'), env.lines.join('\n'));
