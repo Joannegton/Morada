@@ -89,7 +89,7 @@ async function seedUser(env: CentralEnv, condoId: string, role = 'porteiro', ext
   await withCondo(env.admin, condoId, (q) =>
     q.query(
       'INSERT INTO users (id, condo_id, username, name, role, password_hash, unit, active, temp_password_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-      [id, condoId, username, 'Fulano', role, `scrypt$15$8$3$sal$${id}`, role === 'morador' ? '101' : null, extra.active ?? true, extra.tempExpiresAt ?? null],
+      [id, condoId, username, 'Fulano', role, `hash-de-teste-${id}`, role === 'morador' ? '101' : null, extra.active ?? true, extra.tempExpiresAt ?? null],
     ),
   );
   return { id, username };
@@ -348,14 +348,14 @@ export const centralScenarios: Scenario[] = [
       await withCondo(env.app, a, async (q) => {
         const r = await q.query<{ username: string }>('SELECT id, condo_id, username, name, role, active FROM users WHERE id = $1', [u.id]);
         assert.equal(r.rows[0]?.username, u.username);
-        await q.query('UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1', [u.id, 'scrypt$novo']);
+        await q.query('UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1', [u.id, 'hash-novo-de-teste']);
       });
       await assert.rejects(
         withCondo(env.app, a, (q) => q.query('UPDATE users SET name = $2 WHERE id = $1 RETURNING password_hash', [u.id, 'x'])),
         denied,
       );
       // Foi gravada de verdade (quem vê é a função auth_login).
-      assert.equal((await createCentral(env.app).auth.login(u.username, '10.0.0.0/24'))?.password_hash, 'scrypt$novo');
+      assert.equal((await createCentral(env.app).auth.login(u.username, '10.0.0.0/24'))?.password_hash, 'hash-novo-de-teste');
     },
   ],
   [
@@ -406,7 +406,7 @@ export const centralScenarios: Scenario[] = [
       assert.equal(l?.user_id, u.id);
       assert.equal(l?.condo_id, a);
       assert.equal(l?.condo_status, 'ativo');
-      assert.match(l!.password_hash!, /^scrypt\$/);
+      assert.match(l!.password_hash!, /^hash-de-teste-/);
       assert.equal(await central.auth.login('naoexiste', P), null);
       // O prefixo é obrigatório e não vazio.
       await assert.rejects(central.auth.login(u.username, ''), /ip_prefix_obrigatorio/);
@@ -447,7 +447,7 @@ export const centralScenarios: Scenario[] = [
       const locked = await central.auth.login(u.username, P);
       assert.equal(locked?.password_hash, null);
       assert.ok(locked?.locked_until);
-      assert.match((await central.auth.login(u.username, '20.0.0.0/24'))!.password_hash!, /^scrypt\$/);
+      assert.match((await central.auth.login(u.username, '20.0.0.0/24'))!.password_hash!, /^hash-de-teste-/);
       assert.equal(await central.auth.lockState(u.username, '20.0.0.0/24'), null);
       // Par travado não abre sessão, nem com a senha certa.
       await assert.rejects(central.auth.ok(u.id, sha(), exp, P), /conta_travada/);
