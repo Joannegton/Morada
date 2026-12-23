@@ -15,9 +15,9 @@ import { UserError, VaultChangedError, VaultKeyMismatchError, VaultTamperedError
 import { validSyncConfig } from './helpers/sync-config';
 
 const C = passthroughCoordinator;
-const SHARED = 'girassol azul 42';
-const SHARED_NEW = 'lua cheia 7301';
-const SINDICO_PW = 'ponte de vidro 4829';
+const SHARED = 'Girassol azul 42!';
+const SHARED_NEW = 'Lua cheia 7301!';
+const SINDICO_PW = 'Ponte de vidro 4829!';
 const NOW = () => 1_000_000;
 let n = 0;
 
@@ -165,7 +165,7 @@ describe('promoteSindico', () => {
     const por = await session.saveStaff({ name: 'Caio', role: 'porteiro', number: 3, username: 'caio.p' });
     await expect(session.promoteSindico(SHARED, { staffId: por.id }, SINDICO_PW)).rejects.toBeInstanceOf(UserError);
     await expect(session.promoteSindico(SHARED, NEW_PERSON, 'curta')).rejects.toBeInstanceOf(UserError);
-    await expect(session.promoteSindico(SHARED, NEW_PERSON, 'aaaaaaaaaaaa')).rejects.toBeInstanceOf(UserError);
+    await expect(session.promoteSindico(SHARED, NEW_PERSON, 'Aaaaaaaaaaaa 7!')).rejects.toBeInstanceOf(UserError);
     await expect(session.promoteSindico(SHARED, NEW_PERSON, SHARED)).rejects.toBeInstanceOf(UserError);
     await expect(session.promoteSindico(SHARED, { name: 'Dani', username: 'admin' }, SINDICO_PW)).rejects.toBeInstanceOf(UserError);
     expect((await readLockout(db)).failures).toBe(0);
@@ -201,7 +201,7 @@ describe('promoteSindico', () => {
 
   it('cabeçalho trocado no meio da derivação: recusa e não grava', async () => {
     const { db, session } = await device();
-    const other = await createSharedLockVault('outro segredo 8812');
+    const other = await createSharedLockVault('Outro segredo 8812!');
     const real = crypto.subtle.deriveKey;
     let hit = false;
     crypto.subtle.deriveKey = ((...a: Parameters<typeof real>) => {

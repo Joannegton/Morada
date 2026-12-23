@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
-import { samePassword, validateNewPassword } from '../../domain/password';
+import { passwordRuleText, passwordShortfall, samePassword, validateNewPassword } from '../../domain/password';
 import { syncPinProblem } from '../../domain/sync-pin';
 import { UserError } from '../../errors';
 import { useNotify } from '../common';
@@ -29,7 +29,7 @@ export function ChangeOwnPasswordCard({ session, onLock }: { session: Session; o
   const only = session.isOnlyLock;
   const canChangeKey = admin && only && !syncing;
   const [username, setUsername] = useState<string | undefined>(undefined);
-  const { pw, setPw, pw2, setPw2, setRepeatTouched, length, min, mismatch } = useNewPasswordPair(admin, username);
+  const { pw, setPw, pw2, setPw2, setRepeatTouched, mismatch } = useNewPasswordPair(admin, username);
   const [changeKey, setChangeKey] = useState(false);
   const [current, setCurrent] = useState<string | null>(null);
   const [progress, setProgress] = useState('');
@@ -50,7 +50,7 @@ export function ChangeOwnPasswordCard({ session, onLock }: { session: Session; o
       alive.current = false;
     };
   }, [session]);
-  const rule = admin ? 'Mínimo de 12 caracteres para administrador. Frase longa também vale.' : 'Mínimo de 8 caracteres (10 se for só números). Frase longa também vale.';
+  const rule = passwordRuleText(admin);
 
   const finish = (text: string) => {
     setEntryNotice(text);
@@ -80,7 +80,7 @@ export function ChangeOwnPasswordCard({ session, onLock }: { session: Session; o
       </p>
       <PasswordField label="Senha nova" value={pw} onInput={setPw} inputRef={pwRef} describedBy="own-rule" isNew enterKeyHint="next" disabled={busy} onEnter={() => pw2Ref.current?.focus()} />
       <p class="muted" role="status" aria-live="polite">
-        {pw && length < min ? `Faltam ${min - length} caracteres.` : ''}
+        {passwordShortfall(pw, admin)}
       </p>
       <PasswordField
         label="Repita a senha nova"

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { WrongPinError } from '../../crypto/vault';
 import type { Session } from '../../db/session';
 import { AdminExitPasswordError, type AdminExitPlan } from '../../db/staff-locks';
-import { samePassword } from '../../domain/password';
+import { passwordRuleText, samePassword } from '../../domain/password';
 import type { StaffRecord } from '../../domain/staff';
 import { UserError } from '../../errors';
 import { useNotify } from '../common';
@@ -61,10 +61,10 @@ function NewPair({ person, current, onValid, disabled, onEnter, firstRef }: { pe
   }, [next]);
   return (
     <>
-      <p class="muted">Mínimo de 12 caracteres para a senha nova. Frase longa também vale.</p>
+      <p class="muted">{`Senha nova: ${passwordRuleText(true)}`}</p>
       <PasswordField label="Senha nova" value={pair.pw} onInput={pair.setPw} inputRef={firstRef} isNew disabled={disabled} enterKeyHint="next" onEnter={() => againRef.current?.focus()} />
       <p class="muted" role="status" aria-live="polite">
-        {pair.pw && pair.length < pair.min ? `Faltam ${pair.min - pair.length} caracteres.` : ''}
+        {pair.shortfall}
       </p>
       <PasswordField label="Repita a senha nova" value={pair.pw2} onInput={pair.setPw2} inputRef={againRef} isNew invalid={pair.mismatch} disabled={disabled} enterKeyHint="go" onBlur={() => pair.setRepeatTouched(true)} onEnter={onEnter} />
       {pair.mismatch && (

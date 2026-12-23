@@ -42,7 +42,7 @@ test('restaurar com cofre v4 pede o PIN atual do aparelho e distingue os dois PI
 test('restaurar em aparelho vazio pede o síndico e a senha dele; só a fechadura dele existe', async ({ page }, testInfo) => {
   const arquivo = testInfo.outputPath('backup-vazio.json');
   writeFileSync(arquivo, await montarBackup([encomendaSintetica({ code: 'VAZ01', unit: '909' })]));
-  const senhaSindico = 'ponte de vidro 4829';
+  const senhaSindico = 'Ponte de vidro 4829!';
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Já tenho um backup' }).click();

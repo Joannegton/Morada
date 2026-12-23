@@ -36,7 +36,7 @@ import { activeDevice, C, pairDevice, pkgInput, SYNC_PIN, sync, type TestDevice 
  * telas de revogado e de restauração. Servidor falso em tests/helpers/fake-sync-server.ts.
  */
 
-const NEW_PIN = 'barco amarelo 73';
+const NEW_PIN = 'Barco amarelo 73!';
 let dbCount = 0;
 
 async function emptyDevice(server: FakeSyncServer) {

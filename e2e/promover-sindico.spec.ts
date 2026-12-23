@@ -3,7 +3,7 @@ import { criarPinEOperador, irParaAjustes, PIN } from './helpers';
 
 test.setTimeout(240_000);
 
-const SENHA_SINDICO = 'ponte de vidro 4829';
+const SENHA_SINDICO = 'Ponte de vidro 4829!';
 
 test('Setup, cartão do síndico, promove, bloqueia e entra com usuário e senha', async ({ page }) => {
   await criarPinEOperador(page);
@@ -14,7 +14,7 @@ test('Setup, cartão do síndico, promove, bloqueia e entra com usuário e senha
   await expect(cartao).toContainText('Se o celular oferecer salvar a senha, toque em Nunca.');
   await expect(cartao).toContainText('Sem a opção abaixo, a senha da portaria deixa de valer neste aparelho.');
   await expect(cartao.getByPlaceholder('Nova senha do síndico', { exact: true })).toHaveAttribute('autocomplete', 'new-password');
-  await expect(cartao).toContainText('12 caracteres ou mais');
+  await expect(cartao).toContainText('12 caracteres ou mais, com número, letra maiúscula e caractere especial');
   const botao = cartao.getByRole('button', { name: 'Criar acesso do síndico' });
   await expect(botao).toBeDisabled();
   await expect(cartao).toContainText('Falta:');

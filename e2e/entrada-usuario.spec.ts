@@ -7,9 +7,9 @@ import type { StaffRecord } from '../src/domain/staff';
 
 test.setTimeout(240_000);
 
-const PORTARIA = 'chuva 583907';
-const SINDICO = 'ponte de vidro 4829';
-const BRUNO = 'lua cheia 7301';
+const PORTARIA = 'Chuva 583907!';
+const SINDICO = 'Ponte de vidro 4829!';
+const BRUNO = 'Lua cheia 7301!';
 
 /**
  * Cofre v4 com fechaduras pessoais (a 0 comum, o síndico na 3, o porteiro na 5), montado com as mesmas primitivas do app e
@@ -20,7 +20,7 @@ async function cofrePessoal() {
   const admin0 = await openAdminLock(shared.header, 0, PORTARIA);
   let header: VaultHeaderV4;
   try {
-    header = await promoteFromShared(shared.header, admin0, PORTARIA, { number: 3, pin: SINDICO }, { newPin: 'chuva 916254' });
+    header = await promoteFromShared(shared.header, admin0, PORTARIA, { number: 3, pin: SINDICO }, { newPin: 'Chuva 916254!' });
   } finally {
     closeAdmin(admin0);
   }

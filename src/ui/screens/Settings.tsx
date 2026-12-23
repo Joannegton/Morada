@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import type { SyncController } from '../../db/sync-controller';
-import { validateNewPassword } from '../../domain/password';
+import { passwordRuleText, validateNewPassword } from '../../domain/password';
 import { syncPinProblem } from '../../domain/sync-pin';
 import { toCsv } from '../../domain/csv';
 import { shortPinBackupWarning } from '../../domain/restore-warning';
@@ -254,7 +254,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
       ) : (
         <div class="card stack">
           <h3>Trocar senha</h3>
-          <p class="muted" id="rule-hint">{session.lockNumber !== 0 ? 'Mínimo de 12 caracteres (administração). Evite datas e sequências.' : 'Mínimo de 8 caracteres (10 se for só números). Evite datas e sequências.'}</p>
+          <p class="muted" id="rule-hint">{session.lockNumber !== 0 ? `${passwordRuleText(true)} Evite datas e sequências.` : `${passwordRuleText(false)} Evite datas e sequências.`}</p>
           <PasswordField label="Nova senha" value={newPin} onInput={setNewPin} describedBy="rule-hint" enterKeyHint="next" />
           <PasswordField label="Repita a nova senha" value={newPin2} onInput={setNewPin2} describedBy="rule-hint" enterKeyHint="next" />
           <ConfirmWithPin

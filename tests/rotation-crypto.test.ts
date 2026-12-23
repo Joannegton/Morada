@@ -4,7 +4,7 @@ import { createSharedLockVault, rewrapAllLocks, openAdminLock, closeAdmin } from
 import { openPendingRotation, parsePendingRotation, pendingRotationAad, sealPendingRotation, sealPendingRotationV4 } from '../src/crypto/rotation';
 import { createVault, openVault, openVaultWithExtra, randomBytes, sealMasterWithPin, WrongPinError, keyIdOfMaster } from '../src/crypto/vault';
 
-const PIN = 'tomate verde 4829';
+const PIN = 'Tomate verde 4829!';
 const UUID = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const body = { hello: 'world' };

@@ -5,7 +5,7 @@ import { encomendasDeSemente, estadoDoCofre, semearCofreV2 } from './seed-v2';
 // Cada entrada com PIN roda PBKDF2 (600k) em tempo real: dá folga ao teste.
 test.setTimeout(180_000);
 
-const NOVO_PIN = 'lua cheia 7301';
+const NOVO_PIN = 'Lua cheia 7301!';
 
 async function receberEncomenda(page: Page, codigo: string, apto: string, totalHoje: number) {
   await page.getByText('Etiqueta não lê? Digite o código').click();

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { WrongPinError } from '../../crypto/vault';
 import type { Session } from '../../db/session';
-import { samePassword } from '../../domain/password';
+import { passwordRuleText, samePassword } from '../../domain/password';
 import { activeStaff, normalizeUsername, usernameProblem, type StaffRecord } from '../../domain/staff';
 import { UserError } from '../../errors';
 import { AsyncButton, useNotify } from '../common';
@@ -219,7 +219,7 @@ export function SindicoPinCard({ session, onDone }: { session: Session; onDone: 
           </p>
         )}
         <p class="muted" id="sindico-rule-hint">
-          12 caracteres ou mais. Não use a senha da portaria. Uma frase é uma boa senha.
+          {passwordRuleText(true)} Não use a senha da portaria. Uma frase é uma boa senha.
         </p>
         <PasswordField label="Nova senha do síndico" value={pw} onInput={setPw} inputRef={pwRef} isNew describedBy="sindico-rule-hint" enterKeyHint="next" onEnter={() => pw2Ref.current?.focus()} />
         {sameAsPortaria && (

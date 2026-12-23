@@ -51,7 +51,7 @@ import {
  *   avisa "Esqueça o PIN antigo" e o ID-057 recusa gravar quando os registros existentes não abrem com o M aberto.
  * - Administração exige senha de 12 caracteres ou mais (`checkAdminPin`, regra em `domain/password.ts`): quem a tem manda no cofre.
  *   EXCEÇÃO PROVISÓRIA (ID-057): a fechadura nº 0, o PIN compartilhado da portaria que vem da migração, nasce como
- *   administração com a regra da senha comum (8 caracteres ou mais, 10 se for só números); só a migração aceita o PIN numérico de hoje. Hoje todos que sabem o
+ *   administração com a regra da senha comum (8 caracteres ou mais, com número, letra maiúscula e caractere especial); só a migração aceita o PIN numérico de hoje. Hoje todos que sabem o
  *   PIN compartilhado já mandam no cofre, então isso não piora nada. Vale SÓ para o nº 0; `grantAdmin` e `addLock` recusam o
  *   nº 0 (ele é de administração de nascença e, depois de sair, não volta).
  *   INVARIANTE (signHeader e isVaultHeaderV4): enquanto a fechadura 0 for de administração, ela é a ÚNICA fechadura. Assim o

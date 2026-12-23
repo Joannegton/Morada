@@ -8,7 +8,7 @@ import { LIMITS } from '../src/domain/packages';
 import { UserError } from '../src/errors';
 
 let n = 0;
-const PIN = 'girassol azul 42';
+const PIN = 'Girassol azul 42!';
 const input = (code: string, unit: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit, recipientName: 'Maria' });
 const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
 

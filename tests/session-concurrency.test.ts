@@ -13,7 +13,7 @@ import { UserError } from '../src/errors';
 let n = 0;
 const freshDb = () => openDatabase(`conc-${++n}`);
 const PIN = '482915';
-const NEW_PIN = 'lua cheia 7301';
+const NEW_PIN = 'Lua cheia 7301!';
 const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
 const input = (code: string) => ({
   code,

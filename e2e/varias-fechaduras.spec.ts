@@ -3,9 +3,9 @@ import { criarPinEOperador, PIN } from './helpers';
 
 test.setTimeout(480_000);
 
-const SENHA_SINDICO = 'ponte de vidro 4829';
-const SENHA_BETO = 'lua cheia 7301';
-const SENHA_PORTARIA_NOVA = 'chuva fina 519374';
+const SENHA_SINDICO = 'Ponte de vidro 4829!';
+const SENHA_BETO = 'Lua cheia 7301!';
+const SENHA_PORTARIA_NOVA = 'Chuva fina 519374!';
 
 async function entrar(page: Page, usuario: string, senha: string) {
   await page.getByPlaceholder('Usuário', { exact: true }).fill(usuario);

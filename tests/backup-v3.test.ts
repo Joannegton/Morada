@@ -27,7 +27,7 @@ import { createV1Database, V1_PIN } from './helpers/v1-fixture';
 
 const C = passthroughCoordinator;
 const PIN = '482915';
-const DEST_PIN = 'lua cheia 7301';
+const DEST_PIN = 'Lua cheia 7301!';
 let n = 0;
 const freshDb = () => openDatabase(`bk3-${++n}`);
 const input = (code: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' });

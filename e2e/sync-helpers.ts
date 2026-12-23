@@ -4,7 +4,7 @@ import type { FakeSyncServer } from '../tests/helpers/fake-sync-server';
 /** Peças comuns dos e2e com sincronização (servidor falso ligado por `context.route`, criar conta, receber). */
 
 export const ORIGIN = 'https://sync.e2e.test';
-export const PIN = 'tomate verde 4829';
+export const PIN = 'Tomate verde 4829!';
 
 export const CORS = {
   'access-control-allow-origin': '*',

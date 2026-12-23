@@ -28,7 +28,7 @@ import { validSyncConfig } from './helpers/sync-config';
 import { initializeVaultV2 } from './helpers/vault-v2';
 
 const PIN = '482915';
-const NEW_PW = 'girassol azul 42'; // senha nova (cofre novo): 8+ caracteres, passa no R4
+const NEW_PW = 'Girassol azul 42!'; // senha nova (cofre novo): 8+ caracteres com número, maiúscula e especial; passa no R4
 const WEAK_PIN = '121212'; // fora das regras de PIN novo: a migração não pode recusá-lo
 let n = 0;
 
@@ -141,7 +141,7 @@ describe('cofre novo (initializeVault)', () => {
     const db = await openDatabase(`lock-act-${++n}`);
     await initializeVault(db, NEW_PW, C);
     const before = await db.get('meta', 'vault');
-    await expect(initializeVault(db, 'lua cheia 7301', C)).rejects.toThrow(/já foi configurado/);
+    await expect(initializeVault(db, 'Lua cheia 7301!', C)).rejects.toThrow(/já foi configurado/);
     expect(await db.get('meta', 'vault')).toEqual(before);
   });
 });
@@ -377,7 +377,7 @@ describe('marcador monotônico: cofre novo nunca fica atrás dele', () => {
     // Restauração em aparelho vazio (cofre v4 com o PIN do backup).
     const backup = parseBackup(text);
     await wipeAll(db, C);
-    const restored = await restoreBackup(db, backup, PIN, C, { v4: { username: 'ana.sindica', password: 'ponte de vidro 4829', newStaffName: 'Ana' } });
+    const restored = await restoreBackup(db, backup, PIN, C, { v4: { username: 'ana.sindica', password: 'Ponte de vidro 4829!', newStaffName: 'Ana' } });
     expect(await epochOf(db)).toBe(10);
     const s = await Session.open(db, restored, C);
     expect(s.list().map((p) => p.code)).toEqual(['BKP001']);
@@ -491,7 +491,7 @@ describe('sincronização em cofre v4', () => {
     const deps: JoinDeps = { transport, origin: server.origin, coord: C, sleep: async () => undefined };
     const attempt = await startJoin(bDb, deps, { qrText: host.qr });
     await host.confirm(attempt.code);
-    const keys = await (await attempt.receive()).create('nuvem rosa 7301');
+    const keys = await (await attempt.receive()).create('Nuvem rosa 7301!');
     const bHeader = await readStoredHeader(bDb);
     const aHeader = await readStoredHeader(a.db);
     if (bHeader?.version !== 4 || aHeader?.version !== 4) throw new Error('v4');
@@ -534,7 +534,7 @@ describe('sincronização em cofre v4', () => {
     const attempt = await startJoin(bDb, deps, { qrText: host.qr });
     await host.confirm(attempt.code);
     const received = await attempt.receive();
-    await expect(received.create('nuvem rosa 7301')).rejects.toThrow(/já foi configurado/);
+    await expect(received.create('Nuvem rosa 7301!')).rejects.toThrow(/já foi configurado/);
     expect((await bDb.get('meta', 'vault')) as unknown).toMatchObject({ marca: 'outra-aba' });
     expect(await bDb.get('meta', 'sync-config')).toBeUndefined();
   });
