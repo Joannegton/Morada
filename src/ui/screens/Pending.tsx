@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
 import { needsBackupReminder } from '../../domain/backupReminder';
-import { formatPendingNotice, groupPendingByUnit, unitLabel } from '../../domain/packages';
+import { formatPendingNotice, groupPendingByUnit, sameUnit, unitLabel } from '../../domain/packages';
 import {
   cleanPendingQuery,
+  listedUnitsForQuery,
   formatStalledList,
   oldestDays,
   SEARCH_MAX,
@@ -14,6 +15,7 @@ import {
 import { formatShiftSummary, summarizeShift } from '../../domain/summary';
 import { DuplicatesCard } from '../components/DuplicatesCard';
 import { NoticeSheet } from '../components/NoticeSheet';
+import { SituationSheet } from '../components/SituationSheet';
 import { ReturnStalled } from '../components/ReturnStalled';
 import { useNotify, useSessionVersion } from '../common';
 import type { PickupTarget } from './Pickup';
@@ -37,9 +39,12 @@ export function Pending({
   const [order, setOrder] = useState<PendingOrder>('apto');
   const [onlyStalled, setOnlyStalled] = useState(false);
   const groups = viewPending(allGroups, { query, order, onlyStalled }, now);
+  // Apto válido da lista, sem pendência, que a busca nomeia por inteiro: atalho para a situação dele.
+  const listed = listedUnitsForQuery(session.settings.unitList, query).filter((u) => !allGroups.some((g) => sameUnit(g, u)));
   const filtering = query !== '' || onlyStalled;
   const [notifyKey, setNotifyKey] = useState<string | null>(null);
   const notifyGroup = groups.find((g) => g.key === notifyKey);
+  const [situation, setSituation] = useState<{ block: string; unit: string } | null>(null);
   const totalRef = useRef<HTMLParagraphElement>(null);
   const total = groups.reduce((n, g) => n + g.packages.length, 0);
 
@@ -184,8 +189,18 @@ export function Pending({
           onClose={() => setNotifyKey(null)}
         />
       )}
+      {situation && (
+        <SituationSheet session={session} block={situation.block} unit={situation.unit} onClose={() => setSituation(null)} />
+      )}
       {allGroups.length === 0 && <p class="muted center" role="status">Nenhuma encomenda aguardando retirada.</p>}
-      {allGroups.length > 0 && total === 0 && filtering && <p class="muted center" role="status">Nada encontrado com esse filtro.</p>}
+      {allGroups.length > 0 && total === 0 && filtering && listed.length === 0 && (
+        <p class="muted center" role="status">Nada encontrado com esse filtro.</p>
+      )}
+      {listed.map((u) => (
+          <button key={`${u.block}|${u.unit}`} type="button" class="btn btn--block" aria-haspopup="dialog" onClick={() => setSituation(u)}>
+            Situação do {unitLabel(u)}
+          </button>
+        ))}
     </section>
   );
 }

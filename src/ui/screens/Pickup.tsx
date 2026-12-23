@@ -7,6 +7,7 @@ import { daysWaiting, unitKey, unitLabel } from '../../domain/packages';
 import { CARRIER_LABEL } from '../../domain/types';
 import { feedback, Scanner } from '../components/Scanner';
 import { SignaturePad, type SignaturePadApi } from '../components/SignaturePad';
+import { SituationSheet } from '../components/SituationSheet';
 import { NoticeActions } from '../components/NoticeActions';
 import { AsyncButton, formatDateTime, useNotify, useSessionVersion } from '../common';
 
@@ -44,6 +45,7 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
   const [banner, setBanner] = useState<Banner | null>(null);
   const bannerSeq = useRef(0);
   const [done, setDone] = useState<Done | null>(null);
+  const [situation, setSituation] = useState(false);
   const unitInput = useRef<HTMLInputElement>(null);
   const doneTitle = useRef<HTMLHeadingElement>(null);
   const padRef = useRef<SignaturePadApi | null>(null);
@@ -215,6 +217,18 @@ export function Pickup({ session, initial }: { session: Session; initial: Pickup
       {target && (
         <div class="card">
           <h2>{unitLabel(target)}</h2>
+          <button
+            type="button"
+            class="btn btn--ghost"
+            aria-label={`Situação do ${unitLabel(target)}`}
+            aria-haspopup="dialog"
+            onClick={() => setSituation(true)}
+          >
+            Situação do apto
+          </button>
+          {situation && (
+            <SituationSheet session={session} block={target.block} unit={target.unit} onClose={() => setSituation(false)} />
+          )}
           {checked.size > 0 && (
             <p class="muted" role="status">
               Conferidos {checked.size} de {pending.length}

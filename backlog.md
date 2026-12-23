@@ -4,9 +4,19 @@ Mantido pelo agente `produto`. Você pode editar à vontade: reordenar, apagar o
 
 ## A fazer
 
-_(vazio — aguardando o próximo lote do agente `produto`)_
+- [ ] **ID-066 Morador: área do morador** — decidido (2026-12-22): o morador tem a parte dele no app, só consulta na v1, sem push, com o histórico das encomendas do próprio apto (situação, datas, transportadora, final do código e nome da etiqueta abreviado, "Ana S."; nunca quem retirou nem assinatura). Desenho em `docs/area-morador.md` (rev. 2, após revisão de segurança). Chave por apartamento (K_u) **aditiva**: a cifra do condomínio não é reescrita e o morador nunca recebe M. Convidar e remover exigem permissão conferida pelo servidor. Trocar a chave do condomínio revoga os moradores. Quebrado em ID-067 a ID-075; ID-076 (ações do morador) é futuro. Esforço: G (somado). Depende de: nada (o ID-067 abre).
+- [ ] **ID-068 Cripto da área do morador** — M. Ver `docs/area-morador.md`, seção 10. Depende de: ID-067.
+- [ ] **ID-069 Servidor: permissão, aptos, convites, membros e caixas** — G. Ver `docs/area-morador.md`, seção 10. Depende de: ID-068.
+- [ ] **ID-070 Portaria: Ajustes → Moradores e publicação** — M. Ver `docs/area-morador.md`, seção 10. Depende de: ID-069, ID-059.
+- [ ] **ID-071 App do morador (só consulta)** — M. Ver `docs/area-morador.md`, seção 10. Depende de: ID-070.
+- [ ] **ID-072 Remover celular, mudança e troca da chave do apto** — M. Ver `docs/area-morador.md`, seção 10. Depende de: ID-071.
+- [ ] **ID-073 Reabilitar aptos depois da troca de chave** — P. Ver `docs/area-morador.md`, seção 10. Depende de: ID-072.
+- [ ] **ID-074 README, LGPD e aviso aos moradores** — P. Ver `docs/area-morador.md`, seção 10. Depende de: ID-071.
+- [ ] **ID-075 Cobertura ampliada (opcional)** — P. Ver `docs/area-morador.md`, seção 10. Depende de: ID-070.
+- [ ] **ID-076 Canal do morador para a portaria** `[futuro; v1 é só consulta]` — M. Ver `docs/area-morador.md`, seção 10. Depende de: ID-071.
 
 ## Feito
+- [x] **ID-067 Situação do apto e projeção mínima (sem servidor)** — branch feature/id-067-situacao-apto (`domain/unit-projection.ts`: `projectUnit`, `shortName`, `applyBoxNames`, `formatUnitSituation`; botão "Situação do apto" em Na portaria e no Histórico, texto sem nome; ver `docs/area-morador.md`)
 - [x] **ID-054 Testes: `receive-cache.test.ts` estável sob carga** — branch feature/id-054-receive-cache-estavel (PBKDF2 reduzido só no teste, volume 3000→200, prova por contagem de decifragens; teste do "refaz só o que mudou" ganhou volume para pegar cache quebrado)
 - [x] **ID-053 e2e: semear volume por backup restaurado** — branch feature/id-053-semear-backup (helper e2e/seed-backup.ts; migrados historico-periodo, buscar-paradas, devolver-lote)
 - [x] **ID-049 Relatório mensal para o síndico** — branch feature/id-049-relatorio-mensal (cartão em Ajustes, texto para copiar, só contagens)

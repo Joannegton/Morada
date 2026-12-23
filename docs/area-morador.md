@@ -61,8 +61,9 @@ Morador (aparelho)
 
 ```
 { v:1, label:"A|101", gen, asOf, retentionDays, names,
-  items: [{ p, st, rcv, cls?, car, end, nome?, nomePendente? }],
+  items: [{ p, st, rcv, cls?, car, end?, nome?, nomePendente? }],
   gone:  [{ p, at }] }
+datas (asOf, rcv, cls, at): inteiros, em minutos desde o epoch UTC (sem string ISO)
 assinatura = ECDSA-P256-SHA256(Ks, "unit-box:v1" ‖ condoId(16 B) ‖ tag(16 B) ‖ gen(u32 BE) ‖ SHA-256(blob cifrado))
              (codificação fixa, sem separadores: N7, 2.4)
 ```
@@ -71,13 +72,14 @@ assinatura = ECDSA-P256-SHA256(Ks, "unit-box:v1" ‖ condoId(16 B) ‖ tag(16 B)
 |---|---|
 | `p` | 16 bytes de HMAC(chave de ids da projeção, id da encomenda), base64url. Não expõe o UUID do condomínio e muda de um apto para outro. |
 | `st` | `aguardando` \| `entregue` \| `devolvido` \| `cancelado` |
-| `rcv`, `cls` | chegada e baixa, ao minuto |
+| `rcv`, `cls` | chegada e baixa: **inteiros, em minutos desde o epoch UTC** (ex.: `29965687`), sem string ISO. Data inválida na origem não derruba a projeção: chegada inválida pula o item, baixa inválida deixa o item sem `cls` |
 | `car` | `mercado_livre` \| `correios` \| `outra` |
-| `end` | últimos 4 caracteres do código (`[A-Za-z0-9-_.]`) |
+| `end` | final do código (`[A-Za-z0-9-_.]`) com `min(4, ⌊n/2⌋)` caracteres, onde `n` é o tamanho do código; **omitido** quando `n ≤ 4`, para um código curto nunca sair inteiro (ex.: `ABCDEFGH` → `EFGH`; `ABCDE` → `DE`; `ABCD` → sem `end`) |
 | `nome` | **nome abreviado** da etiqueta (D1 e M4), só com `names: true` e nas regras de 2.2.1 |
 | `nomePendente` | `true` quando o item tem nome, mas a janela de 15 min ainda não venceu (N2a) |
 | `names` | o mesmo valor do cartão e do `unit-gen`; vai assinado junto com a caixa (N2b) |
-| `gone` | itens que saíram deste apto (apto corrigido), só `{p, at}`, guardados por até 90 dias |
+| `gone` | itens que saíram deste apto (apto corrigido), só `{p, at}` (`at` em minutos), guardados por até 90 dias. Um mesmo `p` aparece uma vez, com o `at` mais recente |
+| `asOf` | momento da projeção, em minutos desde o epoch. Calculado na projeção, e é o que decide qual caixa vence (`applyBoxNames`: `asOf` igual ainda aplica; `asOf` que não é inteiro seguro é ignorado e o cache fica como está) |
 
 **Nunca entram:** quem retirou (`pickedUpBy`), assinatura, `closedReason`, porteiro, trilha de eventos, telefones, outro apto, `extraSignatureIds`, código inteiro e nome completo.
 
@@ -95,7 +97,11 @@ assinatura = ECDSA-P256-SHA256(Ks, "unit-box:v1" ‖ condoId(16 B) ‖ tag(16 B)
 - **`names: false` (N2b):** quando a caixa assinada traz `names: false`, o celular apaga **todos** os nomes do cache e para de mostrá-los. Quem muda `names` é só um aparelho com `units_admin` (3.0). O valor fica no cartão e no `unit-gen` sincronizado, com um contador que só sobe (N2c, 2.3), e a troca automática de geração copia de lá.
 - **Limite honesto:** essa janela é **fraca**. Ela só pega o erro percebido na hora. Uma correção feita uma hora depois já mostrou o nome abreviado ao apto errado. O `gone` apaga esse nome nos celulares que sincronizarem depois, mas um celular revogado ou parado fica com a cópia. A abreviação reduz o dano.
 
-**Janela e faixas:** todas as pendentes, mais as baixadas nos últimos 60 dias, até 120 itens. Faixas de texto claro de 2, 4, 8 e 16 KiB (cifrado: +28 B). Com o nome abreviado, um item tem ~110 a 140 B de JSON, então uma caixa típica (até ~15 itens) fica em 2 KiB e 120 itens cabem em 16 KiB. Se ainda assim passar do limite, saem primeiro as baixadas mais antigas, e pendentes nunca saem.
+**Janela e faixas:** todas as pendentes, mais as baixadas nos últimos 60 dias, até 120 itens. Faixas de texto claro de 2, 4, 8 e 16 KiB (cifrado: +28 B).
+
+**Tamanho medido** (JSON da projeção, com `p` de 22 caracteres como o HMAC de 16 B em base64url): cabeçalho vazio ~110 B; **~110 a 120 B por item** com nome ("Ana S.", código de 14 a 20 caracteres); `gone` ~40 B por entrada. Medido com 120 itens de nome longo ("Maximiliano B.") e código longo: ~14 KB, ou seja, **os 120 itens cabem em 16 KiB** (16 384 B) com folga de ~2 KiB, e uma caixa de ~15 itens fica em 2 KiB. Se passar do limite, saem primeiro as baixadas mais antigas; pendentes nunca saem.
+
+**Estouro (`overflow`):** só as pendentes e o `gone` podem passar de 16 KiB (muitas pendentes mais muitas correções). A projeção não corta pendentes nem `gone`: devolve `overflow: true` e quem publica (ID-068) decide, por exemplo dividir, recusar ou avisar. Nunca se publica uma caixa maior que a faixa.
 
 **Integridade:** AES-GCM com AAD `unit-box:v1:<condoId>:<tag hex>:<gen>` **e** assinatura Ks (M2). O morador só aceita uma caixa que:
 - tenha assinatura válida com a `Ks_pub` fixada na entrada;
