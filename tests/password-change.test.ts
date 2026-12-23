@@ -7,14 +7,14 @@ import {
   validatePasswordChange,
 } from '../shared/domain/password.ts';
 
-const OK = 'Cafe!Quente-742';
+const OK = 'Girassol azul 42!';
 const base = { admin: false, username: 'maria.silva' };
 
 describe('passwordContainsUsername', () => {
   it('acha o usuário sem caixa e sem acento, e ao contrário', () => {
-    expect(passwordContainsUsername('X!MARIA.silva9', 'maria.silva')).toBe(true);
-    expect(passwordContainsUsername('x!avlis.airam9', 'maria.silva')).toBe(true);
-    expect(passwordContainsUsername('Jose!Café1', 'josé')).toBe(true);
+    expect(passwordContainsUsername('Oi MARIA.silva 9!', 'maria.silva')).toBe(true);
+    expect(passwordContainsUsername('oi avlis.airam 9!', 'maria.silva')).toBe(true);
+    expect(passwordContainsUsername('Oi Jose Café 1!', 'josé')).toBe(true);
   });
   it('não acha o que não está', () => {
     expect(passwordContainsUsername(OK, 'maria.silva')).toBe(false);
@@ -33,15 +33,15 @@ describe('validatePasswordChange (S7, S14)', () => {
     expect(validatePasswordChange({ ...base, admin: true, next: OK.slice(0, 11) })).toMatch(/12/);
   });
   it('recusa senha que contém o usuário', () => {
-    expect(validatePasswordChange({ ...base, next: 'Xmaria.silva!9' })).toBe(PASSWORD_CONTAINS_USERNAME_MESSAGE);
+    expect(validatePasswordChange({ ...base, next: 'Oi maria.silva 9!' })).toBe(PASSWORD_CONTAINS_USERNAME_MESSAGE);
   });
   it('recusa igual à atual (mesmo NFKC)', () => {
     expect(validatePasswordChange({ ...base, next: OK, current: OK })).toBe(PASSWORD_SAME_AS_CURRENT_MESSAGE);
-    expect(validatePasswordChange({ ...base, next: OK, current: 'Cafe!Quente-742' })).toBe(PASSWORD_SAME_AS_CURRENT_MESSAGE);
-    expect(validatePasswordChange({ ...base, next: OK, current: 'Outra!Senha-91' })).toBeNull();
+    expect(validatePasswordChange({ ...base, next: OK, current: 'Girassol azul 42！' })).toBe(PASSWORD_SAME_AS_CURRENT_MESSAGE);
+    expect(validatePasswordChange({ ...base, next: OK, current: 'Ponte de vidro 4829!' })).toBeNull();
   });
   it('recusa igual à provisória', () => {
     expect(validatePasswordChange({ ...base, next: OK, temporary: OK })).toBe(PASSWORD_SAME_AS_TEMPORARY_MESSAGE);
-    expect(validatePasswordChange({ ...base, next: OK, temporary: 'Tmp!Senha-5521' })).toBeNull();
+    expect(validatePasswordChange({ ...base, next: OK, temporary: 'Lua cheia 7301!' })).toBeNull();
   });
 });
