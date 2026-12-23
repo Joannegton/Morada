@@ -11,6 +11,27 @@ export function cleanPendingQuery(value: string): string {
   return value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, SEARCH_MAX);
 }
 
+/**
+ * Aptos da lista do condomínio que a busca nomeia por inteiro ("101" ou "A101"), no máximo 4.
+ * Sem lista, nada: apto fora da lista não ganha atalho.
+ */
+export function listedUnitsForQuery(
+  list: readonly string[] | null | undefined,
+  query: string,
+): { block: string; unit: string }[] {
+  const q = cleanPendingQuery(query);
+  if (!q || !list) return [];
+  const out: { block: string; unit: string }[] = [];
+  for (const key of list) {
+    const [block = '', unit = ''] = key.split('|');
+    if (!unit) continue;
+    const u = unit.toUpperCase();
+    if (u === q || `${block.toUpperCase()}${u}` === q) out.push({ block, unit });
+    if (out.length === 4) break;
+  }
+  return out;
+}
+
 export function oldestDays(g: UnitGroup, now: Date): number {
   return Math.max(0, ...g.packages.map((p) => daysWaiting(p, now)));
 }

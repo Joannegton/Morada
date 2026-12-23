@@ -84,3 +84,20 @@ describe('visão das pendentes', () => {
     expect(formatStalledList([], now)).toContain('Nenhuma');
   });
 });
+
+describe('listedUnitsForQuery', () => {
+  const list = ['A|101', 'B|101', 'A|102', 'B|7'];
+  it('nomeia o apto por inteiro, com ou sem bloco', async () => {
+    const { listedUnitsForQuery } = await import('../src/domain/pending-view');
+    expect(listedUnitsForQuery(list, '101')).toEqual([
+      { block: 'A', unit: '101' },
+      { block: 'B', unit: '101' },
+    ]);
+    expect(listedUnitsForQuery(list, 'a-102')).toEqual([{ block: 'A', unit: '102' }]);
+    expect(listedUnitsForQuery(list, '10')).toEqual([]);
+    expect(listedUnitsForQuery(list, '999')).toEqual([]);
+    expect(listedUnitsForQuery(undefined, '101')).toEqual([]);
+    expect(listedUnitsForQuery([], '101')).toEqual([]);
+    expect(listedUnitsForQuery(list, '')).toEqual([]);
+  });
+});

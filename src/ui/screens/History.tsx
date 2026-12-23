@@ -6,6 +6,7 @@ import { MAX_RENDERED, PERIOD_LABEL, buildHistoryIndex, filterIndexed, listBlock
 import { normalizeUnit, sameUnit, unitLabel } from '../../domain/packages';
 import { isOutsideList } from '../../domain/unit-list';
 import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord, type PackageStatus } from '../../domain/types';
+import { SituationSheet } from '../components/SituationSheet';
 import { AsyncButton, focusLater, formatDateTime, useNotify, useSessionVersion } from '../common';
 
 const PAGE = 100;
@@ -179,6 +180,7 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
   const [block, setBlock] = useState(pkg.block);
   const [reason, setReason] = useState('');
   const [askOutside, setAskOutside] = useState(false);
+  const [situation, setSituation] = useState(false);
   const fixButton = useRef<HTMLButtonElement>(null);
   const unitInput = useRef<HTMLInputElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
@@ -242,6 +244,12 @@ function Detail({ session, pkg, onClose }: { session: Session; pkg: PackageRecor
         <h2 ref={title} tabIndex={-1}>
           {unitLabel(pkg)}
         </h2>
+        <button type="button" class="btn btn--ghost" aria-label={`Situação do ${unitLabel(pkg)}`} aria-haspopup="dialog" onClick={() => setSituation(true)}>
+          Situação do apto
+        </button>
+        {situation && (
+          <SituationSheet session={session} block={pkg.block} unit={pkg.unit} onClose={() => setSituation(false)} />
+        )}
         <dl class="details">
           <dt>Código</dt>
           <dd>{pkg.code}</dd>

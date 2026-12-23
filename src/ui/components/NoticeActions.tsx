@@ -23,16 +23,25 @@ export function NoticeActions({
   /** Chegada (padrão) ou retirada (com o momento, fixo no painel para o texto não mudar a cada render). */
   opts?: NoticeOpts;
   /** Chamado quando o carregamento termina; recebe o 1º link (null em erro). */
-  onReady?: (firstLink: HTMLAnchorElement | null) => void;
+  onReady?: (first: HTMLElement | null) => void;
 }) {
   const notify = useNotify();
-  const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const [load, setLoad] = useState<Load>(
+    opts?.kind === 'text' ? { state: 'ok', entries: [] } : { state: 'loading' },
+  );
   const firstLink = useRef<HTMLAnchorElement>(null);
+  const copyBtn = useRef<HTMLButtonElement>(null);
+  // Texto pronto (situação do apto): só copiar, compartilhar e um WhatsApp sem contato.
+  const textMode = opts?.kind === 'text';
   const readyCb = useRef(onReady);
   readyCb.current = onReady;
 
   useEffect(() => {
     let alive = true;
+    if (textMode) {
+      setLoad({ state: 'ok', entries: [] });
+      return;
+    }
     setLoad({ state: 'loading' });
     session
       .getContact(block, unit)
@@ -41,10 +50,15 @@ export function NoticeActions({
     return () => {
       alive = false;
     };
-  }, [session, block, unit]);
+  }, [session, block, unit, textMode]);
 
   useEffect(() => {
-    if (load.state !== 'loading') readyCb.current?.(load.state === 'ok' ? firstLink.current : null);
+    if (load.state === 'loading') return;
+    const first = () => readyCb.current?.(textMode ? copyBtn.current : load.state === 'ok' ? firstLink.current : null);
+    if (!textMode) return first();
+    // Sem carregamento assíncrono, o filho monta antes de o painel abrir (showModal): foca no próximo ciclo.
+    const t = setTimeout(first, 0);
+    return () => clearTimeout(t);
   }, [load.state]);
 
   const entries = load.state === 'ok' ? load.entries : [];
@@ -58,7 +72,7 @@ export function NoticeActions({
       return;
     }
     navigator.clipboard.writeText(notice.text).then(
-      () => notify('Aviso copiado.'),
+      () => notify(textMode ? 'Texto copiado.' : 'Aviso copiado.'),
       () => notify('Não foi possível copiar. Selecione o texto acima.', 'warn'),
     );
   };
@@ -77,7 +91,7 @@ export function NoticeActions({
           Carregando…
         </button>
       )}
-      {load.state === 'error' && <p role="alert">Não foi possível ler o telefone. Use "Copiar aviso".</p>}
+      {load.state === 'error' && <p role="alert">Não foi possível ler o telefone. Use "{textMode ? 'Copiar texto' : 'Copiar aviso'}".</p>}
       {load.state === 'ok' &&
         notice.links.map((l, i) => (
           <a
@@ -92,11 +106,11 @@ export function NoticeActions({
             {l.label}
           </a>
         ))}
-      {load.state === 'ok' && entries.length === 0 && (
+      {load.state === 'ok' && !textMode && entries.length === 0 && (
         <p class="muted">Sem telefone cadastrado. Você escolhe o contato no WhatsApp.</p>
       )}
-      <button type="button" class="btn btn--block" onClick={copy}>
-        Copiar aviso
+      <button ref={copyBtn} type="button" class="btn btn--block" onClick={copy}>
+        {textMode ? 'Copiar texto' : 'Copiar aviso'}
       </button>
       {canShare && (
         <button type="button" class="btn btn--block" onClick={share}>

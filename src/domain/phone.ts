@@ -58,7 +58,7 @@ function requirePhone(phone: string): string {
 }
 
 /** Chegada não precisa de horário; retirada exige o momento da retirada. */
-export type NoticeOpts = { kind: 'arrival' } | { kind: 'pickup'; when: Date };
+export type NoticeOpts = { kind: 'arrival' } | { kind: 'pickup'; when: Date } | { kind: 'text'; text: string };
 
 const two = (n: number) => String(n).padStart(2, '0');
 
@@ -72,6 +72,7 @@ export function noticeText(
   unit: string,
   opts: NoticeOpts = { kind: 'arrival' },
 ): string {
+  if (opts.kind === 'text') return opts.text; // texto pronto (ex.: situação do apto), montado sem nome
   if (!Number.isInteger(count) || count < 1) throw new UserError('Quantidade de encomendas inválida.');
   const u = normalizeUnit(unit);
   if (!u) throw new UserError('Informe o apartamento.');
