@@ -27,7 +27,7 @@ import { createV1Database, V1_PIN } from './helpers/v1-fixture';
 
 const C = passthroughCoordinator;
 const PIN = '482915';
-const DEST_PIN = '730164';
+const DEST_PIN = 'lua cheia 7301';
 let n = 0;
 const freshDb = () => openDatabase(`bk3-${++n}`);
 const input = (code: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' });
@@ -462,7 +462,7 @@ describe('avisos de texto', () => {
   it('PIN curto no backup: só abaixo de 8 dígitos, sem bloquear', () => {
     expect(shortPinBackupWarning('')).toBeNull();
     expect(shortPinBackupWarning('482915')).toBe(
-      'PIN curto: quem pegar o arquivo pode descobrir o PIN em minutos. Use um PIN de 8 dígitos ou mais.',
+      'Senha curta: quem pegar o arquivo pode descobri-la em minutos. Use 8 caracteres ou mais.',
     );
     expect(shortPinBackupWarning('4829157')).not.toBeNull();
     expect(shortPinBackupWarning('48291573')).toBeNull();

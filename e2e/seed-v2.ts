@@ -3,7 +3,7 @@ import { createVault, encryptJson } from '../src/crypto/vault';
 import { pkgContext } from '../src/db/contexts';
 import type { PackageRecord } from '../src/domain/types';
 import { encomendaSintetica } from './seed-backup';
-import { PIN } from './helpers';
+import { PIN_V2 } from './helpers';
 
 /**
  * Semeia um cofre v2 (PIN único, o formato anterior ao ID-057d) no navegador, para testar a migração v2 -> v4 pela tela.
@@ -26,11 +26,11 @@ export function encomendasDeSemente(total: number): PackageRecord[] {
   return Array.from({ length: total }, (_, k) => encomendaSintetica({ code: `SEED${String(k + 1).padStart(2, '0')}`, unit: String(201 + k) }));
 }
 
-/** Abre o app vazio, grava o cofre v2 com as encomendas e recarrega: a próxima tela é a do PIN (`PIN` dos helpers). */
+/** Abre o app vazio, grava o cofre v2 com as encomendas e recarrega: a próxima tela é a do PIN (`PIN_V2` dos helpers). */
 export async function semearCofreV2(page: Page, packages: PackageRecord[]): Promise<void> {
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Começar' })).toBeVisible({ timeout: 30_000 }); // o app criou o banco (v5), vazio
-  const { header, keys } = await createVault(PIN);
+  const { header, keys } = await createVault(PIN_V2);
   const stored = [];
   for (const pkg of packages) stored.push({ id: pkg.id, ...(await encryptJson(keys.data, pkg, pkgContext(pkg.id))) });
   const payload = mark({ header, packages: stored });
@@ -65,7 +65,7 @@ export async function semearCofreV2(page: Page, packages: PackageRecord[]): Prom
     payload as { header: unknown; packages: unknown },
   );
   await page.reload();
-  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeVisible({ timeout: 30_000 });
 }
 
 /** Lê do IndexedDB da página o que a migração mexe: versão do cabeçalho, se existe o canário e a falha de PIN contada. */

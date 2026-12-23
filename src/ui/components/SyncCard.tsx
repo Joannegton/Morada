@@ -15,6 +15,7 @@ import { AddDevice, useCondoLabel } from './AddDevice';
 import { JoinReviewCard } from './JoinReviewCard';
 import { ConfirmWithPin } from './ConfirmWithPin';
 import { RestoreForm } from './RestoreForm';
+import { syncPinProblem } from '../../domain/sync-pin';
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -72,7 +73,7 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
       <div class="card stack" data-testid="sync-card">
         <h3>Sincronização</h3>
         {removed && <p class="warning">{removedText(removed)}</p>}
-        <p class="muted">Mantém os registros iguais em mais de um aparelho. Precisa do código do administrador do servidor e de um PIN de 8 ou mais dígitos.</p>
+        <p class="muted">Mantém os registros iguais em mais de um aparelho. Precisa do código do administrador do servidor e de uma senha de 8 ou mais caracteres.</p>
         <label class="field">
           Código de ativação
           <input
@@ -90,11 +91,11 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
         <ConfirmWithPin
           session={session}
           label="Ativar sincronização"
-          ariaLabel="PIN para ativar a sincronização"
+          ariaLabel="Senha para ativar a sincronização"
           selfChecking
           buttonClass="btn btn--primary"
           validate={() => (code.trim() ? null : 'Digite o código de ativação.')}
-          hint={(pin) => (pin.length > 0 && pin.length < 8 ? 'Para sincronizar, use um PIN de 8 ou mais dígitos.' : null)}
+          hint={(pin) => (pin.length > 0 ? syncPinProblem(pin) : null)}
           onConfirmed={async (pin) => {
             const r = await sync.activate(code, pin);
             setCode('');
@@ -150,12 +151,12 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
       <details>
         <summary>Sair da sincronização</summary>
         <div class="stack">
-          <p class="muted">Este aparelho deixa de sincronizar. Os registros daqui ficam. Precisa de conexão e do PIN.</p>
+          <p class="muted">Este aparelho deixa de sincronizar. Os registros daqui ficam. Precisa de conexão e da senha.</p>
           {rotating && <p class="warning">Há uma troca de chave pendente. Cancele a troca antes, ou saia só neste aparelho.</p>}
           <ConfirmWithPin
             session={session}
             label="Sair da sincronização"
-            ariaLabel="PIN para sair da sincronização"
+            ariaLabel="Senha para sair da sincronização"
             selfChecking={false}
             buttonClass="btn btn--danger"
             onConfirmed={async (pin) => {
@@ -182,7 +183,7 @@ export function SyncCard({ session, db, sync, onJoin, onSecurity }: { session: S
               <ConfirmWithPin
                 session={session}
                 label="Sair só neste aparelho"
-                ariaLabel="PIN para sair só neste aparelho"
+                ariaLabel="Senha para sair só neste aparelho"
                 buttonClass="btn btn--danger"
                 validate={() => (rotating && !discardRotation ? 'Marque que entendeu antes de sair.' : null)}
                 onConfirmed={async (pin) => {

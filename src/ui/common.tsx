@@ -103,7 +103,7 @@ export function useCountdown(until: number): number {
 }
 
 export function pinErrorText(r: { failures: number }): string {
-  return r.failures >= PIN_WAIT_FAILURES ? 'PIN incorreto. Aguarde para tentar de novo.' : 'PIN incorreto.';
+  return r.failures >= PIN_WAIT_FAILURES ? 'Senha incorreta. Aguarde para tentar de novo.' : 'Senha incorreta.';
 }
 
 // ---------- utilidades ----------

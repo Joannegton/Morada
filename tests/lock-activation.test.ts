@@ -28,6 +28,7 @@ import { validSyncConfig } from './helpers/sync-config';
 import { initializeVaultV2 } from './helpers/vault-v2';
 
 const PIN = '482915';
+const NEW_PW = 'girassol azul 42'; // senha nova (cofre novo): 8+ caracteres, passa no R4
 const WEAK_PIN = '121212'; // fora das regras de PIN novo: a migração não pode recusá-lo
 let n = 0;
 
@@ -117,7 +118,7 @@ function failNth(method: 'put' | 'delete', nth: number) {
 describe('cofre novo (initializeVault)', () => {
   it('nasce v4, com a fechadura 0, canário e marcador; as chaves vêm amarradas à fechadura 0', async () => {
     const db = await openDatabase(`lock-act-${++n}`);
-    const keys = await initializeVault(db, PIN, C);
+    const keys = await initializeVault(db, NEW_PW, C);
     const header = await readStoredHeader(db);
     expect(header?.version).toBe(4);
     expect(header?.version === 4 && header.locks.map((l) => l.number)).toEqual([0]);
@@ -131,16 +132,16 @@ describe('cofre novo (initializeVault)', () => {
     await s.receive(input('NOVO1'));
     s.dispose();
     // O desbloqueio seguinte abre pela fechadura 0 com o PIN.
-    const again = await attemptPin(db, PIN, Date.now, C, { lock: 0 });
+    const again = await attemptPin(db, NEW_PW, Date.now, C, { lock: 0 });
     expect(again.ok).toBe(true);
     expect((await attemptPin(db, '159357', Date.now, C, { lock: 0 })).ok).toBe(false);
   });
 
   it('segunda configuração é recusada e não troca o cofre', async () => {
     const db = await openDatabase(`lock-act-${++n}`);
-    await initializeVault(db, PIN, C);
+    await initializeVault(db, NEW_PW, C);
     const before = await db.get('meta', 'vault');
-    await expect(initializeVault(db, '730164', C)).rejects.toThrow(/já foi configurado/);
+    await expect(initializeVault(db, 'lua cheia 7301', C)).rejects.toThrow(/já foi configurado/);
     expect(await db.get('meta', 'vault')).toEqual(before);
   });
 });
@@ -276,7 +277,7 @@ describe('migração v2 -> v4 (migrateToLocks)', () => {
 
   it('já é v4: devolve as chaves como estão; chaves de v2 com cabeçalho v4 (outra aba migrou) é VaultChangedError', async () => {
     const db = await openDatabase(`lock-act-${++n}`);
-    const bound = await initializeVault(db, PIN, C);
+    const bound = await initializeVault(db, NEW_PW, C);
     const out = await migrateToLocks(db, bound, PIN, C);
     expect(out).toEqual({ status: 'current', keys: bound });
     const stale: VaultKeys = { ...bound };
@@ -343,7 +344,7 @@ describe('rebaixamento (R3) e versão que o app não conhece', () => {
     expect(tamperedInfo(new UnknownVaultVersionError())).toMatchObject({ kind: 'newer', message: expect.stringMatching(/Recarregue.*síndico/) });
     expect(tamperedInfo(new Error('x'))).toBeNull();
     const db = await openDatabase(`lock-act-${++n}`);
-    await initializeVault(db, PIN, C);
+    await initializeVault(db, NEW_PW, C);
     await db.put('meta', { version: 9 } as never, 'vault');
     await expect(readStoredHeader(db)).rejects.toBeInstanceOf(UnknownVaultVersionError);
     await db.put('meta', { version: 4, locks: [] } as never, 'vault');
@@ -363,14 +364,14 @@ describe('marcador monotônico: cofre novo nunca fica atrás dele', () => {
     const text = await backupText();
     markVaultV4(7);
     const db = await openDatabase(`lock-act-${++n}`);
-    const keys = await initializeVault(db, PIN, C);
+    const keys = await initializeVault(db, NEW_PW, C);
     expect(await epochOf(db)).toBe(8);
     expect(vaultV4MarkerEpoch()).toBe(8);
     (await Session.open(db, keys, C)).dispose(); // abre: epoch do cofre == marcador
 
     await wipeAll(db, C);
     expect(vaultV4MarkerEpoch()).toBe(8); // apagar tudo não apaga o marcador
-    await initializeVault(db, PIN, C);
+    await initializeVault(db, NEW_PW, C);
     expect(await epochOf(db)).toBe(9);
 
     // Restauração em aparelho vazio (cofre v4 com o PIN do backup).
@@ -405,14 +406,14 @@ describe('marcador monotônico: cofre novo nunca fica atrás dele', () => {
 
   it('cópia v4 de epoch antiga reposta num banco esvaziado: a sessão recusa (VaultKeyMismatchError)', async () => {
     const db = await openDatabase(`lock-act-${++n}`);
-    await initializeVault(db, PIN, C);
+    await initializeVault(db, NEW_PW, C);
     const oldHeader = (await db.get('meta', 'vault'))!;
     const oldCanary = (await db.get('meta', VAULT_EPOCH_KEY))!;
     markVaultV4(5); // o cofre seguiu em frente (troca de PIN, de chave...)
     await wipeAll(db, C);
     await db.put('meta', oldHeader, 'vault');
     await db.put('meta', oldCanary, VAULT_EPOCH_KEY);
-    const r = await attemptPin(db, PIN, Date.now, C, { lock: 0 });
+    const r = await attemptPin(db, NEW_PW, Date.now, C, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     await expect(Session.open(db, r.key, C)).rejects.toBeInstanceOf(VaultKeyMismatchError);
   });
@@ -424,7 +425,7 @@ describe('marcador fora da faixa e tratamento de erro explícito', () => {
       marker.set(V4_MARKER, bad);
       expect(() => vaultV4MarkerEpoch()).toThrow(VaultTamperedError);
       const db = await openDatabase(`lock-act-${++n}`);
-      await expect(initializeVault(db, PIN, C)).rejects.toBeInstanceOf(VaultTamperedError);
+      await expect(initializeVault(db, NEW_PW, C)).rejects.toBeInstanceOf(VaultTamperedError);
     }
     marker.set(V4_MARKER, '7');
     expect(vaultV4MarkerEpoch()).toBe(7);
@@ -448,7 +449,7 @@ describe('cofre novo sobre banco com dados órfãos', () => {
     const { db } = await seededV2();
     await db.delete('meta', 'vault'); // cabeçalho some, os dados cifrados do cofre antigo ficam
     expect(await db.count('packages')).toBe(1);
-    const keys = await initializeVault(db, PIN, C);
+    const keys = await initializeVault(db, NEW_PW, C);
     expect(await db.count('packages')).toBe(0);
     expect(await db.count('staff')).toBe(0);
     expect(await db.count('contacts')).toBe(0);
@@ -490,7 +491,7 @@ describe('sincronização em cofre v4', () => {
     const deps: JoinDeps = { transport, origin: server.origin, coord: C, sleep: async () => undefined };
     const attempt = await startJoin(bDb, deps, { qrText: host.qr });
     await host.confirm(attempt.code);
-    const keys = await (await attempt.receive()).create('73016428');
+    const keys = await (await attempt.receive()).create('nuvem rosa 7301');
     const bHeader = await readStoredHeader(bDb);
     const aHeader = await readStoredHeader(a.db);
     if (bHeader?.version !== 4 || aHeader?.version !== 4) throw new Error('v4');
@@ -533,7 +534,7 @@ describe('sincronização em cofre v4', () => {
     const attempt = await startJoin(bDb, deps, { qrText: host.qr });
     await host.confirm(attempt.code);
     const received = await attempt.receive();
-    await expect(received.create('73016428')).rejects.toThrow(/já foi configurado/);
+    await expect(received.create('nuvem rosa 7301')).rejects.toThrow(/já foi configurado/);
     expect((await bDb.get('meta', 'vault')) as unknown).toMatchObject({ marca: 'outra-aba' });
     expect(await bDb.get('meta', 'sync-config')).toBeUndefined();
   });
@@ -541,6 +542,6 @@ describe('sincronização em cofre v4', () => {
   it('PIN curto com sincronização é recusado antes de ligar', async () => {
     const server = createFakeSyncServer();
     const dev = await newDeviceV4(server);
-    expect(await activationBlocker(dev.session, PIN)).toMatch(/8 ou mais dígitos/);
+    expect(await activationBlocker(dev.session, PIN)).toMatch(/8 ou mais caracteres/);
   });
 });

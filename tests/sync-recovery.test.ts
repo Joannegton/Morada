@@ -36,7 +36,7 @@ import { activeDevice, C, pairDevice, pkgInput, SYNC_PIN, sync, type TestDevice 
  * telas de revogado e de restauração. Servidor falso em tests/helpers/fake-sync-server.ts.
  */
 
-const NEW_PIN = '73920148';
+const NEW_PIN = 'barco amarelo 73';
 let dbCount = 0;
 
 async function emptyDevice(server: FakeSyncServer) {
@@ -469,7 +469,7 @@ describe('aparelhos', () => {
     const idB = (await readSyncConfig(b.db, b.session.syncKeys().data))!.deviceId;
     const idA = (await readSyncConfig(a.db, a.session.syncKeys().data))!.deviceId;
 
-    await expect(removeDevice(a.session, a.deps, { pin: '11111111', deviceId: idB })).rejects.toThrow('PIN incorreto.');
+    await expect(removeDevice(a.session, a.deps, { pin: '11111111', deviceId: idB })).rejects.toThrow('Senha incorreta.');
     await expect(removeDevice(a.session, a.deps, { pin: SYNC_PIN, deviceId: idA })).rejects.toBeInstanceOf(UserError);
     await removeDevice(a.session, a.deps, { pin: SYNC_PIN, deviceId: idB, label: 'Aparelho B' });
     expect(server.deviceStates().find((d) => d.id === idB)?.reason).toBe('revoked');

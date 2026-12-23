@@ -43,7 +43,7 @@ export function ContactsCard({ session }: { session: Session }) {
     <ConfirmWithPin
       session={session}
       label="Apagar todos os telefones"
-      ariaLabel="PIN atual para apagar todos os telefones"
+      ariaLabel="Senha atual para apagar todos os telefones"
       buttonClass="btn btn--danger"
       onConfirmed={clearAll}
     />

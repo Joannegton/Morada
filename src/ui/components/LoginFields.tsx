@@ -62,6 +62,7 @@ export function PasswordField(props: {
   invalid?: boolean;
   describedBy?: string;
   enterKeyHint?: 'next' | 'go' | 'done';
+  autoFocus?: boolean;
 }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -81,6 +82,7 @@ export function PasswordField(props: {
           type="password"
           class="field--grow"
           inputMode="text"
+          autoFocus={props.autoFocus}
           enterKeyHint={props.enterKeyHint ?? 'go'}
           autoComplete="off"
           autoCapitalize="none"

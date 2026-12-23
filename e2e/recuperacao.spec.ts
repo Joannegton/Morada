@@ -19,7 +19,7 @@ async function prepararA(page: Page, server: FakeSyncServer, codigo: string, apt
   await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
   const card = page.getByTestId('sync-card');
   await card.getByLabel('Código de ativação').fill('CODIGO-REC');
-  await card.getByLabel('PIN para ativar a sincronização').fill(PIN);
+  await card.getByLabel('Senha para ativar a sincronização').fill(PIN);
   await card.getByRole('button', { name: 'Ativar sincronização' }).click();
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
   return card;
@@ -38,7 +38,7 @@ async function abrirSeguranca(page: Page): Promise<Locator> {
 async function gerarCodigo(tela: Locator): Promise<string> {
   const card = tela.getByTestId('recovery-card');
   await expect(card.getByTestId('recovery-missing')).toBeVisible();
-  await card.getByLabel('PIN para gerar o código de recuperação').fill(PIN);
+  await card.getByLabel('Senha para gerar o código de recuperação').fill(PIN);
   await card.getByRole('button', { name: 'Gerar código' }).click();
   const codigo = ((await card.getByTestId('recovery-code').textContent({ timeout: 60_000 })) ?? '').trim();
   expect(codigo).toMatch(/^([0-9A-Z]{4}-){6}[0-9A-Z]{4}$/);
@@ -55,7 +55,7 @@ test('gerar o código, imprimir, entrar com ele em outro aparelho e ser obrigado
 
   // O código aparece antes de valer, com a folha de impressão só com ele e as instruções.
   const card = tela.getByTestId('recovery-card');
-  await card.getByLabel('PIN para gerar o código de recuperação').fill(PIN);
+  await card.getByLabel('Senha para gerar o código de recuperação').fill(PIN);
   await card.getByRole('button', { name: 'Gerar código' }).click();
   const codigo = ((await card.getByTestId('recovery-code').textContent({ timeout: 60_000 })) ?? '').trim();
   expect(server.hasRecovery()).toBe(false);
@@ -110,19 +110,19 @@ test('gerar o código, imprimir, entrar com ele em outro aparelho e ser obrigado
   // O código novo aparece ANTES de consumir o antigo: o servidor ainda não viu nada.
   expect(server.events().map((e) => e.type)).not.toContain('recovery-used');
   await expect(b.getByRole('button', { name: 'Copiar' })).toHaveCount(0);
-  await expect(b.getByPlaceholder('Novo PIN')).toHaveCount(0); // o PIN só vem depois de anotar o novo
+  await expect(b.getByPlaceholder('Nova senha')).toHaveCount(0); // o PIN só vem depois de anotar o novo
   // Cancelar pede confirmação e dá para voltar ao código.
   await b.getByRole('button', { name: 'Cancelar' }).click();
   await expect(b.getByTestId('cancel-confirm')).toBeVisible();
   await b.getByRole('button', { name: 'Voltar ao código' }).click();
   await expect(b.getByTestId('recovery-code')).toHaveText(novo);
   await b.getByRole('button', { name: 'Anotei, continuar' }).click();
-  await expect(b.getByPlaceholder('Novo PIN')).toBeVisible({ timeout: 30_000 });
+  await expect(b.getByPlaceholder('Nova senha')).toBeVisible({ timeout: 30_000 });
   expect(server.hasRecovery()).toBe(true); // o condomínio nunca ficou sem código
   expect(server.events().map((e) => e.type)).toEqual(expect.arrayContaining(['recovery-created', 'recovery-used']));
-  await b.getByPlaceholder('Novo PIN').fill(PIN);
-  await b.getByPlaceholder('Repita o PIN').fill(PIN);
-  await b.getByRole('button', { name: 'Criar PIN e entrar' }).click();
+  await b.getByPlaceholder('Nova senha').fill(PIN);
+  await b.getByPlaceholder('Repita a senha').fill(PIN);
+  await b.getByRole('button', { name: 'Criar senha e entrar' }).click();
   await expect(b.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 120_000 });
   await b.locator('main.auth input').fill('Porteiro B');
   await b.getByRole('button', { name: 'Continuar' }).click();
@@ -152,7 +152,7 @@ test('remover um aparelho; com o limite do dia esgotado, o código de recuperaç
 
   const remover = async (id: string): Promise<void> => {
     await lista.getByRole('button', { name: `Remover Aparelho ${id.slice(0, 4)}` }).click();
-    await lista.getByLabel('PIN para remover o aparelho').fill(PIN);
+    await lista.getByLabel('Senha para remover o aparelho').fill(PIN);
     await lista.getByTestId('remove-panel').getByRole('button', { name: 'Remover aparelho', exact: true }).click();
   };
 

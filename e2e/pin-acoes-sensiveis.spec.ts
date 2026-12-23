@@ -4,14 +4,14 @@ import { criarPinEOperador, irParaAjustes, PIN } from './helpers';
 // Cada tentativa de PIN roda PBKDF2 (600k) em tempo real: dá folga ao teste.
 test.setTimeout(120_000);
 
-const NOVO_PIN = '739204';
+const NOVO_PIN = 'lua cheia 7301';
 const PIN_ERRADO = '111222';
 
 const card = (page: Page, titulo: string) => page.locator('.card', { hasText: titulo });
 
 /** Digita o PIN atual, clica e espera o resultado da tentativa (o PBKDF2 roda em tempo real). */
 async function tentar(c: Locator, botao: string | RegExp, pin: string) {
-  const campo = c.getByPlaceholder('PIN atual');
+  const campo = c.getByPlaceholder('Senha atual');
   await campo.fill(pin);
   await c.getByRole('button', { name: botao }).click({ timeout: 10_000 });
   await expect(campo).toHaveValue('', { timeout: 30_000 });
@@ -28,29 +28,29 @@ async function receberEncomenda(page: Page, codigo = 'BR123456789XX', apto = '10
   await expect(page.getByText('Recebidas hoje:')).toContainText('1');
 }
 
-test('trocar PIN: atual errado é rejeitado, certo troca e o antigo deixa de valer', async ({ page }) => {
+test('trocar senha: atual errada é rejeitado, certo troca e o antigo deixa de valer', async ({ page }) => {
   await criarPinEOperador(page);
   await irParaAjustes(page);
-  const c = card(page, 'Trocar PIN');
+  const c = card(page, 'Trocar senha');
 
-  await c.getByPlaceholder('Novo PIN', { exact: true }).fill(NOVO_PIN);
-  await c.getByPlaceholder('Repita o novo PIN').fill(NOVO_PIN);
-  await tentar(c, 'Trocar PIN', PIN_ERRADO);
-  await expect(c.getByRole('alert')).toHaveText('PIN incorreto.');
-  await expect(c.getByPlaceholder('PIN atual')).toHaveValue('');
-  await expect(c.getByPlaceholder('Novo PIN', { exact: true })).toHaveValue(NOVO_PIN);
-  await expect(c.getByPlaceholder('Repita o novo PIN')).toHaveValue(NOVO_PIN);
+  await c.getByPlaceholder('Nova senha', { exact: true }).fill(NOVO_PIN);
+  await c.getByPlaceholder('Repita a nova senha').fill(NOVO_PIN);
+  await tentar(c, 'Trocar senha', PIN_ERRADO);
+  await expect(c.getByRole('alert')).toHaveText('Senha incorreta.');
+  await expect(c.getByPlaceholder('Senha atual')).toHaveValue('');
+  await expect(c.getByPlaceholder('Nova senha', { exact: true })).toHaveValue(NOVO_PIN);
+  await expect(c.getByPlaceholder('Repita a nova senha')).toHaveValue(NOVO_PIN);
 
-  await tentar(c, 'Trocar PIN', PIN);
-  await expect(page.getByRole('status')).toContainText('PIN alterado. Backups antigos continuam abrindo com o PIN antigo, mas não leem dados novos.');
-  await expect(c.getByPlaceholder('Novo PIN', { exact: true })).toHaveValue('');
-  await expect(c.getByPlaceholder('Repita o novo PIN')).toHaveValue('');
+  await tentar(c, 'Trocar senha', PIN);
+  await expect(page.getByRole('status')).toContainText('Senha alterada. Backups antigos continuam abrindo com a senha antiga, mas não leem dados novos.');
+  await expect(c.getByPlaceholder('Nova senha', { exact: true })).toHaveValue('');
+  await expect(c.getByPlaceholder('Repita a nova senha')).toHaveValue('');
 
   await page.getByRole('button', { name: 'Bloquear agora' }).click();
-  const campoPin = page.getByPlaceholder('PIN', { exact: true });
+  const campoPin = page.getByPlaceholder('Senha da portaria');
   await campoPin.fill(PIN);
   await page.getByRole('button', { name: 'Entrar' }).click();
-  await expect(page.getByRole('alert')).toHaveText('PIN incorreto.', { timeout: 30_000 });
+  await expect(page.getByRole('alert')).toHaveText('Senha incorreta.', { timeout: 30_000 });
 
   await campoPin.fill(NOVO_PIN);
   await page.getByRole('button', { name: 'Entrar' }).click();
@@ -67,10 +67,10 @@ test('planilha: PIN errado não baixa, PIN certo baixa o CSV', async ({ page }) 
   page.on('download', () => downloads++);
 
   await tentar(c, label, PIN_ERRADO);
-  await expect(c.getByRole('alert')).toHaveText('PIN incorreto.');
+  await expect(c.getByRole('alert')).toHaveText('Senha incorreta.');
   expect(downloads).toBe(0);
 
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 30_000 }),
     c.getByRole('button', { name: label }).click(),
@@ -88,10 +88,10 @@ test('backup: PIN errado não baixa, PIN certo baixa o arquivo', async ({ page }
   page.on('download', () => downloads++);
 
   await tentar(c, label, PIN_ERRADO);
-  await expect(c.getByRole('alert')).toHaveText('PIN incorreto.');
+  await expect(c.getByRole('alert')).toHaveText('Senha incorreta.');
   expect(downloads).toBe(0);
 
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 30_000 }),
     c.getByRole('button', { name: label }).click(),
@@ -105,19 +105,19 @@ test('apagar tudo em Ajustes exige APAGAR e o PIN atual', async ({ page }) => {
   await irParaAjustes(page);
   const c = card(page, 'Apagar todos os dados');
 
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   await expect(c.getByRole('button', { name: 'Apagar tudo' })).toBeDisabled();
 
   await c.getByPlaceholder('Digite APAGAR para confirmar').fill('APAGAR');
   await tentar(c, 'Apagar tudo', PIN_ERRADO);
-  await expect(c.getByRole('alert')).toHaveText('PIN incorreto.');
+  await expect(c.getByRole('alert')).toHaveText('Senha incorreta.');
 
   await page.getByRole('button', { name: /Na portaria/ }).click();
   await expect(page.getByText(/101/).first()).toBeVisible();
 
   await irParaAjustes(page);
   await c.getByPlaceholder('Digite APAGAR para confirmar').fill('APAGAR');
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   await c.getByRole('button', { name: 'Apagar tudo' }).click();
   await expect(page.getByRole('button', { name: 'Começar' })).toBeVisible({ timeout: 30_000 });
 });
@@ -127,7 +127,7 @@ test('apos um PIN errado sem atraso o botao volta ao normal (nao fica em "Aguard
   await irParaAjustes(page);
   const c = card(page, 'Planilha');
   await tentar(c, 'Baixar planilha (Excel / CSV)', PIN_ERRADO);
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   await expect(c.getByRole('button', { name: 'Baixar planilha (Excel / CSV)' })).toBeEnabled({ timeout: 5_000 });
 });
 
@@ -143,13 +143,13 @@ test.describe('bloqueio progressivo e espera de 60 s', () => {
     const label = 'Baixar planilha (Excel / CSV)';
 
     for (let i = 0; i < 5; i++) await tentar(c, label, PIN_ERRADO);
-    await expect(c.getByRole('alert')).toHaveText('PIN incorreto. Aguarde para tentar de novo.');
+    await expect(c.getByRole('alert')).toHaveText('Senha incorreta. Aguarde para tentar de novo.');
     const espera = c.getByRole('button', { name: /^Aguarde \d+s$/ });
     await expect(espera).toBeDisabled();
 
     // Bloquear durante o atraso: a tela de PIN mostra a mesma espera.
     await page.getByRole('button', { name: 'Bloquear', exact: true }).click();
-    await page.getByPlaceholder('PIN', { exact: true }).fill(PIN);
+    await page.getByPlaceholder('Senha da portaria').fill(PIN);
     await expect(page.getByRole('button', { name: /^Aguarde \d+s$/ })).toBeDisabled();
 
     await page.clock.runFor(31_000);
@@ -169,14 +169,14 @@ test.describe('bloqueio progressivo e espera de 60 s', () => {
 
     await page.clock.runFor(31_000);
     await expect(c.getByRole('button', { name: label })).toBeVisible();
-    await c.getByPlaceholder('PIN atual').fill(PIN);
+    await c.getByPlaceholder('Senha atual').fill(PIN);
     await expect(c.getByRole('button', { name: label })).toBeEnabled();
   });
 
-  test('"Esqueci o PIN": apagar tudo só libera após 60 s e pode ser cancelado', async ({ page }) => {
+  test('"Esqueci a senha": apagar tudo só libera após 60 s e pode ser cancelado', async ({ page }) => {
     await criarPinEOperador(page);
     await page.getByRole('button', { name: 'Bloquear', exact: true }).click();
-    await page.getByRole('button', { name: 'Esqueci o PIN' }).click();
+    await page.getByRole('button', { name: 'Esqueci a senha' }).click();
 
     const armar = async () => {
       await page.getByPlaceholder('Digite APAGAR', { exact: true }).fill('APAGAR');

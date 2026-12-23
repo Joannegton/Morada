@@ -128,7 +128,7 @@ export function RecoveryCard({ session, sync, hasCode, onChanged }: { session: S
           <ConfirmWithPin
             session={session}
             label={hasCode ? 'Trocar código' : 'Gerar código'}
-            ariaLabel="PIN para gerar o código de recuperação"
+            ariaLabel="Senha para gerar o código de recuperação"
             selfChecking
             buttonClass="btn btn--primary"
             validate={() => (hasCode && !current ? 'Digite o código atual para trocar.' : null)}

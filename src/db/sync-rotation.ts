@@ -473,7 +473,7 @@ export async function prepareRotation(
     if ((await session.lockedUntil()) > (deps.now ?? (() => new Date()))().getTime()) throw new UserError('Muitas tentativas. Aguarde.');
   } else {
     const check = await session.checkPin(args.pin);
-    if (!check.ok) throw new UserError(check.reason === 'wrong' ? 'PIN incorreto.' : 'Muitas tentativas. Aguarde.');
+    if (!check.ok) throw new UserError(check.reason === 'wrong' ? 'Senha incorreta.' : 'Muitas tentativas. Aguarde.');
   }
 
   // Os outros aparelhos vão voltar levando o que têm: antes, este precisa estar em dia com o servidor.

@@ -1,3 +1,5 @@
+import { passwordLength } from './password';
+
 /**
  * Aviso da restauração de backup num aparelho sincronizado (ID-031, N17): `unsent` = mudanças locais ainda não
  * enviadas (registros `dirty` do store `sync`). Sem nenhuma, não há aviso.
@@ -13,8 +15,8 @@ export const BACKUP_PIN_RECOMMENDED_LENGTH = 8;
 
 /** Aviso (não bloqueia) ao baixar o backup com PIN curto; `null` com o campo vazio ou PIN de 8+ dígitos. */
 export function shortPinBackupWarning(pin: string): string | null {
-  if (pin.length === 0 || pin.length >= BACKUP_PIN_RECOMMENDED_LENGTH) return null;
-  return 'PIN curto: quem pegar o arquivo pode descobrir o PIN em minutos. Use um PIN de 8 dígitos ou mais.';
+  if (pin.length === 0 || passwordLength(pin) >= BACKUP_PIN_RECOMMENDED_LENGTH) return null;
+  return 'Senha curta: quem pegar o arquivo pode descobri-la em minutos. Use 8 caracteres ou mais.';
 }
 
 /** Backups v1/v2 não têm lista autenticada: não dá para saber se foram cortados. */

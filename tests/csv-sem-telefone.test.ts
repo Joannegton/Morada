@@ -9,7 +9,7 @@ import { formatPhoneBR } from '../src/domain/phone';
 describe('planilha CSV e telefones (LGPD)', () => {
   it('não tem coluna nem valor de telefone mesmo com contatos cadastrados', async () => {
     const db = await openDatabase('csv-sem-telefone');
-    const key = await initializeVault(db, '482915', passthroughCoordinator);
+    const key = await initializeVault(db, 'girassol azul 42', passthroughCoordinator);
     const s = await Session.open(db, key, passthroughCoordinator);
     await s.setOperator('Ana');
     await s.receive({ code: 'ML1', carrier: 'mercado_livre', block: 'A', unit: '302', recipientName: 'Maria' });

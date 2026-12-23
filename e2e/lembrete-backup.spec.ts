@@ -21,11 +21,11 @@ test('lembrete de backup: aparece, some após baixar e volta após 8 dias', asyn
   await expect(faixa).toBeVisible();
 
   await page.getByRole('button', { name: 'Ir para Ajustes' }).click();
-  await expect(page.getByRole('heading', { name: 'Trocar PIN' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Trocar senha' })).toBeVisible();
   await expect(page.getByText('Nenhum backup feito')).toBeVisible();
 
   const c = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Backup' }) });
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   const [download] = await Promise.all([page.waitForEvent('download'), c.getByRole('button', { name: 'Baixar backup' }).click()]);
   expect(download.suggestedFilename()).toMatch(/^backup-portaria_.*\.json$/);
 
@@ -38,7 +38,7 @@ test('lembrete de backup: aparece, some após baixar e volta após 8 dias', asyn
 
   await page.clock.fastForward(8 * 24 * 3600 * 1000);
   // 8 dias parado: o app bloqueia sozinho. Entra de novo.
-  await page.getByPlaceholder('PIN', { exact: true }).fill(PIN);
+  await page.getByPlaceholder('Senha da portaria').fill(PIN);
   await page.getByRole('button', { name: 'Entrar' }).click();
   await informarOperador(page);
   await page.getByRole('button', { name: /Na portaria/ }).click();

@@ -17,7 +17,7 @@ async function cadastrar(page: Page, bloco: string, apto: string, telefone: stri
 
 async function bloquearEDesbloquear(page: Page) {
   await page.getByRole('button', { name: 'Bloquear agora' }).click();
-  await page.getByPlaceholder('PIN', { exact: true }).fill(PIN);
+  await page.getByPlaceholder('Senha da portaria').fill(PIN);
   await page.getByRole('button', { name: 'Entrar' }).click();
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
   await page.locator('main.auth input').fill('Porteiro Teste');
@@ -85,7 +85,7 @@ test('telefones: cadastrar 2, editar, apagar um, bloquear e desbloquear, inváli
 
   // apagar todos exige o PIN
   await c.locator('summary').click();
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   await c.getByRole('button', { name: 'Apagar todos os telefones' }).click();
   await expect(c.getByText('Nenhum telefone cadastrado.')).toBeVisible({ timeout: 30_000 });
 });

@@ -5,7 +5,7 @@ import { encryptJson } from '../src/crypto/vault';
 import { BACKUP_VERSION, FORMAT } from '../src/db/backup';
 import { pkgContext } from '../src/db/contexts';
 import type { PackageRecord } from '../src/domain/types';
-import { informarOperador, PIN } from './helpers';
+import { informarOperador, PIN_V2 } from './helpers';
 
 /**
  * Semeia volume nos e2e por backup restaurado, em vez de cadastrar pela tela. Usa os mesmos módulos do app
@@ -52,7 +52,7 @@ export function loteSintetico(total: number): PackageRecord[] {
 
 /** Backup cifrado (JSON) com as encomendas dadas, protegido pelo PIN dos helpers. */
 export async function montarBackup(packages: PackageRecord[]): Promise<string> {
-  const { header, key } = await createBackupKey(PIN);
+  const { header, key } = await createBackupKey(PIN_V2);
   const ids: string[] = [];
   const enc = [];
   for (const pkg of packages) {
@@ -88,7 +88,7 @@ export async function semearPorBackup(page: Page, packages: PackageRecord[], arq
   await page.goto('/');
   await page.getByRole('button', { name: 'Já tenho um backup' }).click();
   await page.locator('input[type="file"]').setInputFiles(arquivo);
-  await page.getByPlaceholder('PIN do backup').fill(PIN);
+  await page.getByPlaceholder('Senha do backup (ou PIN antigo)').fill(PIN_V2);
   await page.getByRole('button', { name: 'Restaurar', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 60_000 });
   await informarOperador(page);

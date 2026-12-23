@@ -18,11 +18,11 @@ test('cria PIN, recebe encomenda digitando o código e ela aparece na portaria',
   await expect(page.getByText(/101/).first()).toBeVisible();
 });
 
-test('rejeita PIN fraco', async ({ page }) => {
+test('rejeita senha fraca', async ({ page }) => {
   await page.goto('/');
-  await page.getByPlaceholder('Novo PIN').fill('123456');
-  await page.getByPlaceholder('Repita o PIN').fill('123456');
+  await page.getByPlaceholder('Senha da portaria').fill('1234567890');
+  await page.getByPlaceholder('Repita a senha').fill('1234567890');
   await page.getByRole('button', { name: 'Começar' }).click();
-  await expect(page.getByRole('status')).toContainText('Não use sequências');
+  await expect(page.getByRole('alert')).toContainText('Senha fácil de adivinhar');
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeHidden();
 });

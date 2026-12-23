@@ -16,9 +16,9 @@ import { parseContactRecord } from '../src/domain/contacts';
 
 let n = 0;
 const freshDb = () => openDatabase(`contacts-${++n}`);
-const PIN = '482915';
-const OTHER_PIN = '730164';
-const NEW_PIN = '159357';
+const PIN = 'girassol azul 42';
+const OTHER_PIN = 'lua cheia 7301';
+const NEW_PIN = 'cafe com leite 15';
 const A = '11987654321';
 const B = '1134567890';
 
@@ -255,7 +255,7 @@ describe('contatos e backup', () => {
     expect(await dest.db.count('contacts')).toBe(0);
     const s = await Session.open(dest.db, key, passthroughCoordinator);
     expect(await s.listContacts()).toEqual([]);
-    await s.changePin(OTHER_PIN, NEW_PIN);
+    await s.changePin(OTHER_PIN, 'cafe com leite 15');
     await s.saveContact('', '2', [{ phone: B }]);
     expect(await s.listContacts()).toHaveLength(1);
   });

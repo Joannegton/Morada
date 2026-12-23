@@ -6,11 +6,11 @@ import { EXPIRED_TEXT, startJoin, type JoinReceived } from '../../db/sync-join';
 import { planRecoveryJoin, type RecoveryPlan } from '../../db/sync-recovery';
 import { buildSyncOrigin, getSyncTransport, resumeSyncRequests } from '../../db/sync-transport';
 import { formatConfirmationCode } from '../../domain/pairing-confirm';
-import { SYNC_PIN_MESSAGE } from '../../domain/sync-pin';
+import { SYNC_PIN_MESSAGE, syncPinProblem } from '../../domain/sync-pin';
 import { AsyncButton, downloadBlob, handleError, fileStamp } from '../common';
 import type { ComponentChildren } from 'preact';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
-import { PinField } from '../components/PinField';
+import { PasswordField } from '../components/LoginFields';
 import { NewCodePanel, RecoveryInput } from '../components/RecoveryCard';
 import { Scanner } from '../components/Scanner';
 
@@ -106,7 +106,7 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
   const create = async () => {
     setError('');
     if (!received) return;
-    if (pin !== pin2) return setError('Os PINs não conferem.');
+    if (pin !== pin2) return setError('As senhas não conferem.');
     const ctl = abort.current ?? new AbortController();
     let keys: VaultKeys;
     try {
@@ -125,7 +125,7 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
       console.error(e instanceof Error ? e.name : typeof e);
       setReceived(null);
       setCode(null);
-      setError('Aparelho adicionado, mas não foi possível entrar. Feche e abra o app e use o PIN novo.');
+      setError('Aparelho adicionado, mas não foi possível entrar. Feche e abra o app e use a senha nova.');
     }
   };
 
@@ -187,10 +187,10 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
         <ConfirmWithPin
           session={session}
           label="Baixar backup e entrar"
-          ariaLabel="PIN atual para entrar no condomínio"
+          ariaLabel="Senha atual para entrar no condomínio"
           selfChecking
           buttonClass="btn btn--primary"
-          hint={(p) => (p.length > 0 && p.length < 8 ? SYNC_PIN_MESSAGE + ' Cancele e troque o PIN em Ajustes.' : null)}
+          hint={(p) => (p.length > 0 && syncPinProblem(p) ? SYNC_PIN_MESSAGE + ' Cancele e troque a senha em Ajustes.' : null)}
           onConfirmed={async (pin) => {
             const ctl = abort.current ?? new AbortController();
             busyRef.current = true;
@@ -225,16 +225,16 @@ export function Join({ db, onKey, onCancel, existing }: { db: Db; onKey?: (key: 
         </p>
         <p class="warning">{LABEL_HINT} Se for outro, toque em Cancelar.</p>
         <form class="stack" onSubmit={(e) => e.preventDefault()}>
-          <p class="muted">{SYNC_PIN_MESSAGE} Este PIN vale só neste aparelho.</p>
-          <PinField value={pin} onInput={setPin} placeholder="Novo PIN" isNew autoFocus />
-          <PinField value={pin2} onInput={setPin2} placeholder="Repita o PIN" isNew />
+          <p class="muted" id="rule-hint">{SYNC_PIN_MESSAGE} Esta senha vale só neste aparelho. Evite datas e sequências.</p>
+          <PasswordField label="Nova senha" value={pin} onInput={setPin} describedBy="rule-hint" autoFocus enterKeyHint="next" />
+          <PasswordField label="Repita a senha" value={pin2} onInput={setPin2} describedBy="rule-hint" />
           {error && (
             <p class="error" role="alert">
               {error}
             </p>
           )}
           <AsyncButton type="submit" class="btn btn--primary" onClick={create} disabled={!pin || !pin2}>
-            Criar PIN e entrar
+            Criar senha e entrar
           </AsyncButton>
         </form>
         <button type="button" class="btn" onClick={cancel}>

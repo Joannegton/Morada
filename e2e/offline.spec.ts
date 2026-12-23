@@ -17,9 +17,9 @@ async function esperaPronto(page: import('@playwright/test').Page) {
 test('abre offline depois de uma visita online', async ({ page, context }) => {
   await page.goto('/');
   await esperaPronto(page);
-  await expect(page.getByPlaceholder('Novo PIN')).toBeVisible();
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeVisible();
 
   await context.setOffline(true);
   await page.reload();
-  await expect(page.getByPlaceholder('Novo PIN')).toBeVisible();
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeVisible();
 });

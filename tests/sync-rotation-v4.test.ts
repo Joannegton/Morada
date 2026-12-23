@@ -37,7 +37,7 @@ import { activateV4, newDevice, C, newDeviceV4, pkgInput, SYNC_PIN, sync, tinyPn
 
 const NOW = () => Date.now();
 const WRONG_PIN = '11223344';
-const NEW_PIN = '73920148';
+const NEW_PIN = 'barco amarelo 73';
 
 // Poucas iterações só aqui; o cabeçalho continua dizendo 600 mil (produção).
 const originalDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);

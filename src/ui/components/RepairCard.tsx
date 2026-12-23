@@ -40,7 +40,7 @@ export function RepairCard({ session }: { session: Session }) {
           <ConfirmWithPin
             session={session}
             label="Baixar cópia dos registros ilegíveis"
-            ariaLabel="PIN atual para baixar a cópia"
+            ariaLabel="Senha atual para baixar a cópia"
             onConfirmed={async () => {
               downloadBlob(await session.exportUnreadableCopy(), `registros-ilegiveis_${fileStamp()}.json`);
             }}
@@ -48,7 +48,7 @@ export function RepairCard({ session }: { session: Session }) {
           <ConfirmWithPin
             session={session}
             label="Apagar ilegíveis e reparar"
-            ariaLabel="PIN atual para reparar"
+            ariaLabel="Senha atual para reparar"
             buttonClass="btn btn--danger"
             selfChecking
             onConfirmed={async (pin) => {
