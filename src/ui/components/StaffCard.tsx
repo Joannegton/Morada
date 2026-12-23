@@ -15,9 +15,11 @@ import {
   type StaffRecord,
   type StaffRole,
 } from '../../domain/staff';
+import { lockKindForRole } from '../../domain/lock-roster';
 import { UserError } from '../../errors';
 import { useNotify } from '../common';
 import { ConfirmWithPin } from './ConfirmWithPin';
+import { PersonPinFlow, RemovePersonPanel } from './PersonPinFlow';
 
 type Mode = { kind: 'closed' } | { kind: 'form'; person?: StaffRecord };
 
@@ -110,7 +112,7 @@ function StaffForm({ session, list, person, locked, onCancel, onSaved }: { sessi
   );
 }
 
-export function StaffCard({ session }: { session: Session }) {
+export function StaffCard({ session, onLock }: { session: Session; onLock: () => void }) {
   const notify = useNotify();
   const [all, setAll] = useState<StaffRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -119,6 +121,10 @@ export function StaffCard({ session }: { session: Session }) {
   const readOnly = !session.isAdminLock; // dica: a permissão vale na gravação
   const [mode, setMode] = useState<Mode>({ kind: 'closed' });
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [pinFlow, setPinFlow] = useState<{ id: string; reset: boolean } | null>(null);
+  const [pinRemoval, setPinRemoval] = useState<{ id: string; whole: boolean } | null>(null);
+  const [sharedLives, setSharedLives] = useState(false);
+  const v4 = session.vaultVersion === 4;
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -128,10 +134,15 @@ export function StaffCard({ session }: { session: Session }) {
   }, []);
   const reload = useCallback(async () => {
     try {
-      const [next, locks] = await Promise.all([session.listStaff(), session.lockedNumbers().catch(() => [] as number[])]);
+      const [next, locks, shared] = await Promise.all([
+        session.listStaff(),
+        session.lockedNumbers().catch(() => [] as number[]),
+        session.canRetireSharedPin().catch(() => false),
+      ]);
       if (!alive.current) return;
       setAll(next);
       setLockedNums(locks);
+      setSharedLives(shared);
       setFailed(false);
     } catch (e) {
       console.error(e instanceof Error ? e.name : 'erro');
@@ -176,53 +187,125 @@ export function StaffCard({ session }: { session: Session }) {
         </button>
       )}
       {!loading && !failed && list.length === 0 && <p class="muted">Ninguém cadastrado. O nome é digitado no turno.</p>}
-      {list.map((m) => (
-        <div class="contact" key={m.id}>
-          <div class="contact__entry">
-            <span class="contact__title">
-              {m.number} · {m.name} ({ROLE_LABEL[m.role]})
-              {m.username && (
-                <>
-                  <br />
-                  <small class="muted">Usuário: {m.username}</small>
-                </>
+      {list.map((m) => {
+        const hasPin = v4 && lockedNums.includes(m.number);
+        const adminRole = lockKindForRole(m.role) === 'admin';
+        const busy = confirming === m.id || pinFlow?.id === m.id || pinRemoval?.id === m.id;
+        const close = () => {
+          setConfirming(null);
+          setPinFlow(null);
+          setPinRemoval(null);
+        };
+        return (
+          <div class="contact" key={m.id}>
+            <div class="contact__entry">
+              <span class="contact__title">
+                {m.number} · {m.name} ({ROLE_LABEL[m.role]})
+                {m.username && (
+                  <>
+                    <br />
+                    <small class="muted">Usuário: {m.username}</small>
+                  </>
+                )}
+                {v4 && (
+                  <>
+                    <br />
+                    <small class="muted" data-testid={hasPin ? 'tem-senha' : 'sem-senha'}>
+                      {hasPin ? 'Tem senha' : 'Sem senha'}
+                    </small>
+                  </>
+                )}
+              </span>
+              {!readOnly && !busy && (
+                <div class="contact__actions">
+                  <button type="button" class="btn" aria-label={`Editar ${m.name}`} onClick={() => { close(); setMode({ kind: 'form', person: m }); }}>
+                    Editar
+                  </button>
+                  {!(hasPin && adminRole) && (
+                  <button
+                    type="button"
+                    class="btn"
+                    aria-label={`Remover ${m.name}`}
+                    onClick={() => {
+                      close();
+                      if (hasPin) setPinRemoval({ id: m.id, whole: true });
+                      else setConfirming(m.id);
+                    }}
+                  >
+                    Remover
+                  </button>
+                  )}
+                </div>
               )}
-            </span>
-            {!readOnly && confirming !== m.id && (
+            </div>
+            {!readOnly && !busy && v4 && !session.isSharedAdmin && (
               <div class="contact__actions">
-                <button type="button" class="btn" aria-label={`Editar ${m.name}`} onClick={() => { setConfirming(null); setMode({ kind: 'form', person: m }); }}>
-                  Editar
-                </button>
-                <button type="button" class="btn" aria-label={`Remover ${m.name}`} onClick={() => setConfirming(m.id)}>
-                  Remover
-                </button>
+                {!hasPin && m.username && (
+                  <button type="button" class="btn" aria-label={`Criar senha neste aparelho, ${m.name}`} onClick={() => { close(); setPinFlow({ id: m.id, reset: false }); }}>
+                    Criar senha neste aparelho
+                  </button>
+                )}
+                {!hasPin && !m.username && <small class="muted">Cadastre o usuário para criar a senha.</small>}
+                {hasPin && !adminRole && (
+                  <button type="button" class="btn" aria-label={`Redefinir senha, ${m.name}`} onClick={() => { close(); setPinFlow({ id: m.id, reset: true }); }}>
+                    Redefinir senha
+                  </button>
+                )}
+                {hasPin && adminRole && <small class="muted">Para tirar o acesso de síndico ou subsíndico, é preciso usar a saída de administrador, que ainda não está disponível.</small>}
+                {hasPin && !adminRole && m.id !== session.staffId && (
+                  <button type="button" class="btn" aria-label={`Remover senha, ${m.name}`} onClick={() => { close(); setPinRemoval({ id: m.id, whole: false }); }}>
+                    Remover senha
+                  </button>
+                )}
+              </div>
+            )}
+            {pinFlow?.id === m.id && (
+              <PersonPinFlow
+                session={session}
+                person={m}
+                reset={pinFlow.reset}
+                onCancel={close}
+                onLock={onLock}
+              />
+            )}
+            {pinRemoval?.id === m.id && (
+              <RemovePersonPanel
+                session={session}
+                person={m}
+                whole={pinRemoval.whole}
+                sharedLives={sharedLives}
+                onCancel={close}
+                onDone={() => {
+                  close();
+                  void reload();
+                }}
+              />
+            )}
+            {confirming === m.id && (
+              <div class="stack" role="group" aria-label="Confirmar remoção">
+                <p>Remover {m.name} da equipe?</p>
+                <div class="contact__actions">
+                  <ConfirmWithPin
+                    session={session}
+                    label="Remover"
+                    ariaLabel={`Senha atual para remover ${m.name}`}
+                    buttonClass="btn btn--danger"
+                    onConfirmed={async () => {
+                      await session.removeStaff(m.id);
+                      setConfirming(null);
+                      notify('Pessoa removida.');
+                      await reload();
+                    }}
+                  />
+                  <button type="button" class="btn" onClick={() => setConfirming(null)}>
+                    Cancelar
+                  </button>
+                </div>
               </div>
             )}
           </div>
-          {confirming === m.id && (
-            <div class="stack" role="group" aria-label="Confirmar remoção">
-              <p>Remover {m.name} da equipe?</p>
-              <div class="contact__actions">
-                <ConfirmWithPin
-                  session={session}
-                  label="Remover"
-                  ariaLabel={`Senha atual para remover ${m.name}`}
-                  buttonClass="btn btn--danger"
-                  onConfirmed={async () => {
-                    await session.removeStaff(m.id);
-                    setConfirming(null);
-                    notify('Pessoa removida.');
-                    await reload();
-                  }}
-                />
-                <button type="button" class="btn" onClick={() => setConfirming(null)}>
-                  Cancelar
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

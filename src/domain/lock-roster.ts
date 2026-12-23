@@ -10,6 +10,11 @@ export interface LockInfo {
   admin: boolean;
 }
 
+/** O que `rosterProblems` precisa do cabeçalho: número e se a fechadura é de administração. */
+export function lockInfoOf(header: { locks: ReadonlyArray<{ number: number; wrappedSigning?: unknown }> }): LockInfo[] {
+  return header.locks.map((l) => ({ number: l.number, admin: l.wrappedSigning !== undefined }));
+}
+
 export type LockKind = 'admin' | 'common';
 
 /** Síndico e subsíndico têm fechadura de administração (PIN de 10+); porteiro, comum. */

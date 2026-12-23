@@ -11,6 +11,7 @@ import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } fr
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
 import { SindicoPinCard } from '../components/SindicoPinCard';
+import { SharedPinCard } from '../components/SharedPinCard';
 import { StaffCard } from '../components/StaffCard';
 import { SyncCard } from '../components/SyncCard';
 import { UnitListCard } from '../components/UnitListCard';
@@ -131,7 +132,9 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
         </button>
       </div>
 
-      <StaffCard session={session} />
+      <StaffCard session={session} onLock={onLock} />
+
+      <SharedPinCard session={session} />
 
       <RenewalCard session={session} />
 

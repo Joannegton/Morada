@@ -9,8 +9,8 @@
  * - LOCAL: fora de backup, sincronização e cópia (`exportBackup` só lê `vault` e `settings`; nada aqui entra em `RESTORE_STORES`
  *   além do `meta`, que a restauração limpa e recria por `restoreIntoLocked`). R8/rekey/listUnreadable não percorrem esta chave.
  * - REGRA para as próximas operações: toda operação que criar, remover ou renomear fechadura DEVE gravar o índice na MESMA transação
- *   (`buildLoginIndex` antes, `writeLoginIndex(tx, ...)` dentro). Hoje só a restauração (`restoreIntoLocked`) faz isso, porque as
- *   outras operações ainda não existem (058c em diante). Fora isso o índice é refeito depois do desbloqueio, só se mudou
+ *   (`buildLoginIndex` antes, `writeLoginIndex(tx, ...)` dentro). Fazem isso a restauração (`restoreIntoLocked`), a promoção do síndico e as operações de
+ *   `staff-locks.ts` (criar/remover senha, remover pessoa, aposentar a 0). Fora isso o índice é refeito depois do desbloqueio, só se mudou
  *   (`rebuildLoginIndex`). `clearAllStores` o apaga; ele reaparece no primeiro uso.
  * - Mudar a normalização do usuário ou o formato do tag exige `pe:login:v2`.
  * - Limite documentado: quem extrai a chave não extraível do aparelho (perícia) testa nomes e só descobre quem é da equipe.

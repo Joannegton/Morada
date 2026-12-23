@@ -20,10 +20,15 @@ interface Props {
   buttonClass?: string;
   /** Texto de aviso (não bloqueia) calculado a partir do PIN digitado; `null` não mostra nada. */
   hint?: (pin: string) => string | null;
+  /** Rótulo visível do campo (vira também o `aria-label`, que começa pelo texto visível). */
+  fieldLabel?: string;
+  autoFocus?: boolean;
+  /** Erro de fora (mostrado acima do botão). */
+  externalError?: string;
 }
 
 /** Campo "PIN atual" + botão: só executa a ação depois de conferir o PIN. */
-export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validate, disabled, selfChecking, buttonClass = 'btn', hint }: Props) {
+export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validate, disabled, selfChecking, buttonClass = 'btn', hint, fieldLabel, autoFocus, externalError }: Props) {
   const notify = useNotify();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
@@ -78,11 +83,12 @@ export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validat
 
   return (
     <form class="stack" onSubmit={(e) => e.preventDefault()}>
-      <PinField value={pin} onInput={setPin} placeholder="Senha atual" ariaLabel={ariaLabel} />
+      {fieldLabel && <span>{fieldLabel}</span>}
+      <PinField value={pin} onInput={setPin} placeholder="Senha atual" ariaLabel={fieldLabel ?? ariaLabel} autoFocus={autoFocus} />
       {hint?.(pin) && <p class="warning">{hint(pin)}</p>}
-      {error && (
+      {(error || externalError) && (
         <p class="error" role="alert">
-          {error}
+          {error || externalError}
         </p>
       )}
       <button

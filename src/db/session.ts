@@ -47,7 +47,7 @@ import { ALL_STORES, clearAllStores, wipe, type Db, type MigrationBlocked, type 
 import { closeAdmin, createSharedLockVault, openAdminLock, promoteFromShared, rewrapAllLocks, rotateAdminKey, unwrapLockMasterBytes, type VaultHeaderV4 } from '../crypto/locks';
 import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, newVaultBaseEpoch, readStoredHeader, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
 import { ADMIN_ONLY_TEXT, assertCanChangeMaster, CHANGED_TEXT, withAdmin } from './vault-admin';
-import { newStaffNumberProblem, planAdminPerson, rosterProblems, sharedOperatorBlocked, sharedOperatorMessage, staffEditProblem } from '../domain/lock-roster';
+import { lockInfoOf, newStaffNumberProblem, planAdminPerson, rosterProblems, sharedOperatorBlocked, sharedOperatorMessage, staffEditProblem } from '../domain/lock-roster';
 import { decryptContactsLenient, decryptStaffLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
 import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
@@ -60,6 +60,7 @@ import { infoContext, auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, h
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
 import { buildLoginIndex, indexPeople, readLoginIndex, staffFingerprint, writeLoginIndex } from './login-index';
+import { canRetireShared, createPersonPin, retireStatus, peopleWithoutPin, removePersonPin, removePersonWithPin, resetPersonPin, retireSharedPin, type LockHost, type Progress, type RemoveOptions } from './staff-locks';
 import { attemptPin, attemptWith, bindSharedLock, lockedUntil, openedLockOf, pinFailure, type PinAttempt } from './pin';
 
 const SYNC_FIRST_TEXT = 'Saia da sincronização antes. Chame o síndico.';
@@ -389,19 +390,85 @@ export class Session {
   /**
    * Remove a pessoa: apaga o registro de verdade (sem marca de remoção). Enquanto a equipe não sincroniza não há
    * outro aparelho a avisar; o ID-063 decide a retenção das marcas. Idempotente.
+   * Quem tem senha própria só sai com a senha do administrador (ID-058d): a senha e o registro saem na mesma transação, com a
+   * troca de chave por padrão sem sync (`opt.changeKey`, ver `removePersonPin`).
    */
-  removeStaff(id: string): Promise<void> {
-    return this.exclusive(async () => {
+  async removeStaff(id: string, adminPassword?: string, opt: RemoveOptions = {}): Promise<void> {
+    const locked = await this.exclusive(async () => {
       const { admin, numbers } = await this.lockState();
       if (!admin) throw new UserError(ADMIN_ONLY_TEXT);
-      if ((await this.db.get('staff', id)) === undefined) return;
+      if ((await this.db.get('staff', id)) === undefined) return false;
       const person = (await this.readStaffLenient()).records.find((p) => p.id === id);
       if (!person && numbers.length > 0) throw new UserError('Registro ilegível. Chame o síndico.');
-      if (person?.active && numbers.includes(person.number)) throw new UserError('Remova o PIN primeiro.');
+      if (person?.active && numbers.includes(person.number)) return true;
       await this.write(['staff'], (tx, add) => {
         add(tx.objectStore('staff').delete(id));
       });
+      return false;
     });
+    if (!locked) return;
+    if (!adminPassword) throw new UserError('Quem tem senha só sai com a sua senha de administrador.');
+    await removePersonWithPin(this.lockHost(), adminPassword, id, opt);
+  }
+
+  /** Cria a senha da pessoa neste aparelho (só administração; ver `staff-locks.ts`). */
+  createPersonPin(adminPassword: string, staffId: string, newPassword: string, onProgress?: Progress): Promise<void> {
+    return createPersonPin(this.lockHost(), adminPassword, staffId, newPassword, onProgress);
+  }
+
+  /** Redefine a senha de quem tem fechadura comum (só administração). */
+  resetPersonPin(adminPassword: string, staffId: string, newPassword: string, onProgress?: Progress): Promise<void> {
+    return resetPersonPin(this.lockHost(), adminPassword, staffId, newPassword, onProgress);
+  }
+
+  /** Remove a senha da pessoa (ela continua na equipe, sem senha). `changeKey`: troca a chave junto (R9). */
+  removePersonPin(adminPassword: string, staffId: string, opt: RemoveOptions = {}): Promise<void> {
+    return removePersonPin(this.lockHost(), adminPassword, staffId, opt);
+  }
+
+  /** Aposenta a senha da portaria (fechadura 0). Devolve quem da equipe ainda não tem senha própria. */
+  retireSharedPin(adminPassword: string, opt: RemoveOptions = {}): Promise<StaffRecord[]> {
+    return retireSharedPin(this.lockHost(), adminPassword, opt);
+  }
+
+  /** Pessoas ativas sem senha própria neste aparelho (cofre v4). */
+  staffWithoutPin(): Promise<StaffRecord[]> {
+    return peopleWithoutPin(this.lockHost());
+  }
+
+  /** Uma leitura: pode aposentar a senha da portaria e quem ainda não tem senha própria. */
+  retireSharedStatus(): Promise<{ can: boolean; without: StaffRecord[] }> {
+    return retireStatus(this.lockHost());
+  }
+
+  /** A senha da portaria ainda convive com senhas de pessoas (pode ser aposentada)? */
+  canRetireSharedPin(): Promise<boolean> {
+    return canRetireShared(this.lockHost());
+  }
+
+  /** O que `staff-locks.ts` usa da sessão: uma interface estreita, sem expor o estado privado. */
+  private lockHost(): LockHost {
+    return {
+      db: this.db,
+      coord: this.coord,
+      lockNumber: this.lockNumber,
+      staffId: this.staffId,
+      session: () => this.header,
+      queue: (fn) => this.exclusive(fn),
+      queueFrom: (base, fn) => this.exclusiveFrom(base, fn),
+      syncActive: () => this.syncActive(),
+      inQueueReadStaff: () => this.readStaffLenient(),
+      readFingerprint: async () => staffFingerprint((await this.db.getAll('staff')) as StoredRecord[]),
+      inQueueAssertState: (local) => (local ? this.assertV4Local(SYNC_FIRST_TEXT) : this.assertV4Idle()),
+      inQueueWriteHeader: (next, more) => this.writeHeaderV4(next, more),
+      inQueueRekey: async (next, extra) => {
+        await this.rekey(next, false, extra);
+      },
+      inQueueCommitted: () => {
+        this.coord.announce('pin-changed');
+        this.emit();
+      },
+    };
   }
 
   /** Grava os telefones do apto (lista vazia remove). Devolve o registro gravado, ou null se removeu. */
@@ -919,8 +986,7 @@ export class Session {
         }
         const finalHeader = next?.header ?? h1;
         const dataKey = next?.keys.data ?? this.key;
-        const lockInfo = finalHeader.locks.map((l) => ({ number: l.number, admin: l.wrappedSigning !== undefined }));
-        const problems = rosterProblems(plan.staff, lockInfo);
+        const problems = rosterProblems(plan.staff, lockInfoOf(finalHeader));
         if (problems.length > 0) throw new UserError(problems[0]!);
         const sealed = await seal(dataKey, plan.record.id, staffContext(plan.record.id), plan.record);
         await this.exclusiveFrom(h, async () => {

@@ -335,7 +335,7 @@ describe('equipe: guardas de administração e fechaduras', () => {
     expect((await db.getAll('staff')).length).toBe(5); // 4 do cenário + a 'Novo' de antes; nada gravado
   });
 
-  it('quem tem fechadura não muda nome, número, papel nem usuário; remover pede remover o PIN antes', async () => {
+  it('quem tem fechadura não muda nome, número, papel nem usuário; remover pede a senha do administrador', async () => {
     const { open, beto } = await v4();
     const admin = await open(1, ADMIN);
     await expect(admin.saveStaff(person('Beto Silva', 7, 'porteiro', 'beto'), beto)).rejects.toThrow(/nome/);
@@ -343,7 +343,7 @@ describe('equipe: guardas de administração e fechaduras', () => {
     await expect(admin.saveStaff(person('Beto Lima', 7, 'subsindico', 'beto'), beto)).rejects.toThrow(/papel/);
     await expect(admin.saveStaff({ ...person('Beto Lima', 7), username: 'outro' }, beto)).rejects.toThrow(/usuário/);
     await expect(admin.saveStaff({ ...person('BETO  lima', 7), username: 'Beto' }, beto)).resolves.toMatchObject({ username: 'beto' });
-    await expect(admin.removeStaff(beto)).rejects.toThrow('Remova o PIN primeiro.');
+    await expect(admin.removeStaff(beto)).rejects.toThrow(/só sai com a sua senha/);
     expect((await admin.listStaff()).some((p) => p.id === beto)).toBe(true);
   });
 
