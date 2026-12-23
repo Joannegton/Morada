@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../../src/db.ts';
 import { createPgDb } from '../../src/db-pg.ts';
-import { cpSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runMigrations } from '../../src/migrate.ts';
@@ -19,6 +19,13 @@ export const SKIP_REAL_PG = !REAL_PG_URL && 'TEST_DATABASE_URL não definida';
 function legacyMigrationsDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'portaria-migrations-legado-'));
   for (const f of readdirSync(MIGRATIONS_DIR)) if (Number(f.slice(0, 4)) <= 7) cpSync(join(MIGRATIONS_DIR, f), join(dir, f));
+  // Só o rename do início da 0008 (o código do sync legado já usa sync_condos).
+  writeFileSync(
+    join(dir, '0008_sync_condos_rename.sql'),
+    'ALTER TABLE condos RENAME TO sync_condos;\n' +
+      'ALTER INDEX condos_pkey RENAME TO sync_condos_pkey;\n' +
+      'ALTER INDEX condos_recovery_auth_hash_key RENAME TO sync_condos_recovery_auth_hash_key;\n',
+  );
   return dir;
 }
 
