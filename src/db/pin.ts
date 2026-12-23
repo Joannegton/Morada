@@ -1,5 +1,5 @@
 import { UserError } from '../errors';
-import { openVaultLock } from '../crypto/locks';
+import { openVaultLock, type VaultHeaderV4 } from '../crypto/locks';
 import { openVault, WrongPinError, type VaultKeys } from '../crypto/vault';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { lockoutDelayMs, readLockout, writeLockout, type Db, type LockoutState } from './database';
@@ -30,6 +30,18 @@ function bindOpenedLock<K extends object>(keys: K, lock: number): K {
 /** Só para a migração (ID-057d) e a criação do cofre: amarra as chaves à fechadura nº 0. Recusa reamarrar. */
 export function bindSharedLock<K extends object>(keys: K): K {
   return bindOpenedLock(keys, 0);
+}
+
+/**
+ * Restauração em aparelho vazio (ID-058c): amarra as chaves à fechadura do síndico recém-criada. O número vem do próprio cabeçalho
+ * (que precisa ter UMA fechadura, de 1 a 99), nunca de quem chama. Recusa reamarrar.
+ */
+export function bindNewLock<K extends object>(keys: K, header: Pick<VaultHeaderV4, 'locks'>): K {
+  const only = header.locks[0];
+  if (header.locks.length !== 1 || !only || !Number.isInteger(only.number) || only.number < 1 || only.number > 99) {
+    throw new Error('Cabeçalho sem uma única fechadura de pessoa.');
+  }
+  return bindOpenedLock(keys, only.number);
 }
 
 /** Fechadura que abriu estas chaves (v4), ou undefined se as chaves não vieram de um desbloqueio por fechadura. */

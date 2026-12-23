@@ -230,7 +230,7 @@ async function isUserOfLock(db: Db, keys: VaultKeys, lock: number, user: string)
   return records.some((s) => s.active && s.number === lock && s.username === user);
 }
 
-const staffFingerprint = (rows: readonly StoredRecord[]) =>
+export const staffFingerprint = (rows: readonly StoredRecord[]) =>
   rows
     .map((r) => `${r.id}:${toHex(r.iv)}`)
     .sort()

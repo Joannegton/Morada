@@ -377,7 +377,7 @@ describe('marcador monotônico: cofre novo nunca fica atrás dele', () => {
     // Restauração em aparelho vazio (cofre v4 com o PIN do backup).
     const backup = parseBackup(text);
     await wipeAll(db, C);
-    const restored = await restoreBackup(db, backup, PIN, C, { v4: true });
+    const restored = await restoreBackup(db, backup, PIN, C, { v4: { username: 'ana.sindica', password: 'ponte de vidro 4829', newStaffName: 'Ana' } });
     expect(await epochOf(db)).toBe(10);
     const s = await Session.open(db, restored, C);
     expect(s.list().map((p) => p.code)).toEqual(['BKP001']);

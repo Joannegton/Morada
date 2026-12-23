@@ -55,8 +55,8 @@ import {
  *   PIN compartilhado já mandam no cofre, então isso não piora nada. Vale SÓ para o nº 0; `grantAdmin` e `addLock` recusam o
  *   nº 0 (ele é de administração de nascença e, depois de sair, não volta).
  *   INVARIANTE (signHeader e isVaultHeaderV4): enquanto a fechadura 0 for de administração, ela é a ÚNICA fechadura. Assim o
- *   PIN curto nunca coexiste com fechaduras de pessoas. A saída é `promoteFromShared` (ID-058), numa operação só, assinada
- *   com par de assinatura NOVO: nasce a fechadura de administração do síndico (10+) e a 0 sai ou fica SEM administração, com PIN
+ *   PIN curto nunca coexiste com fechaduras de pessoas. A saída é `promoteFromShared` (ID-058c, `Session.promoteSindico`), numa operação só, assinada
+ *   com par de assinatura NOVO: nasce a fechadura de administração do síndico (senha de 12+) e a 0 sai ou fica SEM administração, com PIN
  *   compartilhado novo. Nunca `grantAdmin` + `revokeAdmin(0)` (a âncora velha continuaria valendo).
  * - `changeAdminPin` troca só o PIN da fechadura: a âncora e a chave de assinatura continuam as mesmas. Quem vazou o PIN antigo
  *   e guardou uma cópia da fechadura antiga ainda assina; para cortar é a saída de administrador (`rotateAdminKey`).
@@ -482,7 +482,7 @@ export function existingSecretFormatOk(secret: string, minPasswordLength = 1): b
  * - `m`: usa o M dado (ex.: o do cofre v2 na migração, ou o do condomínio). Quem passou `m` o zera; esta função não o zera.
  * - `baseEpoch`: epoch de partida (o cabeçalho nasce em `baseEpoch + 1`). Cofre novo passa a maior epoch já vista neste aparelho (marcador), para
  *   nunca ficar atrás dele (R15).
- * - `existingPin`: SÓ na migração e na restauração em aparelho vazio (o PIN já abriu o cofre anterior). Não aplica as
+ * - `existingPin`: SÓ na migração (o PIN já abriu o cofre anterior). Não aplica as
  *   regras de senha nova, mas exige PIN de 6 dígitos ou mais, ou senha bem formada (`existingPasswordFormatOk`).
  */
 export async function createSharedLockVault(
@@ -490,7 +490,7 @@ export async function createSharedLockVault(
   options: { m?: Bytes; existingPin?: boolean; baseEpoch?: number } = {},
 ): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys>; keyId: Bytes }> {
   if (options.existingPin) {
-    // O PIN já abriu o cofre anterior (migração, restauração em aparelho vazio): sem as regras de PIN novo, só o formato mínimo.
+    // O PIN já abriu o cofre anterior (só a migração): sem as regras de PIN novo, só o formato mínimo.
     if (!existingSecretFormatOk(pin)) throw new UserError('Senha ou PIN com formato inválido.');
   } else checkAdminPin(pin, SHARED_LOCK_NUMBER);
   if (options.m !== undefined && options.m.length !== MASTER_BYTES) throw new Error('M precisa de 32 bytes');

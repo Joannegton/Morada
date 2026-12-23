@@ -44,10 +44,10 @@ import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
 import { exportBackup, exportUnreadableCopy } from './backup';
 import { ALL_STORES, clearAllStores, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
-import { closeAdmin, createSharedLockVault, openAdminLock, rewrapAllLocks, rotateAdminKey, unwrapLockMasterBytes, type VaultHeaderV4 } from '../crypto/locks';
+import { closeAdmin, createSharedLockVault, openAdminLock, promoteFromShared, rewrapAllLocks, rotateAdminKey, unwrapLockMasterBytes, type VaultHeaderV4 } from '../crypto/locks';
 import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, newVaultBaseEpoch, readStoredHeader, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
 import { ADMIN_ONLY_TEXT, assertCanChangeMaster, CHANGED_TEXT, withAdmin } from './vault-admin';
-import { newStaffNumberProblem, sharedOperatorBlocked, sharedOperatorMessage, staffEditProblem } from '../domain/lock-roster';
+import { newStaffNumberProblem, planAdminPerson, rosterProblems, sharedOperatorBlocked, sharedOperatorMessage, staffEditProblem } from '../domain/lock-roster';
 import { decryptContactsLenient, decryptStaffLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
 import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
@@ -59,6 +59,7 @@ import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normali
 import { infoContext, auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, hasPendingRotation, markDirty, pendingRotationState, readPendingSeen, samePendingSeen, type PendingSeen, openInfo, readMetaGroup, readPendingRotation, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
+import { buildLoginIndex, indexPeople, readLoginIndex, staffFingerprint, writeLoginIndex } from './login-index';
 import { attemptPin, attemptWith, bindSharedLock, lockedUntil, openedLockOf, pinFailure, type PinAttempt } from './pin';
 
 const SYNC_FIRST_TEXT = 'Saia da sincronização antes. Chame o síndico.';
@@ -66,6 +67,9 @@ const REPAIR_SYNC_TEXT = 'Para reparar, este aparelho precisa sair da sincroniza
 
 /** Cofre novo para o `rekey`: v2 (PIN único) ou v4 (fechaduras, só sobre v4). */
 type NextVault = { header: VaultHeaderV2 | VaultHeaderV4; keys: VaultKeys };
+
+/** Quem vira síndico na promoção: membro ativo com papel síndico (usuário só se ainda não tem) ou pessoa nova. */
+export type PromoteTarget = { staffId: string; username?: string } | { name: string; username: string };
 
 export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
 
@@ -833,13 +837,139 @@ export class Session {
     );
   }
 
+  /**
+   * Cofre v4 só com a fechadura 0 de administração (a senha compartilhada da portaria, ainda sem síndico)? Dica de UI para o
+   * cartão "Crie o acesso do síndico"; `promoteSindico` confere pelo cabeçalho gravado.
+   */
+  get isSharedAdmin(): boolean {
+    const h = this.header;
+    return h.version === 4 && h.locks.length === 1 && h.locks[0]!.number === 0 && h.locks[0]!.wrappedSigning !== undefined;
+  }
+
+  /**
+   * Plano da promoção (dentro da fila, sem derivar nada): quem é o síndico, a equipe como ficará e o que conferir de novo no commit.
+   * Só valida e monta; falha antes de gastar PBKDF2 ou contar tentativa.
+   */
+  private async planPromotion(
+    person: PromoteTarget,
+    sindicoPassword: string,
+    sharedPin: string,
+    keepShared: { newPin: string } | undefined,
+    syncing: boolean,
+  ): Promise<{ record: StaffRecord; staff: StaffRecord[]; fingerprint: string }> {
+    const { records, unreadable } = await this.readStaffLenient();
+    // Registro ilegível pode esconder alguém com o mesmo número ou usuário: Reparar primeiro.
+    if (unreadable.length > 0) throw new UserError('Há registros da equipe corrompidos. Repare em Ajustes antes.');
+    const fingerprint = staffFingerprint((await this.db.getAll('staff')) as StoredRecord[]);
+    const { record, staff } = planAdminPerson(
+      records,
+      'staffId' in person ? { staffId: person.staffId, ...(person.username !== undefined && { username: person.username }) } : { name: person.name, username: person.username },
+      { roles: ['sindico'], now: new Date().toISOString(), newId: () => crypto.randomUUID() },
+    );
+    const invalid = validateNewPassword(sindicoPassword, { admin: true, username: record.username });
+    if (invalid) throw new UserError(invalid);
+    if (samePassword(sindicoPassword, sharedPin)) throw new UserError('A senha do síndico não pode ser a senha da portaria.');
+    if (keepShared) {
+      const bad = validateNewPassword(keepShared.newPin, { admin: false }) ?? (syncing ? syncPinProblem(keepShared.newPin) : null);
+      if (bad) throw new UserError(bad);
+      if (samePassword(keepShared.newPin, sharedPin)) throw new UserError('A senha nova da portaria precisa ser diferente da atual.');
+      if (samePassword(keepShared.newPin, sindicoPassword)) throw new UserError('A senha da portaria precisa ser diferente da senha do síndico.');
+    }
+    return { record, staff, fingerprint };
+  }
+
+  /**
+   * Cria o acesso do síndico no cofre que só tem a senha compartilhada da portaria (fechadura 0 de administração), ID-058c.
+   * A senha compartilhada atual é conferida por `withAdmin` (a falha CONTA no bloqueio global). Pessoa: membro ativo com papel
+   * síndico (`staffId`; se ainda sem usuário, `username`) ou nova (`name` + `username`, papel síndico, número livre), gravada na
+   * MESMA transação do cabeçalho. `promoteFromShared` troca o par de assinatura; a 0 sai (padrão) ou fica sem administração com
+   * senha nova (`keepShared`; com sync a senha nova também precisa de 8+).
+   * - Sem sync e com a 0 fora: M NOVO (`rewrapAllLocks` só com o síndico) e recifragem de tudo (`rekey`): a senha antiga e os
+   *   backups antigos não leem dados novos.
+   * - Com sync, ou mantendo a 0 (R10: a 0 viva proíbe trocar M): só o cabeçalho; quem sabia a senha antiga ainda conhece M.
+   * Cabeçalho, canário, equipe e índice de entrada saem numa transação só, com `rosterProblems` vazio antes do commit. Depois
+   * dela a sessão é encerrada (`dispose`): quem chama bloqueia o app e pede usuário e senha.
+   */
+  async promoteSindico(sharedPin: string, person: PromoteTarget, sindicoPassword: string, keepShared?: { newPin: string }): Promise<void> {
+    if (this.header.version !== 4 || this.lockNumber !== 0 || !this.isSharedAdmin) throw new UserError(ADMIN_ONLY_TEXT);
+    if (!sharedPin) throw new WrongPinError();
+    const syncing = await this.syncActive();
+    const plan = await this.exclusive(() => this.planPromotion(person, sindicoPassword, sharedPin, keepShared, syncing));
+    const number = plan.record.number;
+    const newM = !syncing && !keepShared;
+    await this.assertV4Idle();
+    if (newM) await this.assertV4Local(SYNC_FIRST_TEXT); // M novo: o que depende do M atual (sync) não pode existir
+    await withAdmin(
+      this.db,
+      0,
+      sharedPin,
+      async (admin, h) => {
+        if (!sameStoredHeader(h, this.header)) throw new UserError(CHANGED_TEXT);
+        const h1 = await promoteFromShared(h, admin, sharedPin, { number, pin: sindicoPassword }, keepShared);
+        let next: Awaited<ReturnType<typeof rewrapAllLocks>> | undefined;
+        if (newM) {
+          const admin1 = await openAdminLock(h1, number, sindicoPassword);
+          const m = randomBytes(MASTER_BYTES);
+          try {
+            next = await rewrapAllLocks(h1, admin1, m, { keep: [number] });
+          } finally {
+            m.fill(0);
+            closeAdmin(admin1);
+          }
+        }
+        const finalHeader = next?.header ?? h1;
+        const dataKey = next?.keys.data ?? this.key;
+        const lockInfo = finalHeader.locks.map((l) => ({ number: l.number, admin: l.wrappedSigning !== undefined }));
+        const problems = rosterProblems(plan.staff, lockInfo);
+        if (problems.length > 0) throw new UserError(problems[0]!);
+        const sealed = await seal(dataKey, plan.record.id, staffContext(plan.record.id), plan.record);
+        await this.exclusiveFrom(h, async () => {
+          // De novo, já na fila: sync, troca de chave e equipe podem ter mudado durante a derivação.
+          if ((await this.syncActive()) !== syncing) throw new UserError(CHANGED_TEXT);
+          await this.assertV4Idle();
+          if (newM) await this.assertV4Local(SYNC_FIRST_TEXT);
+          if (staffFingerprint((await this.db.getAll('staff')) as StoredRecord[]) !== plan.fingerprint) throw new UserError(CHANGED_TEXT);
+          const index = await buildLoginIndex(indexPeople(plan.staff, finalHeader), (await readLoginIndex(this.db))?.key);
+          if (next) {
+            await this.rekey(next, false, (tx, add) => {
+              add(tx.objectStore('staff').put(sealed));
+              writeLoginIndex(tx, add, index);
+            });
+          } else {
+            await this.writeHeaderV4(h1, {
+              stores: ['staff'],
+              fill: (tx, add) => {
+                add(tx.objectStore('staff').put(sealed));
+                writeLoginIndex(tx, add, index);
+              },
+              snapshot: { stores: ['staff'], accept: (d) => staffFingerprint(d.staff ?? []) === plan.fingerprint, reject: () => new UserError(CHANGED_TEXT) },
+            });
+            this.coord.announce('pin-changed');
+            this.emit();
+          }
+        });
+      },
+      this.coord,
+    );
+    // Sessão da fechadura 0 não vale mais (a 0 saiu ou perdeu a administração): encerra aqui, sem depender da tela.
+    this.dispose();
+  }
+
   /** Grava um cabeçalho v4 novo com o canário `vault-epoch` na MESMA transação e atualiza o marcador. Dentro da fila. */
-  private async writeHeaderV4(next: VaultHeaderV4): Promise<void> {
+  private async writeHeaderV4(
+    next: VaultHeaderV4,
+    more?: { stores: StoreName[]; fill: (tx: WriteTx, add: (op: Promise<unknown>) => void) => void; snapshot?: VaultGuard['snapshot'] },
+  ): Promise<void> {
     const canary = await sealVaultEpoch(this.key, next);
-    await this.write(['meta'], (tx, add) => {
-      add(tx.objectStore('meta').put(next, 'vault'));
-      add(tx.objectStore('meta').put(canary, 'vault-epoch'));
-    });
+    await this.write(
+      ['meta', ...(more?.stores ?? [])],
+      (tx, add) => {
+        add(tx.objectStore('meta').put(next, 'vault'));
+        add(tx.objectStore('meta').put(canary, 'vault-epoch'));
+        more?.fill(tx, add);
+      },
+      more?.snapshot,
+    );
     this.header = next;
     markVaultV4(next.epoch);
   }

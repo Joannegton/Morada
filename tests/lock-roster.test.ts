@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   lockKindForRole,
   newStaffNumberProblem,
+  planAdminPerson,
   normalizeStaffName,
   rosterProblems,
   sharedOperatorBlocked,
@@ -122,5 +123,48 @@ describe('sharedOperatorBlocked: acento e usuário', () => {
 describe('sharedOperatorMessage', () => {
   it('cita o nome e manda entrar com a conta própria', () => {
     expect(sharedOperatorMessage('Ana Souza')).toBe('Ana Souza tem PIN próprio. Entre com usuário e senha.');
+  });
+});
+
+describe('planAdminPerson', () => {
+  const ctx = { roles: ['sindico', 'subsindico'] as StaffRole[], now: '2026-02-01T00:00:00.000Z', newId: () => '11111111-1111-4111-8111-111111111111' };
+  const sem = (p: StaffRecord): StaffRecord => {
+    const { username: _u, ...rest } = p;
+    void _u;
+    return rest;
+  };
+
+  it('pessoa nova: papel síndico, primeiro número livre, usuário normalizado', () => {
+    const r = planAdminPerson([person(1, 'Ana', 'porteiro')], { name: 'Eva Nova', username: 'Eva.Nova' }, ctx);
+    expect(r.record).toMatchObject({ name: 'Eva Nova', role: 'sindico', number: 2, username: 'eva.nova', active: true });
+    expect(r.staff).toHaveLength(2);
+  });
+
+  it('pessoa existente sem usuário recebe o digitado; com usuário, o digitado precisa ser o mesmo', () => {
+    const bia = sem(person(7, 'Bia', 'sindico'));
+    const ok = planAdminPerson([bia], { staffId: bia.id, username: 'Bia.Lima' }, ctx);
+    expect(ok.record.username).toBe('bia.lima');
+    const ana = person(3, 'Ana', 'subsindico');
+    expect(planAdminPerson([ana], { staffId: ana.id }, ctx).record).toBe(ana);
+    expect(() => planAdminPerson([ana], { staffId: ana.id, username: 'outro.nome' }, ctx)).toThrow(/não é o usuário/);
+    expect(() => planAdminPerson([bia], { staffId: bia.id }, ctx)).toThrow(/usuário/);
+  });
+
+  it('recusa papel fora de `roles`, pessoa inativa, usuário repetido, equipe cheia e ninguém escolhido', () => {
+    const por = person(2, 'Caio', 'porteiro');
+    expect(() => planAdminPerson([por], { staffId: por.id }, ctx)).toThrow();
+    const off = person(4, 'Off', 'sindico', false);
+    expect(() => planAdminPerson([off], { staffId: off.id }, ctx)).toThrow();
+    const ana = person(3, 'Ana', 'sindico');
+    expect(() => planAdminPerson([ana], { name: 'Eva', username: ana.username }, ctx)).toThrow(/usuário/);
+    expect(() => planAdminPerson([ana], { username: 'ninguem.aqui' }, ctx)).toThrow();
+    expect(() => planAdminPerson([ana], { staffId: ana.id }, { ...ctx, roles: ['subsindico'] })).toThrow();
+    const cheia = Array.from({ length: 99 }, (_, k) => person(k + 1, `P${k + 1}`, 'porteiro'));
+    expect(() => planAdminPerson(cheia, { name: 'Nova', username: 'nova.pessoa' }, ctx)).toThrow(/cheia/);
+  });
+
+  it('sem staffId nem nome, acha o síndico/subsíndico ativo pelo usuário', () => {
+    const ana = person(3, 'Ana', 'sindico');
+    expect(planAdminPerson([ana], { username: ana.username }, ctx).record.id).toBe(ana.id);
   });
 });

@@ -64,6 +64,18 @@ export function parseUsername(raw: string): string {
   return u;
 }
 
+/** Mensagem de formato do usuário digitado (ou null se serve ou está vazio). Para a tela mostrar antes de salvar. */
+export function usernameProblem(raw: string): string | null {
+  if (!raw.trim()) return null;
+  try {
+    parseUsername(raw.trim());
+    return null;
+  } catch (e) {
+    if (e instanceof UserError) return e.message;
+    throw e;
+  }
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export const isStaffRole = (v: unknown): v is StaffRole => typeof v === 'string' && (STAFF_ROLES as readonly string[]).includes(v);

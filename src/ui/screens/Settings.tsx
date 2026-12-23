@@ -10,6 +10,7 @@ import { formatDuration, summarize } from '../../domain/summary';
 import { AsyncButton, downloadBlob, fileStamp, useNotify, useSessionVersion } from '../common';
 import { ConfirmWithPin } from '../components/ConfirmWithPin';
 import { ContactsCard } from '../components/ContactsCard';
+import { SindicoPinCard } from '../components/SindicoPinCard';
 import { StaffCard } from '../components/StaffCard';
 import { SyncCard } from '../components/SyncCard';
 import { UnitListCard } from '../components/UnitListCard';
@@ -107,6 +108,8 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
 
   return (
     <section class="screen">
+      <SindicoPinCard session={session} onDone={onLock} />
+
       <div class="card stack">
         <h3>Turno</h3>
         {session.staffId !== undefined ? (

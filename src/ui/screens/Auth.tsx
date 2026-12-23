@@ -1,14 +1,14 @@
 import { UserError, WrongBackupPinError } from '../../errors';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { countUnsentChanges, MAX_BACKUP_BYTES, parseBackup, restoreBackup, restoreIntoLocked, type ParsedBackup } from '../../db/backup';
+import { backupAdmins, countUnsentChanges, MAX_BACKUP_BYTES, parseBackup, restoreBackup, restoreIntoLocked, type ParsedBackup } from '../../db/backup';
 import { wipeAll, type Db } from '../../db/database';
 import { attemptPin, lockedUntil, resetLockout } from '../../db/pin';
 import { initializeVault, type Session } from '../../db/session';
 import { readStoredHeader } from '../../db/vault-header';
-import { activeStaff, ROLE_LABEL, type StaffRecord } from '../../domain/staff';
+import { activeStaff, normalizeUsername, ROLE_LABEL, usernameProblem, type StaffRecord } from '../../domain/staff';
 import { buildSyncOrigin } from '../../db/sync-transport';
 import { WrongPinError, type VaultKeys } from '../../crypto/vault';
-import { validateNewPassword } from '../../domain/password';
+import { ADMIN_PASSWORD_MIN_LENGTH, validateNewPassword } from '../../domain/password';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
@@ -18,7 +18,10 @@ import { unlockErrorText, unlockForm } from '../../domain/unlock';
 import { attemptLogin, lockForUser } from '../../db/login-index';
 import { PasswordField, SAVE_PASSWORD_HINT, UsernameField } from '../components/LoginFields';
 import { PinField } from '../components/PinField';
+import { clearEntryNotice, readEntryNotice } from '../entry-notice';
 import { Join } from './Join';
+
+const NEW_ADMIN = '__nova__';
 
 /** `pin` só vem do desbloqueio por PIN digitado (troca do M local pendente depois de sair da sincronização). */
 type OnKey = (key: VaultKeys, pin?: string) => Promise<void>;
@@ -109,6 +112,8 @@ export function Unlock({
   const pinRef = useRef<HTMLInputElement>(null);
   const userRef = useRef<HTMLInputElement>(null);
   const notify = useNotify();
+  // Aviso que sobrevive ao bloqueio (ex.: acesso do síndico criado); some quando a pessoa entra.
+  const [entryNotice] = useState(readEntryNotice);
 
   useEffect(() => {
     lockedUntil(db).then(setWaitUntil);
@@ -148,7 +153,10 @@ export function Unlock({
       setPin('');
       pinRef.current?.focus();
     }
-    if (r.ok) return onKey(r.key, typed);
+    if (r.ok) {
+      clearEntryNotice();
+      return onKey(r.key, typed);
+    }
     if (r.reason === 'wrong') setError(unlockErrorText(form));
     setWaitUntil(r.lockedUntil);
   };
@@ -176,6 +184,11 @@ export function Unlock({
         </>
       ) : (
         <form class="stack" onSubmit={(e) => e.preventDefault()}>
+          {entryNotice && (
+            <p class="info" role="status" data-testid="aviso-entrada">
+              {entryNotice}
+            </p>
+          )}
           {ready && form.showUsername && (
             <UsernameField
               label="Usuário"
@@ -276,7 +289,8 @@ export function Unlock({
 }
 
 /**
- * `device`: 'empty' (aparelho sem cofre: nasce v4, fechadura nº 0, com o PIN do backup), 'locked' (cofre v2: restaura como
+ * `device`: 'empty' (aparelho sem cofre: nasce v4 só com a fechadura do síndico, escolhido na equipe do backup ou novo; usuário e
+ * senha novos de 12+ caracteres, diferentes da senha do backup), 'locked' (cofre v2: restaura como
  * sempre; migra para v4 no próximo desbloqueio com PIN) ou 'locked-v4' (R3: só administração restaura, com o PIN atual).
  */
 function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db; onKey: OnKey; onCancel: () => void; device: 'empty' | 'locked' | 'locked-v4'; withUsername?: boolean }) {
@@ -286,7 +300,17 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
   const [devicePin, setDevicePin] = useState('');
   const [deviceUser, setDeviceUser] = useState('');
   const [unsent, setUnsent] = useState(0);
+  // Aparelho vazio: síndico que entra depois de restaurar (lista lida do backup com a senha dele).
+  const [admins, setAdmins] = useState<StaffRecord[] | null>(null);
+  const [adminChoice, setAdminChoice] = useState(NEW_ADMIN);
+  const [adminName, setAdminName] = useState('');
+  const [adminUser, setAdminUser] = useState('');
+  const [adminPw, setAdminPw] = useState('');
+  const [adminPw2, setAdminPw2] = useState('');
+  const [adminUserTouched, setAdminUserTouched] = useState(false);
   const passRef = useRef<HTMLInputElement>(null);
+  const stepRef = useRef<HTMLHeadingElement>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
   const deviceWrongText = withUsername ? 'Usuário ou senha do aparelho incorretos. Confira e tente de novo.' : 'Senha atual do aparelho incorreta. Confira e tente de novo.';
   const deviceInvalid = device === 'locked-v4' && error === deviceWrongText;
   const deviceDescribedBy = deviceInvalid ? 'restore-error' : undefined;
@@ -295,8 +319,30 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
     countUnsentChanges(db).then(setUnsent, () => {});
   }, [db]);
 
+  const resetAdmin = () => {
+    setAdmins(null);
+    setAdminChoice(NEW_ADMIN);
+    setAdminName('');
+    setAdminUser('');
+    setAdminPw('');
+    setAdminPw2('');
+    setAdminUserTouched(false);
+  };
+
+  useEffect(() => {
+    if (admins !== null) stepRef.current?.focus();
+  }, [admins]);
+
+  useEffect(() => {
+    if (error) {
+      errorRef.current?.scrollIntoView?.({ block: 'center' });
+      errorRef.current?.focus();
+    }
+  }, [error]);
+
   const pick = async (file: File | undefined) => {
     setError('');
+    resetAdmin();
     if (!file) return;
     if (file.size > MAX_BACKUP_BYTES) return setError('Arquivo grande demais.');
     try {
@@ -306,26 +352,69 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
     }
   };
 
+  const fail = (e: unknown) => {
+    // No cofre v4 o PIN do backup errado tem erro próprio; WrongPinError é o PIN atual do aparelho (já contado).
+    // Cofre alterado ou rebaixado: tela de cofre alterado (via `handleError`), nunca "PIN incorreto".
+    if (tamperedInfo(e)) return void handleError(e);
+    if (e instanceof WrongBackupPinError) return setError('Senha do backup incorreta. Confira e tente de novo.');
+    if (e instanceof WrongPinError) return setError(device === 'locked-v4' ? deviceWrongText : 'Senha incorreta para este backup.');
+    if (e instanceof UserError) return setError(e.message);
+    if (e instanceof DOMException && e.name === 'QuotaExceededError') {
+      return setError('Sem espaço no aparelho. Libere espaço e tente de novo.');
+    }
+    console.error(e instanceof Error ? e.name : typeof e);
+    return setError('Não foi possível restaurar. Os dados deste aparelho não foram alterados.');
+  };
+
+  /** Aparelho vazio, passo 1: confere a senha do backup e lê quem pode ser o síndico. Nada é gravado. */
+  const readAdmins = async () => {
+    if (!backup) return;
+    setError('');
+    try {
+      const list = await backupAdmins(backup, pin);
+      setAdmins(list);
+      setAdminChoice(list[0]?.id ?? NEW_ADMIN);
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const chosenAdmin = admins?.find((p) => p.id === adminChoice);
+  const adminNeedsUser = chosenAdmin === undefined || chosenAdmin.username === undefined;
+  const adminUserProblem = adminNeedsUser ? usernameProblem(adminUser) : null;
+  const adminMismatch = !!adminPw2 && adminPw !== adminPw2;
+  const adminMissing: string[] = [];
+  if (admins !== null) {
+    if (!chosenAdmin && !adminName.trim()) adminMissing.push('o nome do síndico');
+    if (adminNeedsUser && (!adminUser.trim() || adminUserProblem)) adminMissing.push('o usuário');
+    if (!adminPw) adminMissing.push('a nova senha');
+    if (!adminPw2) adminMissing.push('a repetição da senha');
+    else if (adminMismatch) adminMissing.push('a repetição igual à senha');
+  }
+  const adminReady =
+    admins !== null && !!adminPw && !!adminPw2 && (chosenAdmin ? !adminNeedsUser || !!adminUser.trim() : !!adminName.trim() && !!adminUser.trim()) && !adminUserProblem && !adminMismatch;
+
   const restore = async () => {
     if (!backup) return;
+    if (device === 'empty') {
+      if (adminPw !== adminPw2) return setError('As senhas do síndico não conferem.');
+    }
     let key: VaultKeys;
     try {
       key =
         device === 'locked-v4'
           ? await restoreIntoLocked(db, backup, pin, { number: withUsername ? await lockForUser(db, deviceUser) : 0, pin: devicePin, ...(withUsername && { username: deviceUser }) })
-          : await restoreBackup(db, backup, pin, undefined, { v4: device === 'empty' });
+          : device === 'empty'
+            ? await restoreBackup(db, backup, pin, undefined, {
+                v4: {
+                  username: chosenAdmin?.username ?? adminUser,
+                  password: adminPw,
+                  ...(chosenAdmin ? { staffId: chosenAdmin.id } : { newStaffName: adminName }),
+                },
+              })
+            : await restoreBackup(db, backup, pin);
     } catch (e) {
-      // No cofre v4 o PIN do backup errado tem erro próprio; WrongPinError é o PIN atual do aparelho (já contado).
-      // Cofre alterado ou rebaixado: tela de cofre alterado (via `handleError`), nunca "PIN incorreto".
-      if (tamperedInfo(e)) return void handleError(e);
-      if (e instanceof WrongBackupPinError) return setError('Senha do backup incorreta. Confira e tente de novo.');
-      if (e instanceof WrongPinError) return setError(device === 'locked-v4' ? deviceWrongText : 'Senha incorreta para este backup.');
-      if (e instanceof UserError) return setError(e.message);
-      if (e instanceof DOMException && e.name === 'QuotaExceededError') {
-        return setError('Sem espaço no aparelho. Libere espaço e tente de novo.');
-      }
-      console.error(e instanceof Error ? e.name : typeof e);
-      return setError('Não foi possível restaurar. Os dados deste aparelho não foram alterados.');
+      return fail(e);
     }
     // Daqui em diante os dados já foram substituídos.
     try {
@@ -349,6 +438,9 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
       <input type="file" accept="application/json,.json" onChange={(e) => pick(e.currentTarget.files?.[0])} />
       {backup && (
         <form class="stack" onSubmit={(e) => e.preventDefault()}>
+          {device === 'empty' && (
+            <p class="muted">{admins === null ? 'Passo 1 de 2: confira a senha do backup. Passo 2: escolha quem entra neste aparelho.' : 'Passo 1 de 2 feito. Passo 2: escolha quem entra neste aparelho.'}</p>
+          )}
           <p>
             Backup de {formatDateTime(backup.createdAt)} com {backup.packages.length} encomendas (a confirmar).
           </p>
@@ -370,14 +462,101 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
               )}
             </>
           )}
-          <PinField value={pin} onInput={setPin} placeholder="Senha do backup (ou PIN antigo)" ariaLabel="Senha do backup (ou PIN antigo)" autoComplete="off" />
-          <AsyncButton type="submit" class="btn btn--primary" onClick={restore} disabled={!pin || (device === 'locked-v4' && (!devicePin || (withUsername && !deviceUser.trim())))}>
-            Restaurar
-          </AsyncButton>
+          <PinField
+            value={pin}
+            onInput={(v) => {
+              setPin(v);
+              resetAdmin();
+            }}
+            placeholder="Senha do backup (ou PIN antigo)"
+            ariaLabel="Senha do backup (ou PIN antigo)"
+            autoComplete="off"
+            readOnly={device === 'empty' && admins !== null}
+          />
+          {device === 'empty' && admins !== null && (
+            <button type="button" class="btn btn--ghost" onClick={resetAdmin}>
+              Trocar senha do backup
+            </button>
+          )}
+          {device === 'empty' && admins === null && (
+            <AsyncButton type="submit" class="btn btn--primary" onClick={readAdmins} disabled={!pin}>
+              Continuar
+            </AsyncButton>
+          )}
+          {device === 'empty' && admins !== null && (
+            <div class="stack" data-testid="restore-sindico">
+              <h2 tabIndex={-1} ref={stepRef}>
+                Passo 2: quem entra neste aparelho
+              </h2>
+              <p class="muted">Escolha o síndico ou subsíndico do backup, ou informe um nome novo.</p>
+              <label class="field">
+                Pessoa
+                <select value={adminChoice} onChange={(e) => setAdminChoice(e.currentTarget.value)}>
+                  {admins.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({ROLE_LABEL[p.role]})
+                    </option>
+                  ))}
+                  <option value={NEW_ADMIN}>Outra pessoa (nome novo, como síndico)</option>
+                </select>
+              </label>
+              {chosenAdmin === undefined && (
+                <label class="field">
+                  Nome do síndico
+                  <input value={adminName} maxLength={LIMITS.operator} autoComplete="off" onInput={(e) => setAdminName(e.currentTarget.value)} />
+                </label>
+              )}
+              {adminNeedsUser ? (
+                <>
+                  <UsernameField label="Usuário do síndico" value={adminUser} onInput={setAdminUser} onBlur={() => setAdminUserTouched(true)} invalid={adminUserTouched && !!adminUserProblem} describedBy="restore-user-error" />
+                  {adminUserTouched && adminUserProblem ? (
+                    <small class="error" role="alert" id="restore-user-error">
+                      {adminUserProblem}
+                    </small>
+                  ) : (
+                    adminUser.trim() && normalizeUsername(adminUser.trim()) !== adminUser.trim() && <small>Será salvo como: {normalizeUsername(adminUser.trim())}</small>
+                  )}
+                </>
+              ) : (
+                <p class="muted">
+                  Usuário: <strong>{chosenAdmin?.username}</strong>
+                </p>
+              )}
+              <p class="muted" id="restore-rule-hint">
+                {ADMIN_PASSWORD_MIN_LENGTH} caracteres ou mais. Não use a senha do backup. A senha vale só neste aparelho.
+              </p>
+              <PasswordField label="Nova senha do síndico" value={adminPw} onInput={setAdminPw} isNew describedBy="restore-rule-hint" enterKeyHint="next" />
+              <PasswordField
+                label="Repita a nova senha"
+                value={adminPw2}
+                onInput={setAdminPw2}
+                isNew
+                invalid={adminMismatch}
+                describedBy={adminMismatch ? 'restore-mismatch' : 'restore-rule-hint'}
+                enterKeyHint="go"
+              />
+              {adminMismatch && (
+                <small class="error" id="restore-mismatch" role="alert">
+                  As senhas não conferem.
+                </small>
+              )}
+              <p class="muted">{SAVE_PASSWORD_HINT}</p>
+            </div>
+          )}
+          {device === 'empty' && admins !== null && (
+            <p class="muted" id="restore-missing" aria-live="polite">
+              {adminMissing.length > 0 ? `Falta: ${adminMissing.join(', ')}.` : ''}
+            </p>
+          )}
+          {(device !== 'empty' || admins !== null) && (
+            <AsyncButton type="submit" class="btn btn--primary" describedBy={device === 'empty' ? 'restore-missing' : undefined} onClick={restore} disabled={!pin || (device === 'empty' && !adminReady) || (device === 'locked-v4' && (!devicePin || (withUsername && !deviceUser.trim())))}>
+              Restaurar
+            </AsyncButton>
+          )}
         </form>
       )}
       {error && (
-        <p class="error" role="alert" id="restore-error">
+        <p class="error" role="alert" id="restore-error" tabIndex={-1} ref={errorRef}>
           {error}
         </p>
       )}
