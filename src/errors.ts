@@ -133,3 +133,11 @@ export class SyncPayloadTooLargeError extends SyncError {
     this.name = 'SyncPayloadTooLargeError';
   }
 }
+
+/** O cabeçalho do cofre com fechaduras não confere com a assinatura do administrador: foi alterado fora do app. */
+export class VaultTamperedError extends UserError {
+  constructor() {
+    super('O cofre foi alterado e não pode ser aberto.');
+    this.name = 'VaultTamperedError';
+  }
+}

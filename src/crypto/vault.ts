@@ -18,12 +18,12 @@ import { UserError } from '../errors';
 export type Bytes = Uint8Array<ArrayBuffer>;
 
 export const KDF_ITERATIONS = 600_000;
-const SALT_BYTES = 16;
-const IV_BYTES = 12;
-const VERIFIER_TEXT = 'portaria-encomendas:verificador:v1';
-const VERIFIER_AAD = 'vault-verifier';
+export const SALT_BYTES = 16;
+export const IV_BYTES = 12;
+export const VERIFIER_TEXT = 'portaria-encomendas:verificador:v1';
+export const VERIFIER_AAD = 'vault-verifier';
 const MASTER_AAD_PREFIX = 'vault-master:v2:';
-const MASTER_BYTES = 32;
+export const MASTER_BYTES = 32;
 const KEY_ID_BYTES = 16;
 const INFO_DATA = 'pe:data:v1';
 const INFO_RID = 'pe:rid:v1';
