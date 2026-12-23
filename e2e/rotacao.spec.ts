@@ -102,8 +102,14 @@ test('queda no envio, reinício: o código novo volta, e a troca conclui com o c
   expect(server.lastRotationId()).toBeNull(); // nada foi ao servidor antes do "Anotei"
 
   server.failBefore('/v1/rotation', 1); // o envio não chega
-  await painel.getByRole('button', { name: 'Anotei, trocar a chave' }).click();
-  await expect(painel.getByTestId('rotation-uncertain')).toBeVisible({ timeout: 30_000 });
+  // Se uma sincronização automática estiver rodando, o app responde "Outra janela está sincronizando" e não envia nada
+  // (a queda programada fica para o próximo envio): repete o clique até o envio acontecer.
+  await expect(async () => {
+    expect(server.lastRotationId()).toBeNull(); // no máximo um envio: nada chegou antes de repetir o clique
+    const enviar = painel.getByRole('button', { name: 'Anotei, trocar a chave' });
+    if (await enviar.isVisible()) await enviar.click({ timeout: 2_000 }).catch(() => undefined);
+    await expect(painel.getByTestId('rotation-uncertain')).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 60_000 });
   expect(server.lastRotationId()).toBeNull();
 
   // O app reinicia: o código novo aparece de novo na tela de desbloqueio e o código atual precisa ser digitado outra vez.
@@ -129,8 +135,12 @@ test('cancelar sem enviar: o código atual continua valendo e a sincronização 
   const painel = tela.getByTestId('rotation-panel');
   await painel.getByRole('button', { name: 'Cancelar troca' }).click();
   await expect(painel.getByText('O código novo anotado NÃO vale. Continue usando o código atual.')).toBeVisible();
-  await painel.getByRole('button', { name: 'Descartar o código novo' }).click();
-  await expect(tela.getByTestId('rotation-panel')).toHaveCount(0, { timeout: 30_000 });
+  // Com uma sincronização automática em curso o app responde "Outra janela está sincronizando" e o painel fica: repete o clique.
+  await expect(async () => {
+    const descartar = painel.getByRole('button', { name: 'Descartar o código novo' });
+    if (await descartar.isVisible()) await descartar.click({ timeout: 2_000 }).catch(() => undefined);
+    await expect(tela.getByTestId('rotation-panel')).toHaveCount(0, { timeout: 5_000 });
+  }).toPass({ timeout: 60_000 });
   expect(server.lastRotationId()).toBeNull();
   expect(server.hasRecovery()).toBe(true);
   await expect(tela.getByTestId('recovery-card')).toBeVisible();
@@ -172,8 +182,11 @@ test('varredura: nem o código atual nem o novo ficam em claro no aparelho, ante
   const atual = await gerarCodigo(tela);
   const novo = await prepararTroca(tela, atual);
   expect(await vazou(page, [atual, novo])).toBe(false); // pendente: tudo cifrado
-  await tela.getByRole('button', { name: 'Anotei, trocar a chave' }).click();
-  await expect(tela.getByTestId('rotation-panel')).toHaveCount(0, { timeout: 120_000 });
+  await expect(async () => {
+    const enviar = tela.getByRole('button', { name: 'Anotei, trocar a chave' });
+    if (await enviar.isVisible()) await enviar.click({ timeout: 2_000 }).catch(() => undefined); // repete se o app estiver ocupado sincronizando
+    await expect(tela.getByTestId('rotation-panel')).toHaveCount(0, { timeout: 20_000 });
+  }).toPass({ timeout: 120_000 });
   expect(server.lastRotationId()).not.toBeNull();
   expect(await vazou(page, [atual, novo])).toBe(false);
 });

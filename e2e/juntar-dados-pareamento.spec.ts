@@ -45,15 +45,42 @@ async function cameraMostraQr(a: Page, b: Page): Promise<void> {
     const img = new Image();
     img.src = url;
     await img.decode();
+    // O leitor (zxing) não decifra ~8% dos QRs de pareamento quando eles aparecem numa escala só (o conteúdo é aleatório a cada
+    // execução, daí a falha intermitente). Em 300 QRs aleatórios, nenhum falhou em todas as escalas de 3 a 6 px por módulo.
+    // Por isso a câmera falsa refaz o QR a partir dos módulos e alterna entre essas escalas a cada quadro.
+    const PX = 6; // px por módulo do QR de A (QrCode.tsx: SCALE)
+    const QUIET = 4; // módulos de margem branca (QrCode.tsx: QUIET)
+    const src = document.createElement('canvas');
+    src.width = img.width;
+    src.height = img.height;
+    const sctx = src.getContext('2d', { willReadFrequently: true })!;
+    sctx.drawImage(img, 0, 0);
+    if (img.width % PX !== 0 || img.width !== img.height) {
+      throw new Error(`QR de A com ${img.width}x${img.height} px: PX/QUIET daqui não batem com QrCode.tsx`);
+    }
+    const total = Math.round(img.width / PX);
+    const side = total - QUIET * 2;
+    const modulos: boolean[] = [];
+    for (let y = 0; y < side; y++) {
+      for (let x = 0; x < side; x++) {
+        modulos.push(sctx.getImageData((x + QUIET) * PX + PX / 2, (y + QUIET) * PX + PX / 2, 1, 1).data[0]! < 128);
+      }
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = img.width * 2;
-    canvas.height = img.height * 2;
+    canvas.width = total * PX;
+    canvas.height = total * PX;
     const ctx = canvas.getContext('2d')!;
+    let tick = 0;
     const draw = (): void => {
-      ctx.imageSmoothingEnabled = false;
+      const escala = [3, 4, 5, 6][tick++ % 4]!;
+      const lado = (side + QUIET * 2) * escala;
+      const off = Math.floor((canvas.width - lado) / 2);
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#000';
+      modulos.forEach((preto, i) => {
+        if (preto) ctx.fillRect(off + (QUIET + (i % side)) * escala, off + (QUIET + Math.floor(i / side)) * escala, escala, escala);
+      });
     };
     draw();
     setInterval(draw, 100); // o captureStream só emite quadro quando o canvas muda
