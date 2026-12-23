@@ -3,7 +3,7 @@ import { openEnvelope, sealEnvelope } from '../src/crypto/envelope';
 import { fromHex, hmacRid, toHex } from '../src/crypto/keys';
 import { openVault, type VaultHeaderV2 } from '../src/crypto/vault';
 import { createFakeSyncServer, type FakeSyncServer } from '../tests/helpers/fake-sync-server';
-import { criarContaEAjustes, ligaServidor, ORIGIN, PIN, receber } from './sync-helpers';
+import { criarContaEAjustes, ligaServidor, ORIGIN, PIN, receber, sincronizarAte } from './sync-helpers';
 
 /**
  * Sincronização de ponta a ponta, contra o build com VITE_SYNC_ORIGIN (projeto `sync`).
@@ -156,8 +156,7 @@ test('servidor restaurado: o aparelho suspende e pede o código de recadastro, s
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
 
   server.restore({ records: [], head: 0, jseq: 0 });
-  await card.getByRole('button', { name: 'Sincronizar agora' }).click();
-  await expect(card.getByTestId('sync-status')).toContainText('Servidor restaurado', { timeout: 30_000 });
+  await sincronizarAte(card, 'Servidor restaurado');
   await expect(card.getByLabel('Código de recadastro')).toBeVisible();
 
   server.addReenrollCode('REENROLL-E2E');
@@ -181,7 +180,6 @@ test('servidor restaurado de antes da troca de chave: avisa o administrador e n�
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
 
   server.forceKeyMismatch({ newEpoch: true });
-  await card.getByRole('button', { name: 'Sincronizar agora' }).click();
-  await expect(card.getByTestId('sync-status')).toContainText('Servidor restaurado de antes da troca de chave', { timeout: 30_000 });
+  await sincronizarAte(card, 'Servidor restaurado de antes da troca de chave');
   await expect(card.getByRole('button', { name: /parear|Recadastrar/i })).toHaveCount(0);
 });
