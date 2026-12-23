@@ -12,6 +12,7 @@ export const RESET_PUBLIC = `
   DROP FUNCTION IF EXISTS audit_verify(uuid, bigint);
   DROP FUNCTION IF EXISTS maint_purge_login_failures();
   DROP FUNCTION IF EXISTS auth_lock_state(text, text);
+  DROP FUNCTION IF EXISTS audit_verify_anchored(uuid);
   DROP FUNCTION IF EXISTS audit_head(uuid);
   DROP FUNCTION IF EXISTS auth_login(text, text);
   DROP FUNCTION IF EXISTS auth_session(bytea);

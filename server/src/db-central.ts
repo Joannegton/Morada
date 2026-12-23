@@ -159,9 +159,9 @@ export async function appendAudit(q: Queryable, condoId: string, e: AuditEntry):
   );
 }
 
-/** Seq da primeira linha inconsistente da cadeia, ou null se íntegra. Use dentro de `withCondo(condoId, ...)`. */
+/** Seq da primeira linha inconsistente da cadeia (a partir da última âncora de expurgo, se houver), ou null se íntegra. Use dentro de `withCondo(condoId, ...)`. */
 export async function verifyAuditChain(q: Queryable, condoId: string): Promise<number | null> {
-  const r = await q.query<{ bad: string | null }>('SELECT audit_verify($1)::text AS bad', [condoId]);
+  const r = await q.query<{ bad: string | null }>('SELECT audit_verify_anchored($1)::text AS bad', [condoId]);
   const bad = r.rows[0]?.bad;
   return bad == null ? null : Number(bad);
 }

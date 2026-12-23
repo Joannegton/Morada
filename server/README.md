@@ -73,7 +73,7 @@ Limites: `headersTimeout` 10 s, `requestTimeout` 30 s, `keepAliveTimeout` 5 s, c
 
 - `portaria_owner`: dono do banco e das tabelas; só as migrations o usam.
 - `portaria_backup`: o `pg_dump` do serviço `backup`. só `SELECT` nas tabelas e sequences do schema `public` (com `ALTER DEFAULT PRIVILEGES` para as futuras), sessão somente leitura e `CONNECTION LIMIT 2`; não escreve nada. Num servidor que já existia, rode `roles.sql` de novo (é idempotente) com `-v backup_pw=...` e crie `secrets/backup_password`.
-- `portaria_maint` (servidor central, migration `0008`): `BYPASSRLS`, dono só das funções `auth_*` e do gatilho da auditoria; é o papel da CLI de suporte e do expurgo (PR 2c). O segredo `secrets/maint_password` **não** é montado no contêiner `api`. Num servidor que já existia, rode `roles.sql` de novo com `-v maint_pw=...` e crie `secrets/maint_password` **antes** de subir a versão nova: sem isso a migration `0008` falha de propósito (papel ausente) e o `api-migrate` fica em crash-loop, com a API parada. O `maint` não tem `CREATE` no schema: a migration concede só durante o `ALTER FUNCTION ... OWNER` e revoga. Também ganha `BYPASSRLS` o `portaria_backup` (o `pg_dump` precisa ler tudo).
+- `portaria_maint` (servidor central, migration `0008`): `BYPASSRLS`, dono só das funções `auth_*` e do gatilho da auditoria; é o papel da CLI de suporte e do expurgo (serviço `support`). O segredo `secrets/maint_password` **não** é montado no contêiner `api`. Num servidor que já existia, rode `roles.sql` de novo com `-v maint_pw=...` e crie `secrets/maint_password` **antes** de subir a versão nova: sem isso a migration `0008` falha de propósito (papel ausente) e o `api-migrate` fica em crash-loop, com a API parada. O `maint` não tem `CREATE` no schema: a migration concede só durante o `ALTER FUNCTION ... OWNER` e revoga. Também ganha `BYPASSRLS` o `portaria_backup` (o `pg_dump` precisa ler tudo).
 - `portaria_app`: o que a API usa. `SELECT/INSERT/UPDATE/DELETE` nas tabelas (exceto `security_events`, só `SELECT/INSERT`, e `schema_migrations`, sem acesso: a migration `0001` revoga, já que o `roles.sql` roda antes das tabelas existirem) e `USAGE` nas sequences, inclusive nas tabelas de migrations futuras (default privileges), mais `idle_in_transaction_session_timeout = 15s`. Não consegue `CREATE TABLE`, `DROP`, `ALTER` nem `TRUNCATE`.
 
 No compose, o script roda uma vez na criação do volume (`/docker-entrypoint-initdb.d`). Para refazer, `docker compose down -v` (apaga os dados).
@@ -85,9 +85,35 @@ No compose, o script roda uma vez na criação do volume (`/docker-entrypoint-in
 - Rotas só consultam por `withCondo` (`src/db-central.ts`); `tests/central-lint.test.ts` recusa `.query(` solto fora de `db*.ts`. A `portaria_app` não lê `sessions` nem `users.password_hash` (então `SELECT * FROM users` falha: liste as colunas), não faz UPDATE/DELETE em `audit_log` e `package_events` e não apaga `packages`/`signatures` (expurgo é do `portaria_maint`).
 - `audit_log` encadeado por hash (`audit_verify`, que também confere o início da cadeia, e `audit_head`, com os 16 últimos caracteres do hash). Linha canônica: array JSON; `action` em `[a-z0-9-]` e `actor_support` com charset fechado. Apagar linhas do fim da cadeia só se percebe comparando a cabeça anotada.
 - `access_log` existe e está desligado (`instance_settings.access_log = false`) até a decisão jurídica (S11). A API só grava por `auth_ok`/`auth_fail`; passar o IP só com `ACCESS_LOG=on` será feito no PR 2b (hoje não existe a variável).
-- Limites de sessão: `sessions.expires_at` no máximo 12 h depois da criação (o morador, de 90 dias, exigirá migration no PR 10); `auth_touch` só renova sessão válida. Erros de senha ficam por (usuário digitado, prefixo de IP), sem FK, e o expurgo é `maint_purge_login_failures()` (job no PR 2c).
+- Limites de sessão: `sessions.expires_at` no máximo 12 h depois da criação (o morador, de 90 dias, exigirá migration no PR 10); `auth_touch` só renova sessão válida. Erros de senha ficam por (usuário digitado, prefixo de IP), sem FK, e o expurgo é `maint_purge_login_failures()` (job `expurgar` da CLI, veja "Suporte (CLI)").
 - **O que a RLS cobre:** bug de escopo da API (consulta sem filtro, id de outro condomínio). Uma API comprometida escolhe o `app.condo_id` e chama `auth_ok`: contra isso valem a operação e os limites (S4, S5), não a RLS.
 - Testes: `tests/central-rls.test.ts` (PGlite, papéis criados na hora) e, no `pg.test.ts`, os mesmos cenários com os papéis reais (`TEST_APP_DATABASE_URL`; `TEST_MAINT_DATABASE_URL` opcional liga a cadeia da instalação).
+
+## Suporte (CLI)
+
+O suporte cria o condomínio e o síndico, redefine senhas e lê a auditoria pela CLI, sem painel web. Roda no serviço `support` do compose (profile `support`: não sobe com `up`, sem a rede `proxy`, sem log do Docker), com o segredo do `portaria_maint` (`secrets/maint_password`), que a `api` não tem. Usa a **mesma imagem** da `api` (`portaria-server:local`, sem build próprio): rode `docker compose build api` (ou `up -d --build`) antes e depois de cada atualização, senão a CLI roda código antigo. Exporte `SUPPORT_OPERATOR=$(id -un)` para o usuário do host ir na auditoria:
+
+```sh
+cd deploy
+export SUPPORT_OPERATOR=$(id -un)
+docker compose run --rm support condo criar --nome "Residencial Aurora" --por "Fulano"
+docker compose run --rm support condo listar --por "Fulano"
+docker compose run --rm support sindico criar --condo <id> --usuario maria.silva --nome "Maria Silva" --por "Fulano"
+docker compose run --rm support sindico trocar --condo <id> --usuario joao.lima [--nome "João Lima"] --por "Fulano"
+docker compose run --rm support senha redefinir --usuario maria.silva --por "Fulano"
+docker compose run --rm support usuario desbloquear --usuario maria.silva --por "Fulano"
+docker compose run --rm support auditoria --condo <id|instalacao> [--desde 120|2026-12-01] --por "Fulano"
+docker compose run --rm support expurgar --por expurgo-diario
+```
+
+- **`--por` é obrigatório em todo comando, inclusive de leitura** (letras, números, espaço e `. _ @ -`, até 60) e é **declarado, não verificado**: quem sabe qual operador rodou é o `meta.ssh` (usuário do host, de `SUPPORT_OPERATOR`), que também é declarado pelo ambiente de quem roda; a identidade real é a do SSH. Cada execução grava uma linha em `audit_log` (`actor_kind = 'suporte'`) na cadeia do condomínio afetado ou, sem condomínio (`condo listar`, `expurgar`), na cadeia da instalação. **Recusa por formato** (opção errada, `--por` ou usuário inválido, falta de argumento) não grava nada. **Recusa depois de consultar o banco** (usuário ou condomínio inexistente, síndico já existe etc.) grava uma linha `recusado` na cadeia da instalação, em transação própria, só com `{comando}` (nunca o usuário digitado). O síndico vê as linhas do condomínio em Ajustes, Auditoria (PR 6).
+- **Senha provisória (S7):** `sindico criar`, `sindico trocar` e `senha redefinir` sorteiam uma senha (17 caracteres, alfabeto legível), mostram **uma vez** no terminal de quem rodou e gravam só o hash scrypt (mesmos parâmetros da API), com `must_change_password` e validade de 72 h; as sessões da pessoa caem. Entregue em mãos ou por canal privado; ela nunca vai para log, auditoria nem mensagem de erro (por isso o serviço `support` usa `logging: none`: nada fica no `docker logs`). Depois de 72 h sem uso, `senha redefinir` de novo.
+- **Um síndico ativo por condomínio:** `sindico criar` falha se já existe. A troca é `sindico trocar`: desativa o atual (e derruba as sessões dele) e cria o novo ou promove um porteiro/subsíndico do mesmo condomínio (`--nome` só é obrigatório para usuário novo).
+- **`auditoria`** mostra as linhas, a cabeça da cadeia (linha e 16 caracteres do hash, para o síndico anotar) e verifica a cadeia (saída ≠ 0 se estiver inconsistente). `--desde` aceita número de linha ou data.
+- **`expurgar`** (rode todo dia, por exemplo no cron do host, sem TTY e com a saída num arquivo do host, já que o serviço não tem log do Docker: `cd /caminho/deploy && docker compose run --rm -T support expurgar --por expurgo-diario >> /var/log/portaria-expurgo.log 2>&1`): erros de login com mais de 1 dia, sessões vencidas, encomendas baixadas (entregue, devolvida, cancelada) além de `retention_days`, com eventos e assinatura (pendentes nunca), `access_log` com mais de 6 meses (S11) e linhas de `audit_log` com mais de 365 dias. O corte da auditoria é sempre antes da primeira linha recente. Antes de apagar auditoria o job grava uma linha âncora (`expurgo-auditoria`, com `a_partir_de` e o `hash_ate` do trecho apagado) na própria cadeia; a função `audit_verify_anchored` (migration 0010), usada pela API e pela CLI, verifica a partir da última âncora e exige `a_partir_de` válido e `prev_hash` da linha inicial igual a `hash_ate`. Cadeia já inconsistente não é apagada (o comando sai com 1 e a linha `expurgo` lista os ids em `cadeias_puladas`). A execução também fica na cadeia da instalação (`expurgo`, com as contagens).
+- Erros: mensagem curta em pt-BR, status ≠ 0, sem stack; falha inesperada só mostra o código do Postgres.
+
+**Aviso honesto (S6):** a auditoria protege contra erro e dá transparência; **não** protege contra um operador mal-intencionado com acesso ao servidor. Quem tem a chave do `portaria_maint` (ou o SSH da VPS) pode editar o banco por fora da CLI; a cadeia de hash e a cabeça anotada pelo síndico permitem perceber, depois, que linhas mudaram, mas não impedem. O acesso à VPS (SSH com chave FIDO2, sem root, disco cifrado) é o controle real; veja o PR 9 e `docs/arquitetura-servidor-central.md`.
 
 ## Testes
 
@@ -231,7 +257,7 @@ As imagens estão fixadas por digest (`postgres:17-alpine`, `node:24-alpine`, `c
 
 1. `docker buildx imagetools inspect postgres:17-alpine` (idem `node:24-alpine`, `caddy:2-alpine`) e copie o `Digest:`.
 2. Troque o digest em `docker-compose.yml`, `server/Dockerfile` (node), `backup/Dockerfile` (postgres) e `caddy/Dockerfile` (caddy).
-3. `docker compose up -d --build`, confira o `/healthz` e `docker compose ps`.
+3. `docker compose up -d --build` (isso reconstrói a imagem `portaria-server:local`, que a CLI `support` reaproveita), confira o `/healthz` e `docker compose ps`. Teste a CLI: `docker compose run --rm support condo listar --por "Fulano"`.
 4. Caddy (uid 1001): num servidor que já tinha os volumes criados com outro dono, ajuste uma vez: `docker run --rm -v PROJETO_caddy_data:/data -v PROJETO_caddy_config:/config alpine chown -R 1001:1001 /data /config` (troque `PROJETO` pelo nome do projeto do compose; `docker volume ls` mostra).
 5. Uma atualização maior do Postgres (17 para 18) exige dump e restauração, não só trocar o digest.
 
