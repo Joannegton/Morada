@@ -317,7 +317,7 @@ describe('cofre com várias fechaduras', () => {
   });
 
   it('exceção da fechadura 0: administração com PIN comum (6 dígitos), só para o nº 0', async () => {
-    const { header } = await createLockedVault(0, '482915');
+    const { header } = await createSharedLockVault('482915');
     await expect(openVaultLock(header, 0, '482915')).resolves.toBeDefined();
     // changeAdminPin(0) com 6 dígitos funciona; o PIN comum ainda passa pelas regras de PIN (validateNewPin).
     const changed = await changeAdminPin(header, 0, '482915', '730164');

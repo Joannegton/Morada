@@ -55,8 +55,11 @@ import {
  *   PIN compartilhado já mandam no cofre, então isso não piora nada. Vale SÓ para o nº 0; `grantAdmin` e `addLock` recusam o
  *   nº 0 (ele é de administração de nascença e, depois de sair, não volta).
  *   INVARIANTE (signHeader e isVaultHeaderV4): enquanto a fechadura 0 for de administração, ela é a ÚNICA fechadura. Assim o
- *   PIN curto nunca coexiste com fechaduras de pessoas. A saída é a promoção do ID-058. Prazo: no ID-058, criar a primeira fechadura de administração de verdade faz,
- *   na MESMA operação assinada, `grantAdmin` dela e `revokeAdmin(0)`; o nº 0 vira porteiro e a exceção acaba.
+ *   PIN curto nunca coexiste com fechaduras de pessoas. A saída é `promoteFromShared` (ID-058), numa operação só, assinada
+ *   com par de assinatura NOVO: nasce a fechadura de administração do síndico (10+) e a 0 sai ou fica SEM administração, com PIN
+ *   compartilhado novo. Nunca `grantAdmin` + `revokeAdmin(0)` (a âncora velha continuaria valendo).
+ * - `changeAdminPin` troca só o PIN da fechadura: a âncora e a chave de assinatura continuam as mesmas. Quem vazou o PIN antigo
+ *   e guardou uma cópia da fechadura antiga ainda assina; para cortar é a saída de administrador (`rotateAdminKey`).
  * - `openAdminLock` entrega M em bytes: use SEMPRE `try { ... } finally { closeAdmin(admin) }`.
  * - A assinatura ECDSA é normalizada para s baixo (low-s) e a conferência recusa s alto (sem maleabilidade).
  *
@@ -87,6 +90,7 @@ const SIGN_CURVE = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGN_ALG = { name: 'ECDSA', hash: 'SHA-256' } as const;
 export const MAX_EPOCH = 0xffffffff;
 const ADMIN_PIN_MIN_LENGTH = 10;
+const MAX_BASE_EPOCH = 1_000_000;
 const SHARED_LOCK_NUMBER = 0;
 const HEADER_KEYS = ['epoch', 'keyId', 'locks', 'signature', 'verifier', 'version'];
 const LOCK_KEYS = ['iterations', 'number', 'publicKey', 'salt', 'wrappedAnchor', 'wrappedM', 'wrappedPrivate'];
@@ -177,6 +181,30 @@ function checkPin(pin: string): void {
 function checkAdminPin(pin: string, number: number): void {
   checkPin(pin);
   if (number !== SHARED_LOCK_NUMBER && pin.length < ADMIN_PIN_MIN_LENGTH) throw new UserError(`PIN de administração: no mínimo ${ADMIN_PIN_MIN_LENGTH} dígitos.`);
+}
+
+/** Epoch de partida de um cofre novo: inteiro de 0 a 1.000.000 (erro de programação, não de usuário). */
+function checkBaseEpoch(base = 0): number {
+  if (!Number.isInteger(base) || base < 0 || base > MAX_BASE_EPOCH) throw new Error('epoch inicial inválida');
+  return base;
+}
+
+/** Número livre para uma fechadura nova (não o 0, que é reservado) e ainda não usado no cabeçalho. */
+function checkFreeNumber(header: VaultHeaderV4, number: number): void {
+  checkNumber(number);
+  if (number === SHARED_LOCK_NUMBER) throw new UserError('O número 0 é reservado.');
+  if (header.locks.some((l) => l.number === number)) throw new UserError('Já existe uma fechadura com esse número.');
+}
+
+/** Confere o PIN da fechadura contra a âncora do administrador aberto. WrongPinError se errado; VaultTamperedError se a âncora difere. */
+async function checkPinAnchor(lock: VaultLock, pin: string, anchorRaw: Bytes): Promise<void> {
+  const kek = await deriveKek(pin, lock.salt, lock.iterations, ['decrypt']);
+  try {
+    const current = await decryptBytes(kek, lock.wrappedAnchor, aadAnchor(lock.salt, lock.number));
+    if (!sameBytes(current, anchorRaw)) throw new VaultTamperedError();
+  } catch (e) {
+    throw e instanceof VaultTamperedError ? e : new WrongPinError();
+  }
 }
 
 /** Epoch do cabeçalho (sobe a cada alteração). O ID-057 compara com a do servidor/aparelho para detectar reposição. */
@@ -405,12 +433,15 @@ async function masterWrapKey(lock: VaultLock, kek: CryptoKey, usages: KeyUsage[]
 export async function createLockedVault(
   number: number,
   pin: string,
+  options: { baseEpoch?: number } = {},
 ): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys> }> {
   checkNumber(number);
   checkAdminPin(pin, number);
+  if (number === SHARED_LOCK_NUMBER) throw new UserError('O número 0 é reservado.');
+  const base = checkBaseEpoch(options.baseEpoch);
   const m = randomBytes(MASTER_BYTES);
   try {
-    return await buildVault(number, pin, m);
+    return await buildVault(number, pin, m, base);
   } finally {
     m.fill(0);
   }
@@ -452,8 +483,7 @@ export async function createSharedLockVault(
   if (options.m !== undefined && options.m.length !== MASTER_BYTES) throw new Error('M precisa de 32 bytes');
   const m = options.m ?? randomBytes(MASTER_BYTES);
   try {
-    const base = options.baseEpoch ?? 0;
-    if (!Number.isInteger(base) || base < 0 || base > 1_000_000) throw new Error('epoch inicial inválida');
+    const base = checkBaseEpoch(options.baseEpoch);
     const built = await buildVault(SHARED_LOCK_NUMBER, pin, m, base);
     return { ...built, keyId: built.header.keyId };
   } finally {
@@ -565,10 +595,8 @@ export async function unwrapLockMasterBytes(header: VaultHeaderV4, number: numbe
 /** Adiciona a fechadura `number` (sem poder de administração) com o PIN dado. Exige administrador; assina o resultado. */
 export async function addLock(header: VaultHeaderV4, admin: AdminAccess, number: number, pin: string): Promise<VaultHeaderV4> {
   await authorize(header, admin);
-  checkNumber(number);
-  if (number === SHARED_LOCK_NUMBER) throw new UserError('O número 0 é reservado.');
+  checkFreeNumber(header, number);
   checkPin(pin);
-  if (header.locks.some((l) => l.number === number)) throw new UserError('Já existe uma fechadura com esse número.');
   const lock = await makeLock(admin.m, header.keyId, number, pin, admin.anchorRaw);
   return signHeader({ ...header, locks: [...header.locks, lock] }, admin.signingKey);
 }
@@ -608,6 +636,7 @@ export async function changeLockPin(header: VaultHeaderV4, admin: AdminAccess, n
 /** O administrador troca o próprio PIN (confere o atual) e assina a troca. Duas derivações (a do PIN atual e a do novo). */
 export async function changeAdminPin(header: VaultHeaderV4, number: number, currentPin: string, newPin: string): Promise<VaultHeaderV4> {
   checkAdminPin(newPin, number);
+  if (newPin === currentPin) throw new UserError('O PIN novo precisa ser diferente do atual.');
   const admin = await openAdminInternal(header, number, currentPin, true);
   try {
     const lock = await makeLock(admin.m, header.keyId, number, newPin, admin.anchorRaw, admin.signingKey);
@@ -650,6 +679,74 @@ export async function grantAdmin(
   } finally {
     closeAdmin(admin);
   }
+}
+
+/**
+ * Cria já de administração a fechadura `number` (10 dígitos ou mais). Exige um administrador (número e PIN) e recusa enquanto
+ * a 0 for de administração (a 0 sai só por `promoteFromShared`). Já nasce com `wrappedSigning` e a âncora atual.
+ * Duas derivações (a do administrador e a da fechadura nova).
+ */
+export async function addAdminLock(
+  header: VaultHeaderV4,
+  adminNumber: number,
+  adminPin: string,
+  number: number,
+  pin: string,
+): Promise<VaultHeaderV4> {
+  checkFreeNumber(header, number);
+  checkAdminPin(pin, number);
+  if (header.locks.some((l) => l.number === SHARED_LOCK_NUMBER && l.wrappedSigning)) {
+    throw new UserError('Primeiro promova o síndico: a fechadura 0 ainda é de administração.');
+  }
+  const admin = await openAdminInternal(header, adminNumber, adminPin, true);
+  try {
+    const lock = await makeLock(admin.m, header.keyId, number, pin, admin.anchorRaw, admin.signingKey);
+    return await signHeader({ ...header, locks: [...header.locks, lock] }, admin.signingKey);
+  } finally {
+    closeAdmin(admin);
+  }
+}
+
+/**
+ * Saída da exceção do nº 0 (ID-058): cofre com UMA fechadura, a 0 de administração (`admin0`, já aberta), vira
+ * [síndico nº N de administração] e, se `shared` for pedido, [0 SEM administração com PIN novo, N]. Numa operação só:
+ * - confere `sharedCurrentPin` contra a âncora de `admin0` (quem chama pode ter aberto com outro PIN);
+ * - par de assinatura NOVO: a âncora antiga e quem sabe o PIN antigo da 0 deixam de assinar; a chave de assinatura só é
+ *   embrulhada na fechadura do síndico (a 0 nova NUNCA recebe `wrappedSigning`);
+ * - mesmo M, mesmo keyId e verificador; epoch + 1. Quem sabia o PIN antigo continua conhecendo M (só `rewrapAllLocks` corta).
+ * Duas ou três derivações (confere o PIN, síndico e, se houver, a 0 nova).
+ */
+export async function promoteFromShared(
+  header: VaultHeaderV4,
+  admin0: AdminAccess,
+  sharedCurrentPin: string,
+  sindico: { number: number; pin: string },
+  shared?: { newPin: string },
+): Promise<VaultHeaderV4> {
+  if (!isNumber(sindico.number) || sindico.number === SHARED_LOCK_NUMBER) {
+    throw new UserError(`O número do síndico vai de 1 a ${LOCK_NUMBER_MAX}.`);
+  }
+  checkAdminPin(sindico.pin, sindico.number);
+  if (sindico.pin === sharedCurrentPin) throw new UserError('O PIN do síndico precisa ser diferente do PIN da portaria.');
+  if (shared) {
+    checkPin(shared.newPin);
+    if (shared.newPin === sharedCurrentPin) throw new UserError('O PIN novo da portaria precisa ser diferente do atual.');
+    if (shared.newPin === sindico.pin) throw new UserError('O PIN da portaria precisa ser diferente do PIN do síndico.');
+  }
+  await authorize(header, admin0);
+  const only = header.locks[0];
+  if (header.locks.length !== 1 || !only || only.number !== SHARED_LOCK_NUMBER || !only.wrappedSigning) {
+    throw new UserError('Este cofre já não tem só a fechadura 0 de administração.');
+  }
+  await checkPinAnchor(only, sharedCurrentPin, admin0.anchorRaw);
+  const signing = await crypto.subtle.generateKey(SIGN_CURVE, true, ['sign', 'verify']);
+  const anchorRaw = new Uint8Array(await crypto.subtle.exportKey('raw', signing.publicKey));
+  const locks: VaultLock[] = [await makeLock(admin0.m, header.keyId, sindico.number, sindico.pin, anchorRaw, signing.privateKey)];
+  if (shared) {
+    // Sem o último argumento de makeLock: a 0 nova nunca recebe wrappedSigning (garantido por construção).
+    locks.push(await makeLock(admin0.m, header.keyId, SHARED_LOCK_NUMBER, shared.newPin, anchorRaw));
+  }
+  return signHeader({ ...header, locks }, signing.privateKey);
 }
 
 /**
@@ -729,13 +826,7 @@ export async function rotateAdminKey(
   // Confere todos os PINs atuais antes de gerar qualquer coisa.
   for (const p of pins) {
     const old = header.locks.find((l) => l.number === p.number)!;
-    const kek = await deriveKek(p.currentPin, old.salt, old.iterations, ['decrypt']);
-    try {
-      const current = await decryptBytes(kek, old.wrappedAnchor, aadAnchor(old.salt, old.number));
-      if (!sameBytes(current, admin.anchorRaw)) throw new VaultTamperedError();
-    } catch (e) {
-      throw e instanceof VaultTamperedError ? e : new WrongPinError();
-    }
+    await checkPinAnchor(old, p.currentPin, admin.anchorRaw);
   }
   const signing = await crypto.subtle.generateKey(SIGN_CURVE, true, ['sign', 'verify']);
   const anchorRaw = new Uint8Array(await crypto.subtle.exportKey('raw', signing.publicKey));
