@@ -28,6 +28,7 @@ const KEY_ID_BYTES = 16;
 const INFO_DATA = 'pe:data:v1';
 const INFO_RID = 'pe:rid:v1';
 const INFO_KEY_ID = 'pe:keyid:v1';
+const INFO_UNIT_WRAP = 'pe:unit-wrap:v1';
 
 export interface EncryptedBlob {
   iv: Bytes;
@@ -61,6 +62,8 @@ export interface VaultKeys {
   data: CryptoKey;
   rid?: CryptoKey;
   keyId?: Bytes;
+  /** Kw (área do morador): embrulha o cartão do apto e a chave de assinatura Ks. AES-GCM, não extraível. */
+  unit?: CryptoKey;
 }
 
 export class WrongPinError extends UserError {
@@ -140,7 +143,11 @@ export async function deriveUseKeys(master: CryptoKey): Promise<Required<VaultKe
     'sign',
   ]);
   const keyId = new Uint8Array(await crypto.subtle.deriveBits(hkdf(INFO_KEY_ID), master, KEY_ID_BYTES * 8));
-  return { data, rid, keyId };
+  const unit = await crypto.subtle.deriveKey(hkdf(INFO_UNIT_WRAP), master, { name: 'AES-GCM', length: 256 }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
+  return { data, rid, keyId, unit };
 }
 
 /**

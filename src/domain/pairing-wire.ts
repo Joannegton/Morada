@@ -1,4 +1,5 @@
 import { fromBase64 } from './base64url';
+import { toHex } from './hex';
 import { UUID_RE } from './uuid';
 import { isEpoch, isObject } from './sync-wire';
 
@@ -49,7 +50,7 @@ export function parsePairingPayload(bytes: Uint8Array): PairingPayload | null {
     return null;
   }
   if (!/^https:\/\/[\x21-\x7e]{1,193}$/.test(apiOrigin)) return null;
-  const hex = Array.from(bytes.subarray(1 + MASTER_BYTES, 1 + MASTER_BYTES + UUID_BYTES), (x) => x.toString(16).padStart(2, '0')).join('');
+  const hex = toHex(bytes.subarray(1 + MASTER_BYTES, 1 + MASTER_BYTES + UUID_BYTES));
   const condoId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   if (!UUID_RE.test(condoId)) return null;
   return { m: new Uint8Array(bytes.subarray(1, 1 + MASTER_BYTES)), condoId, apiOrigin };
