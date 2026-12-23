@@ -1,35 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
-import { changeOperatorAction, lockToTry, phaseAfterUnlock, parseLockNumber, unlockErrorText, unlockForm } from '../src/domain/unlock';
+import { changeOperatorAction, parseLoginUsername, phaseAfterUnlock, unlockErrorText, unlockForm } from '../src/domain/unlock';
 import { createSharedLockVault, openVaultLock } from '../src/crypto/locks';
 import { WrongPinError, isGuessablePin, validateNewPin } from '../src/crypto/vault';
 
 describe('unlockForm', () => {
-  it('só a fechadura 0 (ou cofre sem fechaduras): sem campo de número', () => {
-    expect(unlockForm([0]).showNumber).toBe(false);
-    expect(unlockForm([]).showNumber).toBe(false);
+  it('só a fechadura 0 (ou cofre sem fechaduras): sem campo de usuário', () => {
+    expect(unlockForm([0]).showUsername).toBe(false);
+    expect(unlockForm([]).showUsername).toBe(false);
   });
-  it('mais de uma fechadura, ou uma que não é a 0: mostra o número', () => {
-    expect(unlockForm([0, 3]).showNumber).toBe(true);
-    expect(unlockForm([4, 5]).showNumber).toBe(true);
-    expect(unlockForm([7]).showNumber).toBe(true);
+  it('mais de uma fechadura, ou uma que não é a 0: pede o usuário', () => {
+    expect(unlockForm([0, 3]).showUsername).toBe(true);
+    expect(unlockForm([4, 5]).showUsername).toBe(true);
+    expect(unlockForm([7]).showUsername).toBe(true);
   });
 });
 
-describe('número da fechadura', () => {
-  it('aceita 0 a 99 e recusa o resto', () => {
-    expect(parseLockNumber('0')).toBe(0);
-    expect(parseLockNumber('07')).toBe(7);
-    expect(parseLockNumber('99')).toBe(99);
-    for (const bad of ['', '100', '-1', '1a', ' 1', '1.5']) expect(parseLockNumber(bad)).toBeNull();
+describe('usuário digitado no login', () => {
+  it('normaliza como na criação e aceita o reservado portaria', () => {
+    expect(parseLoginUsername('  João.Silva ')).toBe('joao.silva');
+    expect(parseLoginUsername('PORTARIA')).toBe('portaria');
   });
-  it('sem campo tenta a fechadura 0; com campo exige número válido', () => {
-    expect(lockToTry({ showNumber: false }, '')).toBe(0);
-    expect(lockToTry({ showNumber: true }, '')).toBeNull();
-    expect(lockToTry({ showNumber: true }, '12')).toBe(12);
+  it('outros reservados e formatos impossíveis viram null (usuário desconhecido, sem dizer o motivo)', () => {
+    for (const bad of ['', 'ab', 'admin', 'sindico', '1abc', 'a b c', 'maria 12345678']) expect(parseLoginUsername(bad)).toBeNull();
   });
   it('mensagens não dizem qual dos dois errou', () => {
-    expect(unlockErrorText({ showNumber: false })).toBe('PIN incorreto.');
-    expect(unlockErrorText({ showNumber: true })).toBe('Número ou PIN incorreto.');
+    expect(unlockErrorText({ showUsername: false })).toBe('PIN incorreto.');
+    expect(unlockErrorText({ showUsername: true })).toBe('Usuário ou senha incorretos.');
   });
   it('navegação depois do desbloqueio', () => {
     expect(phaseAfterUnlock(undefined)).toBe('operator');

@@ -16,7 +16,7 @@ export async function readVaultHeader(db: Db): Promise<VaultHeader | undefined> 
  * PIN errado lança WrongPinError, como `openVault`.
  */
 export async function openKeys(db: Db, pin: string, coord: TabCoordinator = passthroughCoordinator): Promise<VaultKeys> {
-  const r = await attemptPin(db, pin, Date.now, coord);
+  const r = await attemptPin(db, pin, Date.now, coord, { lock: 0 });
   if (!r.ok) throw new WrongPinError();
   return r.key;
 }

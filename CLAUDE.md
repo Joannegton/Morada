@@ -28,6 +28,7 @@ O backlog fica em `backlog.md`, mantido pelo agente `produto`.
 ## Regras invioláveis
 
 - Nada de dado pessoal em texto puro fora da sessão: todo registro persistido passa pelo vault.
+  - Única exceção: `meta['login-index']` (ID-058u, `docs/cofre-fechaduras.md`). Índice local de entrada por usuário, só com tags HMAC-SHA-256 (chave não extraível) e o número da fechadura; o usuário nunca é gravado em claro. Fora de backup, sync e cópia; a entrada sai na mesma transação da remoção da pessoa; é recriado no `clearAll`; quem extrai a chave do aparelho (perícia) só testa nomes e descobre quem é da equipe.
 - O PIN e a chave nunca são gravados nem logados. A chave é não extraível.
 - As chaves de uso (dados, ids, KEK) são não extraíveis. O segredo mestre M só existe em bytes, de forma transitória, na geração, troca de PIN, migração v2→v4 (uma vez), pareamento, criação do código de recuperação e rotação; nunca é gravado nem enviado sem embrulho; no desbloqueio é desembrulhado direto para chave não extraível.
 - Zero CDN, zero script inline, nada de `innerHTML`/`dangerouslySetInnerHTML`. A CSP é `script-src 'self'`.

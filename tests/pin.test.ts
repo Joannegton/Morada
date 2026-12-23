@@ -34,14 +34,14 @@ describe.each(['v2', 'v4'] as const)('attemptPin (cofre %s)', (k) => {
   it('PIN certo devolve a chave e zera bloqueio anterior', async () => {
     const { db } = await fresh();
     await writeLockout(db, { failures: 3, lockedUntil: 0 });
-    const r = await attemptPin(db, PIN, () => T0);
+    const r = await attemptPin(db, PIN, () => T0, undefined, { lock: 0 });
     expect(r.ok).toBe(true);
     expect(await readLockout(db)).toEqual({ failures: 0, lockedUntil: 0 });
   }, 30_000);
 
   it('PIN errado soma falha, sem atraso abaixo de 5', async () => {
     const { db } = await fresh();
-    const r = await attemptPin(db, WRONG, () => T0);
+    const r = await attemptPin(db, WRONG, () => T0, undefined, { lock: 0 });
     expect(r).toEqual({ ok: false, reason: 'wrong', failures: 1, lockedUntil: T0 });
     expect(await readLockout(db)).toEqual({ failures: 1, lockedUntil: T0 });
   }, 30_000);
@@ -49,13 +49,13 @@ describe.each(['v2', 'v4'] as const)('attemptPin (cofre %s)', (k) => {
   it('5ª falha bloqueia; durante o bloqueio não soma nem zera', async () => {
     const { db } = await fresh();
     await writeLockout(db, { failures: 4, lockedUntil: 0 });
-    const r = await attemptPin(db, WRONG, () => T0);
+    const r = await attemptPin(db, WRONG, () => T0, undefined, { lock: 0 });
     expect(r).toEqual({ ok: false, reason: 'wrong', failures: 5, lockedUntil: T0 + 30_000 });
     expect(lockoutDelayMs(5)).toBe(30_000);
 
-    const again = await attemptPin(db, WRONG, () => T0 + 10_000);
+    const again = await attemptPin(db, WRONG, () => T0 + 10_000, undefined, { lock: 0 });
     expect(again).toEqual({ ok: false, reason: 'locked', lockedUntil: T0 + 30_000 });
-    const right = await attemptPin(db, PIN, () => T0 + 10_000);
+    const right = await attemptPin(db, PIN, () => T0 + 10_000, undefined, { lock: 0 });
     expect(right).toEqual({ ok: false, reason: 'locked', lockedUntil: T0 + 30_000 });
     expect(await readLockout(db)).toEqual({ failures: 5, lockedUntil: T0 + 30_000 });
   }, 30_000);
@@ -63,13 +63,13 @@ describe.each(['v2', 'v4'] as const)('attemptPin (cofre %s)', (k) => {
   it('após o bloqueio, nova falha conta a 6ª', async () => {
     const { db } = await fresh();
     await writeLockout(db, { failures: 5, lockedUntil: T0 + 30_000 });
-    const r = await attemptPin(db, WRONG, () => T0 + 30_000);
+    const r = await attemptPin(db, WRONG, () => T0 + 30_000, undefined, { lock: 0 });
     expect(r).toEqual({ ok: false, reason: 'wrong', failures: 6, lockedUntil: T0 + 30_000 + lockoutDelayMs(6) });
   }, 30_000);
 
   it('duas tentativas erradas simultâneas contam 2 falhas', async () => {
     const { db } = await fresh();
-    const [a, b] = await Promise.all([attemptPin(db, WRONG, () => T0), attemptPin(db, WRONG, () => T0)]);
+    const [a, b] = await Promise.all([attemptPin(db, WRONG, () => T0, undefined, { lock: 0 }), attemptPin(db, WRONG, () => T0, undefined, { lock: 0 })]);
     expect(a).toMatchObject({ ok: false, reason: 'wrong' });
     expect(b).toMatchObject({ ok: false, reason: 'wrong' });
     expect((await readLockout(db)).failures).toBe(2);
@@ -78,19 +78,19 @@ describe.each(['v2', 'v4'] as const)('attemptPin (cofre %s)', (k) => {
   it('acerto zera as falhas (inclusive junto de uma tentativa errada)', async () => {
     const { db } = await fresh();
     await writeLockout(db, { failures: 2, lockedUntil: 0 });
-    const r = await attemptPin(db, PIN, () => T0);
+    const r = await attemptPin(db, PIN, () => T0, undefined, { lock: 0 });
     expect(r.ok).toBe(true);
     expect(await readLockout(db)).toEqual({ failures: 0, lockedUntil: 0 });
   }, 30_000);
 
   it('sem cabeçalho lança UserError', async () => {
     const db = await openDatabase(`pin-${++n}`);
-    await expect(attemptPin(db, PIN, () => T0)).rejects.toBeInstanceOf(UserError);
+    await expect(attemptPin(db, PIN, () => T0, undefined, { lock: 0 })).rejects.toBeInstanceOf(UserError);
   });
 
   it('o registro de bloqueio não contém o PIN', async () => {
     const { db } = await fresh();
-    await attemptPin(db, WRONG, () => T0);
+    await attemptPin(db, WRONG, () => T0, undefined, { lock: 0 });
     expect(JSON.stringify(await readLockout(db))).not.toContain(WRONG);
   }, 30_000);
 });

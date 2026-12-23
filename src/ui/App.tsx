@@ -5,6 +5,7 @@ import { watchClose, type Db } from '../db/database';
 import { assertNotDowngraded, readStoredHeader } from '../db/vault-header';
 import { migrateToLocks, migrateVault } from '../db/migration';
 import { Session } from '../db/session';
+import { rebuildLoginIndex } from '../db/login-index';
 import { sessionSyncController } from '../db/sync-controller';
 import { RotationUnreadableError } from '../db/sync-rotation';
 import type { SyncController } from '../db/sync-controller';
@@ -105,6 +106,8 @@ function Root({ db }: { db: Db }) {
     if (locks.status === 'failed') notify('Atualização de segurança adiada.');
     resumeSyncRequests(); // o bloqueio anterior fechou o transporte; a sessão nova reabre
     const session = await Session.open(db, locks.keys);
+    // Índice de entrada por usuário: refeito só se mudou. Falha aqui nunca impede de entrar (o modo degradado cobre).
+    await rebuildLoginIndex(db, session).catch((e: unknown) => console.error(e instanceof Error ? e.name : 'erro'));
     if (pin !== undefined && (await applyPendingRenewal(session, pin)) === 'blocked') {
       notify('Troca de chave pendente: repare os registros corrompidos em Ajustes.', 'error');
     }

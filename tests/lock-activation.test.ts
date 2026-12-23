@@ -74,7 +74,7 @@ async function seededV2(pin = PIN) {
   const cfg = validSyncConfig();
   await db.put('meta', await sealSyncConfig(keys0.data, cfg), 'sync-config');
   s0.dispose();
-  const r = await attemptPin(db, pin, Date.now, C);
+  const r = await attemptPin(db, pin, Date.now, C, { lock: 0 });
   if (!r.ok) throw new Error('PIN');
   return { db, keys: r.key, pkgId: pkg.id, cfg };
 }
@@ -131,9 +131,9 @@ describe('cofre novo (initializeVault)', () => {
     await s.receive(input('NOVO1'));
     s.dispose();
     // O desbloqueio seguinte abre pela fechadura 0 com o PIN.
-    const again = await attemptPin(db, PIN, Date.now, C);
+    const again = await attemptPin(db, PIN, Date.now, C, { lock: 0 });
     expect(again.ok).toBe(true);
-    expect((await attemptPin(db, '159357', Date.now, C)).ok).toBe(false);
+    expect((await attemptPin(db, '159357', Date.now, C, { lock: 0 })).ok).toBe(false);
   });
 
   it('segunda configuração é recusada e não troca o cofre', async () => {
@@ -181,7 +181,7 @@ describe('migração v2 -> v4 (migrateToLocks)', () => {
     s.dispose();
 
     // No desbloqueio seguinte, o PIN antigo abre a fechadura 0 e o v2 deixou de existir.
-    const again = await attemptPin(db, PIN, Date.now, C);
+    const again = await attemptPin(db, PIN, Date.now, C, { lock: 0 });
     expect(again.ok).toBe(true);
     if (again.ok) expect(openedLockOf(again.key)).toBe(0);
     await expect(openVault(PIN, v2 as never)).resolves.toBeDefined(); // o cabeçalho v2 antigo ainda abre o M (por isso o marcador recusa v2)
@@ -214,7 +214,7 @@ describe('migração v2 -> v4 (migrateToLocks)', () => {
     const { db, keys } = await seededV2();
     expect((await migrateToLocks(db, keys, PIN, C)).status).toBe('migrated');
     marker.clear(); // o marcador não chegou a ser gravado
-    const r = await attemptPin(db, PIN, Date.now, C);
+    const r = await attemptPin(db, PIN, Date.now, C, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     const s = await Session.open(db, r.key, C);
     expect(s.list()).toHaveLength(1);
@@ -303,7 +303,7 @@ describe('cadeia v1 -> v2 -> v4 no mesmo desbloqueio', () => {
     const name = `lock-act-${++n}`;
     await createV1Database(name, { contacts: 1 });
     const db = await openDatabase(name);
-    const r = await attemptPin(db, V1_PIN, Date.now, C);
+    const r = await attemptPin(db, V1_PIN, Date.now, C, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     const v2 = await migrateVault(db, r.key, C);
     expect(v2.status).toBe('migrated');
@@ -321,7 +321,7 @@ describe('rebaixamento (R3) e versão que o app não conhece', () => {
   it('cofre v2 com o marcador presente: recusado (VaultTamperedError) no desbloqueio e na migração, sem contar tentativa', async () => {
     const { db, keys } = await seededV2();
     marker.set(V4_MARKER, '0');
-    await expect(attemptPin(db, PIN, Date.now, C)).rejects.toBeInstanceOf(VaultTamperedError);
+    await expect(attemptPin(db, PIN, Date.now, C, { lock: 0 })).rejects.toBeInstanceOf(VaultTamperedError);
     await expect(migrateToLocks(db, keys, PIN, C)).rejects.toBeInstanceOf(VaultTamperedError);
     expect(await readLockout(db)).toEqual({ failures: 0, lockedUntil: 0 });
   });
@@ -331,10 +331,10 @@ describe('rebaixamento (R3) e versão que o app não conhece', () => {
     const v2 = (await db.get('meta', 'vault'))!;
     await migrateToLocks(db, keys, PIN, C);
     await db.put('meta', v2, 'vault');
-    await expect(attemptPin(db, PIN, Date.now, C)).rejects.toBeInstanceOf(VaultTamperedError);
+    await expect(attemptPin(db, PIN, Date.now, C, { lock: 0 })).rejects.toBeInstanceOf(VaultTamperedError);
     marker.clear(); // sem o marcador, o canário gravado no banco ainda denuncia
     await expect(assertNotDowngraded(db, (await readStoredHeader(db))!)).rejects.toBeInstanceOf(VaultTamperedError);
-    await expect(attemptPin(db, PIN, Date.now, C)).rejects.toBeInstanceOf(VaultTamperedError);
+    await expect(attemptPin(db, PIN, Date.now, C, { lock: 0 })).rejects.toBeInstanceOf(VaultTamperedError);
     expect(await readLockout(db)).toEqual({ failures: 0, lockedUntil: 0 });
   });
 
@@ -391,7 +391,7 @@ describe('marcador monotônico: cofre novo nunca fica atrás dele', () => {
     // 1) o atacante esvazia o banco; 2) o app abre (Setup) e não mexe no marcador; 3) repõe o v2 antigo.
     await wipeAll(db, C);
     await db.put('meta', v2, 'vault');
-    await expect(attemptPin(db, PIN, Date.now, C)).rejects.toBeInstanceOf(VaultTamperedError); // sem canário: o marcador pega
+    await expect(attemptPin(db, PIN, Date.now, C, { lock: 0 })).rejects.toBeInstanceOf(VaultTamperedError); // sem canário: o marcador pega
     await expect(restoreBackup(db, parseBackup(text), PIN, C)).rejects.toBeInstanceOf(VaultTamperedError);
     expect(await readLockout(db)).toEqual({ failures: 0, lockedUntil: 0 });
   });
@@ -412,7 +412,7 @@ describe('marcador monotônico: cofre novo nunca fica atrás dele', () => {
     await wipeAll(db, C);
     await db.put('meta', oldHeader, 'vault');
     await db.put('meta', oldCanary, VAULT_EPOCH_KEY);
-    const r = await attemptPin(db, PIN, Date.now, C);
+    const r = await attemptPin(db, PIN, Date.now, C, { lock: 0 });
     if (!r.ok) throw new Error('PIN');
     await expect(Session.open(db, r.key, C)).rejects.toBeInstanceOf(VaultKeyMismatchError);
   });

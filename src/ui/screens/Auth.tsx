@@ -13,7 +13,9 @@ import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
 import { AsyncButton, handleError, formatDateTime, useCountdown, useNotify } from '../common';
 import { tamperedInfo, type TamperedInfo } from '../tampered';
-import { lockToTry, unlockErrorText, unlockForm, UNLOCK_NUMBER_DIGITS } from '../../domain/unlock';
+import { unlockErrorText, unlockForm } from '../../domain/unlock';
+import { attemptLogin, lockForUser } from '../../db/login-index';
+import { PasswordField, SAVE_PASSWORD_HINT, UsernameField } from '../components/LoginFields';
 import { PinField } from '../components/PinField';
 import { Join } from './Join';
 
@@ -82,8 +84,8 @@ export function Unlock({
   tampered?: TamperedInfo;
 }) {
   const [pin, setPin] = useState('');
-  const [number, setNumber] = useState('');
-  // null até o cabeçalho ser lido: sem isso não se sabe se o número é pedido (nenhum campo, botão travado).
+  const [username, setUsername] = useState('');
+  // null até o cabeçalho ser lido: sem isso não se sabe se o usuário é pedido (nenhum campo, botão travado).
   const [lockNumbers, setLockNumbers] = useState<number[] | null>(null);
   const [error, setError] = useState('');
   const [waitUntil, setWaitUntil] = useState(0);
@@ -97,7 +99,7 @@ export function Unlock({
   const wipeRemaining = useCountdown(armedAt === null ? 0 : armedAt + WIPE_CONFIRM_DELAY_MS);
   const alertRef = useRef<HTMLParagraphElement>(null);
   const pinRef = useRef<HTMLInputElement>(null);
-  const numberRef = useRef<HTMLInputElement>(null);
+  const userRef = useRef<HTMLInputElement>(null);
   const notify = useNotify();
 
   useEffect(() => {
@@ -114,16 +116,14 @@ export function Unlock({
   const ready = lockNumbers !== null;
   const form = unlockForm(lockNumbers ?? []);
   useEffect(() => {
-    if (ready && !tampered) (form.showNumber ? numberRef : pinRef).current?.focus();
-  }, [ready, form.showNumber, tampered]);
+    if (ready && !tampered) (form.showUsername ? userRef : pinRef).current?.focus();
+  }, [ready, form.showUsername, tampered]);
 
   useEffect(() => {
     if (tampered) alertRef.current?.focus(); // leitor de tela anuncia o aviso logo que a tela aparece
   }, [tampered]);
 
-  if (restoring && device) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} device={device} />;
-
-  const lock = lockToTry(form, number);
+  if (restoring && device) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} device={device} withUsername={form.showUsername} />;
 
   const onPinInput = (v: string) => {
     setPin(v);
@@ -131,11 +131,11 @@ export function Unlock({
   };
 
   const unlock = async () => {
-    if (lock === null) return;
     const typed = pin;
     let r;
     try {
-      r = await attemptPin(db, typed, undefined, undefined, { lock });
+      // Só com a fechadura 0 (como sempre): senha da portaria. Com fechaduras pessoais: usuário + senha (a fechadura é interna).
+      r = form.showUsername ? await attemptLogin(db, username, typed) : await attemptPin(db, typed, undefined, undefined, { lock: 0 });
     } finally {
       setPin('');
       pinRef.current?.focus();
@@ -168,50 +168,33 @@ export function Unlock({
         </>
       ) : (
         <form class="stack" onSubmit={(e) => e.preventDefault()}>
-          {ready && form.showNumber && (
-            <label class="field">
-              Seu número (0 a 99)
-              <input
-                ref={numberRef}
-                class="lock-number"
-                type="text"
-                inputMode="numeric"
-                enterKeyHint="next"
-                pattern="[0-9]*"
-                maxLength={UNLOCK_NUMBER_DIGITS}
-                autoComplete="off"
-                aria-describedby={error ? 'unlock-hint unlock-error' : 'unlock-hint'}
-                aria-invalid={error ? true : undefined}
-                value={number}
-                onInput={(e) => {
-                  setNumber(e.currentTarget.value.replace(/\D/g, ''));
-                  setError('');
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    pinRef.current?.focus();
-                  }
-                }}
-              />
-              <span id="unlock-hint">Número que o síndico deu a você.</span>
-            </label>
+          {ready && form.showUsername && (
+            <UsernameField
+              label="Usuário"
+              value={username}
+              onInput={(v) => {
+                setUsername(v);
+                setError('');
+              }}
+              inputRef={userRef}
+              invalid={!!error}
+              describedBy={error ? 'unlock-error' : undefined}
+              onEnter={() => pinRef.current?.focus()}
+            />
           )}
           {ready &&
-            (form.showNumber ? (
-              <label class="field">
-                PIN
-                <PinField value={pin} onInput={onPinInput} placeholder="PIN" ariaLabel="PIN" inputRef={pinRef} enterKeyHint="go" invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
-              </label>
+            (form.showUsername ? (
+              <PasswordField label="Senha" value={pin} onInput={onPinInput} inputRef={pinRef} invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
             ) : (
               <PinField value={pin} onInput={onPinInput} placeholder="PIN" ariaLabel="PIN" inputRef={pinRef} enterKeyHint="go" invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
             ))}
+          <p class="muted">{SAVE_PASSWORD_HINT}</p>
           {error && (
             <p class="error" role="alert" id="unlock-error">
               {error}
             </p>
           )}
-          <AsyncButton type="submit" class="btn btn--primary" onClick={unlock} disabled={!ready || !pin || lock === null || remaining > 0}>
+          <AsyncButton type="submit" class="btn btn--primary" onClick={unlock} disabled={!ready || !pin || (form.showUsername && !username.trim()) || remaining > 0}>
             {remaining > 0 ? `Aguarde ${remaining}s` : 'Entrar'}
           </AsyncButton>
         </form>
@@ -287,12 +270,17 @@ export function Unlock({
  * `device`: 'empty' (aparelho sem cofre: nasce v4, fechadura nº 0, com o PIN do backup), 'locked' (cofre v2: restaura como
  * sempre; migra para v4 no próximo desbloqueio com PIN) ou 'locked-v4' (R3: só administração restaura, com o PIN atual).
  */
-function Restore({ db, onKey, onCancel, device }: { db: Db; onKey: OnKey; onCancel: () => void; device: 'empty' | 'locked' | 'locked-v4' }) {
+function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db; onKey: OnKey; onCancel: () => void; device: 'empty' | 'locked' | 'locked-v4'; withUsername?: boolean }) {
   const [backup, setBackup] = useState<ParsedBackup | null>(null);
   const [error, setError] = useState('');
   const [pin, setPin] = useState('');
   const [devicePin, setDevicePin] = useState('');
+  const [deviceUser, setDeviceUser] = useState('');
   const [unsent, setUnsent] = useState(0);
+  const passRef = useRef<HTMLInputElement>(null);
+  const deviceWrongText = withUsername ? 'Usuário ou senha do aparelho incorretos. Confira e tente de novo.' : 'PIN atual do aparelho incorreto. Confira e tente de novo.';
+  const deviceInvalid = device === 'locked-v4' && error === deviceWrongText;
+  const deviceDescribedBy = deviceInvalid ? 'restore-error' : undefined;
 
   useEffect(() => {
     countUnsentChanges(db).then(setUnsent, () => {});
@@ -315,14 +303,14 @@ function Restore({ db, onKey, onCancel, device }: { db: Db; onKey: OnKey; onCanc
     try {
       key =
         device === 'locked-v4'
-          ? await restoreIntoLocked(db, backup, pin, { number: 0, pin: devicePin })
+          ? await restoreIntoLocked(db, backup, pin, { number: withUsername ? await lockForUser(db, deviceUser) : 0, pin: devicePin, ...(withUsername && { username: deviceUser }) })
           : await restoreBackup(db, backup, pin, undefined, { v4: device === 'empty' });
     } catch (e) {
       // No cofre v4 o PIN do backup errado tem erro próprio; WrongPinError é o PIN atual do aparelho (já contado).
       // Cofre alterado ou rebaixado: tela de cofre alterado (via `handleError`), nunca "PIN incorreto".
       if (tamperedInfo(e)) return void handleError(e);
       if (e instanceof WrongBackupPinError) return setError('PIN do backup incorreto. Confira e tente de novo.');
-      if (e instanceof WrongPinError) return setError(device === 'locked-v4' ? 'PIN atual do aparelho incorreto. Confira e tente de novo.' : 'PIN incorreto para este backup.');
+      if (e instanceof WrongPinError) return setError(device === 'locked-v4' ? deviceWrongText : 'PIN incorreto para este backup.');
       if (e instanceof UserError) return setError(e.message);
       if (e instanceof DOMException && e.name === 'QuotaExceededError') {
         return setError('Sem espaço no aparelho. Libere espaço e tente de novo.');
@@ -358,18 +346,29 @@ function Restore({ db, onKey, onCancel, device }: { db: Db; onKey: OnKey; onCanc
           {backup.header.version !== 3 && <p class="warning">{OLD_BACKUP_WARNING}</p>}
           {device === 'locked-v4' && (
             <>
-              <p class="muted">Para restaurar aqui, digite o PIN atual do aparelho. Sem ele, apague tudo e restaure o backup no aparelho vazio.</p>
-              <PinField value={devicePin} onInput={setDevicePin} placeholder="PIN atual do aparelho" ariaLabel="PIN atual do aparelho" autoComplete="off" />
+              <p class="muted">
+                {withUsername
+                  ? 'Para restaurar aqui, digite o usuário e a senha de administração deste aparelho. Sem eles, apague tudo e restaure o backup no aparelho vazio.'
+                  : 'Para restaurar aqui, digite o PIN atual do aparelho. Sem ele, apague tudo e restaure o backup no aparelho vazio.'}
+              </p>
+              {withUsername ? (
+                <>
+                  <UsernameField label="Usuário do aparelho" value={deviceUser} onInput={setDeviceUser} invalid={deviceInvalid} describedBy={deviceDescribedBy} onEnter={() => passRef.current?.focus()} />
+                  <PasswordField label="Senha atual do aparelho" value={devicePin} onInput={setDevicePin} inputRef={passRef} enterKeyHint="next" invalid={deviceInvalid} describedBy={deviceDescribedBy} />
+                </>
+              ) : (
+                <PinField value={devicePin} onInput={setDevicePin} placeholder="PIN atual do aparelho" ariaLabel="PIN atual do aparelho" autoComplete="off" />
+              )}
             </>
           )}
           <PinField value={pin} onInput={setPin} placeholder="PIN do backup" ariaLabel="PIN do backup" autoComplete="off" />
-          <AsyncButton type="submit" class="btn btn--primary" onClick={restore} disabled={!pin || (device === 'locked-v4' && !devicePin)}>
+          <AsyncButton type="submit" class="btn btn--primary" onClick={restore} disabled={!pin || (device === 'locked-v4' && (!devicePin || (withUsername && !deviceUser.trim())))}>
             Restaurar
           </AsyncButton>
         </form>
       )}
       {error && (
-        <p class="error" role="alert">
+        <p class="error" role="alert" id="restore-error">
           {error}
         </p>
       )}
