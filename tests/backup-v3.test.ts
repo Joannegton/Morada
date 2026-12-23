@@ -16,7 +16,8 @@ import {
   restoreBackup,
 } from '../src/db/backup';
 import { passthroughCoordinator } from '../src/db/coordination';
-import { openDatabase, readVaultHeader, type Db } from '../src/db/database';
+import { openDatabase, type Db } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { initializeVault, Session } from '../src/db/session';
 import { OLD_BACKUP_WARNING, shortPinBackupWarning, unsentChangesWarning } from '../src/domain/restore-warning';
 import { UserError, VaultChangedError } from '../src/errors';

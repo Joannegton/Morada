@@ -1,6 +1,6 @@
 import { unwrap, type IDBPTransaction, type StoreNames } from 'idb';
-import type { VaultHeader } from '../crypto/vault';
 import type { Db, PortariaSchema, StoredRecord } from './database';
+import type { StoredVaultHeader } from './vault-header';
 
 export type StoreName = StoreNames<PortariaSchema>;
 export type WriteTx = IDBPTransaction<PortariaSchema, StoreName[], 'readwrite'>;
@@ -11,7 +11,8 @@ export type WriteTx = IDBPTransaction<PortariaSchema, StoreName[], 'readwrite'>;
  * Exige o store 'meta' na transação.
  */
 export interface VaultGuard {
-  accept: (header: VaultHeader | undefined) => boolean;
+  /** `header` vem cru do banco (sem validar): use `sameStoredHeader`, que é seguro com dado malformado. */
+  accept: (header: StoredVaultHeader | undefined) => boolean;
   reject: () => Error;
   /**
    * Opcional: depois do cabeçalho, lê estes stores inteiros na mesma transação e só chama `fill`
@@ -71,7 +72,7 @@ export async function atomicWrite(
         req.onerror = () => reject(req.error ?? new Error('Falha ao ler o cabeçalho.'));
         req.onsuccess = () => {
           try {
-            if (!guard.accept(req.result as VaultHeader | undefined)) {
+            if (!guard.accept(req.result as StoredVaultHeader | undefined)) {
               fail(guard.reject());
               return;
             }

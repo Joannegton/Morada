@@ -1,6 +1,7 @@
 import { openVault, type VaultHeaderV2 } from '../../src/crypto/vault';
 import { passthroughCoordinator } from '../../src/db/coordination';
-import { openDatabase, readVaultHeader, type Db } from '../../src/db/database';
+import { openDatabase, type Db } from '../../src/db/database';
+import { readVaultHeader } from './header';
 import { initializeVault, Session } from '../../src/db/session';
 import { createSyncEngine, type SyncEngine } from '../../src/db/sync-engine';
 import { activateLocal } from '../../src/db/sync-local';

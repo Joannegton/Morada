@@ -1,9 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { PendingRotation } from '../crypto/rotation';
+import type { VaultHeaderV4 } from '../crypto/locks';
 import type { Bytes, EncryptedBlob, VaultHeader } from '../crypto/vault';
 import type { RemovedNotice } from '../domain/sync-config';
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
+import { clearVaultV4Marker } from './vault-header';
 
 /** Registro cifrado como fica gravado no IndexedDB: só IV + bytes opacos. */
 export interface StoredRecord {
@@ -55,6 +57,7 @@ export interface PortariaSchema extends DBSchema {
   meta: {
     key:
       | 'vault'
+      | 'vault-epoch'
       | 'lockout'
       | 'settings'
       | 'migrationBlocked'
@@ -66,7 +69,7 @@ export interface PortariaSchema extends DBSchema {
       | `audit:${string}`
       | `quarantine:${string}`
       | `prev:${string}`;
-    value: VaultHeader | LockoutState | StoredRecord | MigrationBlocked | RemovedNotice | MasterRenewalMark | PendingRotation;
+    value: VaultHeader | VaultHeaderV4 | LockoutState | StoredRecord | MigrationBlocked | RemovedNotice | MasterRenewalMark | PendingRotation;
   };
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
@@ -110,10 +113,6 @@ export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => v
   });
 }
 
-export async function readVaultHeader(db: Db): Promise<VaultHeader | undefined> {
-  return (await db.get('meta', 'vault')) as VaultHeader | undefined;
-}
-
 export async function readLockout(db: Db): Promise<LockoutState> {
   return ((await db.get('meta', 'lockout')) as LockoutState | undefined) ?? { failures: 0, lockedUntil: 0 };
 }
@@ -136,6 +135,7 @@ export async function wipe(db: Db): Promise<void> {
     add(tx.objectStore('contacts').clear());
     add(tx.objectStore('staff').clear());
   });
+  clearVaultV4Marker(); // sem cofre, sem marcador: um cofre novo não é rebaixamento (R3)
 }
 
 /** "Apagar todos os dados" fora de uma sessão: apaga dentro da trava de escrita e avisa as outras abas. */

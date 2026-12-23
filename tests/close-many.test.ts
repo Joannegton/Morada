@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openVault } from '../src/crypto/vault';
-import { openDatabase, readVaultHeader, type Db } from '../src/db/database';
+import { openDatabase, type Db } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { initializeVault, Session } from '../src/db/session';
 import { LIMITS } from '../src/domain/packages';
 import { UserError } from '../src/errors';

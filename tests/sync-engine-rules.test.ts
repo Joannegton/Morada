@@ -4,7 +4,7 @@ import { sealEnvelope, sealTombstone } from '../src/crypto/envelope';
 import { hmacRid, toHex } from '../src/crypto/keys';
 import { encryptJson } from '../src/crypto/vault';
 import { toBase64, toBase64Url } from '../src/domain/base64url';
-import { readVaultHeader } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { pkgContext } from '../src/db/contexts';
 import { withSyncLock } from '../src/db/coordination';
 import { createSyncEngine } from '../src/db/sync-engine';

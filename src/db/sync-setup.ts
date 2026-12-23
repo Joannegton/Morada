@@ -295,7 +295,7 @@ export async function applyPendingRenewal(session: Session, pin: string, opts: {
     syncing: (await readSyncConfig(h.db, h.dataKey)) !== null,
   }));
   if (!state.pending) return 'none';
-  if (state.syncing) return 'refused';
+  if (state.syncing || session.vaultVersion === 4) return 'refused'; // v4: a troca do M local fica para o ID-057b
   try {
     await session.renewLocalMaster(pin, { dropUnreadable: opts.dropUnreadable === true });
   } catch (e) {

@@ -1,5 +1,5 @@
 import { sealPendingRotation, type PendingRotation } from '../crypto/rotation';
-import { randomBytes, sameVaultHeader, type VaultKeys } from '../crypto/vault';
+import { randomBytes, type VaultKeys } from '../crypto/vault';
 import {
   SyncApiError,
   SyncAuthError,
@@ -28,7 +28,7 @@ import {
 } from '../domain/rotation';
 import type { SyncConfig } from '../domain/sync-config';
 import { withSyncLock } from './coordination';
-import { readVaultHeader } from './database';
+import { readStoredHeader, sameStoredHeader } from './vault-header';
 import { RotationAppliedError, RotationUnreadableError } from '../errors';
 import { UnreadableRecordsError } from './rekey';
 import type { Session } from './session';
@@ -495,8 +495,8 @@ export async function prepareRotation(
   await session.runSync(async (h) => {
     if (await hasPendingRotation(h.db)) throw new UserError(ROTATION_ALREADY_TEXT);
     // O PIN pode ter mudado (outra aba, ou a troca de PIN desta) entre a conferência e agora: a KEK′ seria a do PIN velho.
-    const now = await readVaultHeader(h.db);
-    if (!now || !sameVaultHeader(header0, now)) throw new UserError('Os dados mudaram durante a troca de chave. Tente de novo.');
+    const now = await readStoredHeader(h.db);
+    if (!now || !sameStoredHeader(header0, now)) throw new UserError('Os dados mudaram durante a troca de chave. Tente de novo.');
     await h.write(['meta'], (tx, add) => {
       add(tx.objectStore('meta').put(prepared.record, 'pending-rotation'));
     });

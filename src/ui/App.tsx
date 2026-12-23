@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { shouldLockAfterBackground, shouldLockForInactivity } from '../domain/autolock';
 import { browserCoordinator, type VaultChange } from '../db/coordination';
-import { readVaultHeader, watchClose, type Db } from '../db/database';
+import { watchClose, type Db } from '../db/database';
+import { readStoredHeader } from '../db/vault-header';
 import { migrateVault } from '../db/migration';
 import { Session } from '../db/session';
 import { sessionSyncController } from '../db/sync-controller';
@@ -50,7 +51,7 @@ function Root({ db }: { db: Db }) {
   const resetVersion = useRef(0);
   const reset = useCallback(async () => {
     const version = ++resetVersion.current;
-    const header = await readVaultHeader(db);
+    const header = await readStoredHeader(db);
     if (version !== resetVersion.current) return;
     setPhase(header ? { name: 'locked' } : { name: 'setup' });
   }, [db]);

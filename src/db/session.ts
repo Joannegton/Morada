@@ -1,4 +1,4 @@
-import { RotationUnreadableError, SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError } from '../errors';
+import { RotationUnreadableError, SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError, VaultKeyMismatchError } from '../errors';
 import { openPendingRotation, type PendingRotation } from '../crypto/rotation';
 import { ROTATION_BLOCKS_TEXT } from '../domain/rotation';
 import {
@@ -11,11 +11,9 @@ import {
   keyOpensHeader,
   rewrapMaster,
   unwrapMasterBytes,
-  sameVaultHeader,
   validateNewPin,
   WrongPinError,
   type Bytes,
-  type VaultHeader,
   type VaultHeaderV2,
   type VaultKeys,
 } from '../crypto/vault';
@@ -42,7 +40,9 @@ import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './at
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
 import { exportBackup, exportUnreadableCopy } from './backup';
-import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
+import { wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
+import type { VaultHeaderV4 } from '../crypto/locks';
+import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, readStoredHeader, sameStoredHeader, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
 import { decryptContactsLenient, decryptStaffLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
 import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
@@ -51,10 +51,10 @@ import { abortSyncRequests } from './sync-transport';
 import { sha256, toHex } from '../crypto/keys';
 import { isAuditExpired, isPackageExpired, canPurgeSignatureLocally, signaturesLeftOrphan, type LocalPackages } from '../domain/sync-rules';
 import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normalize';
-import { auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, hasPendingRotation, markDirty, pendingRotationState, readPendingSeen, samePendingSeen, type PendingSeen, openInfo, readMetaGroup, readPendingRotation, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
+import { infoContext, auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, hasPendingRotation, markDirty, pendingRotationState, readPendingSeen, samePendingSeen, type PendingSeen, openInfo, readMetaGroup, readPendingRotation, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
-import { attemptPin, attemptWith, lockedUntil, type PinAttempt } from './pin';
+import { attemptPin, attemptWith, lockedUntil, openedLockOf, type PinAttempt } from './pin';
 
 export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
 
@@ -142,35 +142,66 @@ export class Session {
     public operator: string,
     private readonly coord: TabCoordinator,
     /** Cabeçalho do cofre que esta sessão conhece (abertura ou última troca de PIN dela). */
-    private header: VaultHeader,
+    private header: StoredVaultHeader,
+    /** Fechadura que abriu esta sessão (sempre 0 no v1/v2). É o número autenticado (o nome da equipe não é). */
+    public readonly lockNumber: number = 0,
+    /** Pessoa da equipe dona da fechadura (só fechadura 1 a 99), só em memória. */
+    public readonly staffId: string | undefined = undefined,
   ) {}
 
   /**
    * Abre a sessão com um retrato único do banco (uma transação) e confere que a chave ainda é a do
    * cabeçalho gravado: se outra janela trocou o PIN, restaurou ou apagou, rejeita com VaultChangedError.
+   * Também recusa (sem gravar nada): rebaixamento para v1/v2 num aparelho que já foi v4 (R3, VaultTamperedError). No v4,
+   * VaultKeyMismatchError se: epoch do cabeçalho menor que a maior já vista (marcador local); canário `vault-epoch` ausente,
+   * ilegível ou diferente do cabeçalho (R15); qualquer registro que não autentica com a chave (R8 estrito). v1/v2 como sempre.
+   * No v4 a fechadura que abriu vem amarrada às `keys` por `attemptPin` (`openedLockOf`); sem ela, ou se não existe no
+   * cabeçalho, recusa. A 0 segue o fluxo de hoje ("Quem está no turno?"); de 1 a 99 exige EXATAMENTE uma pessoa ativa da
+   * equipe com o mesmo número, que passa a ser o operador (e `setOperator` é recusado).
    */
   static async open(db: Db, keys: VaultKeys, coord: TabCoordinator = browserCoordinator()): Promise<Session> {
     const key = keys.data;
     // O cabeçalho é lido antes e depois do scan: se outra aba trocou o cofre no meio (recifragem), refaz,
-    // em vez de acusar registros "corrompidos" que apenas estavam com outra chave.
-    let header: VaultHeader | undefined;
+    // em vez de acusar registros "corrompidos" que apenas estavam com outra chave. As conferências do v4 rodam no mesmo
+    // intervalo e só valem se o cabeçalho continuou o mesmo; se mudou, é VaultChangedError, nunca VaultKeyMismatchError.
+    let header: StoredVaultHeader | undefined;
     let found: Awaited<ReturnType<typeof scan>> | undefined;
+    let v4Problem: unknown = null;
     for (let attempt = 0; attempt < 3 && !found; attempt++) {
-      const before = await readVaultHeader(db);
-      if (!before || !(await keyOpensHeader(key, before))) throw new VaultChangedError();
+      const before = await readStoredHeader(db);
+      if (!before) throw new VaultChangedError();
+      await assertNotDowngraded(db, before);
+      if (!(await keyOpensHeader(key, before))) throw new VaultChangedError();
       const snapshot = await scan(db, key, { light: true });
-      const after = await readVaultHeader(db);
-      if (after && sameVaultHeader(before, after)) {
+      let problem: unknown = null;
+      if (before.version === 4) {
+        try {
+          await assertV4Consistent(db, key, before, snapshot);
+        } catch (e) {
+          problem = e;
+        }
+      }
+      const after = await readStoredHeader(db);
+      if (after && sameStoredHeader(before, after)) {
         header = before;
         found = snapshot;
+        v4Problem = problem;
       }
     }
     if (!header || !found) throw new VaultChangedError();
+    if (v4Problem) throw v4Problem;
+    if (header.version === 4) {
+      assertEpochNotBehind(header);
+      markVaultV4(header.epoch);
+    }
+    const { lock, person } = resolveOpener(header, keys, found.staff);
+    const operator = person?.name;
+    const staffId = person?.id;
     // Ajustes ausentes ou que não decifram: padrão (os que não decifram são contados como ilegíveis).
     const settings = found.settings ?? { ...DEFAULT_SETTINGS };
     const packages = new Map(found.packageEntries.map((e) => [e.record.id, e.record]));
     const cache = new Map(found.packageEntries.map((e) => [e.record.id, cached(e.stored, e.record)]));
-    const session = new Session(db, key, packages, settings, settings.lastOperator, coord, header);
+    const session = new Session(db, key, packages, settings, operator ?? settings.lastOperator, coord, header, lock, staffId);
     session.cache = cache;
     session.ridKey = keys.rid;
     session.syncOn = keys.rid !== undefined && (await readSyncConfig(db, key)) !== null;
@@ -256,6 +287,7 @@ export class Session {
 
   setOperator(name: string): Promise<void> {
     return this.exclusive(async () => {
+      if (this.staffId !== undefined) throw new UserError('O seu nome vem do número do PIN.');
       const clean = cleanText(name, LIMITS.operator);
       if (!clean) throw new UserError('Informe seu nome.');
       // Ajustes ilegíveis: não grava (não sobrescreve); o nome do turno fica só em memória.
@@ -598,7 +630,7 @@ export class Session {
 
   /** Confere o PIN atual contra o cabeçalho gravado; conta no bloqueio progressivo; não troca a chave da sessão. */
   async checkPin(pin: string): Promise<PinCheck> {
-    const r = await attemptPin(this.db, pin, Date.now, this.coord);
+    const r = await attemptPin(this.db, pin, Date.now, this.coord, { lock: this.lockNumber });
     return r.ok ? { ok: true } : r;
   }
 
@@ -606,8 +638,8 @@ export class Session {
     return lockedUntil(this.db);
   }
 
-  /** Versão do cofre desta sessão: 1 (legado, ainda não migrado) ou 2. */
-  get vaultVersion(): 1 | 2 {
+  /** Versão do cofre desta sessão: 1 (legado, ainda não migrado), 2 ou 4 (fechaduras). */
+  get vaultVersion(): 1 | 2 | 4 {
     return this.header.version;
   }
 
@@ -635,6 +667,7 @@ export class Session {
    *   PIN novo (nenhum registro é recifrado, IVs não mudam). As outras abas detectam pelo cabeçalho (M2).
    */
   async changePin(currentPin: string, newPin: string): Promise<{ droppedContacts: number; droppedStaff: number }> {
+    if (this.header.version === 4) throw new UserError('Trocar o PIN ainda não está disponível neste aparelho.'); // ID-057b
     const invalid = validateNewPin(newPin);
     if (invalid) throw new UserError(invalid);
     const syncing = await this.syncActive();
@@ -648,7 +681,7 @@ export class Session {
       // PBKDF2 (lento) antes de entrar na trava: não segura as outras abas durante a derivação.
       const next = await rewrapMaster(base, currentPin, newPin);
       await this.exclusive(async () => {
-        if (!sameVaultHeader(base, this.header)) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
+        if (!sameStoredHeader(base, this.header)) throw new UserError('Os dados mudaram durante a troca de PIN. Tente de novo.');
         // De novo, já com a trava: uma troca de chave preparada entre a primeira conferência e aqui sela M′ com a KEK do PIN velho.
         if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
         await this.write(['meta'], (tx, add) => {
@@ -712,6 +745,8 @@ export class Session {
    * (UnreadableRecordsError) e nada é gravado. Telefones ilegíveis são sempre descartados e contados.
    */
   async renewLocalMaster(pin: string, opts: { dropUnreadable?: boolean } = {}): Promise<{ droppedContacts: number; droppedStaff: number; dropped: UnreadableRecord[] }> {
+    // Gravaria um cabeçalho v2 por cima do v4 e travaria o aparelho. Fica para o ID-057b.
+    if (this.header.version === 4) throw new UserError('Esta operação ainda não está disponível neste aparelho.');
     await this.verifyPin(pin);
     const next = await createVault(pin); // PBKDF2 antes da trava
     const done = await this.exclusive(() => this.rekey(next, opts.dropUnreadable ?? false));
@@ -795,7 +830,7 @@ export class Session {
   }
 
   /** Cabeçalho do cofre que esta sessão usa (para conferir, na gravação, que o PIN conferido ainda é o do cofre). */
-  get vaultHeader(): VaultHeader {
+  get vaultHeader(): StoredVaultHeader {
     return this.header;
   }
 
@@ -874,6 +909,7 @@ export class Session {
    * A tela oferece antes a cópia bruta (`exportUnreadableCopy`) e avisa que eles não entram no backup.
    */
   async repair(pin: string): Promise<{ droppedContacts: number; droppedStaff: number; dropped: UnreadableRecord[] }> {
+    if (this.header.version === 4) throw new UserError('Reparar ainda não está disponível neste aparelho.'); // ID-057b
     await this.verifyPin(pin);
     const next = this.header.version === 1 ? await createVault(pin) : undefined;
     const done = await this.exclusive(async () => {
@@ -947,7 +983,7 @@ export class Session {
     this.cache = new Map(result.packages.map((p) => [p.record.id, cached(p.stored, p.record)]));
     this.unreadable = { dangling: 0, packages: 0, signatures: 0, contacts: 0, staff: 0, settings: 0 };
     this.currentSettings = result.settings;
-    if (next || result.settings.lastOperator) this.operator = result.settings.lastOperator;
+    if (this.staffId === undefined && (next || result.settings.lastOperator)) this.operator = result.settings.lastOperator;
     if (next) this.coord.announce('pin-changed');
     this.emit();
     return result;
@@ -972,7 +1008,7 @@ export class Session {
 
   /** Cofre v2 com chave de ids: pré-requisito da sincronização. */
   get canSync(): boolean {
-    return this.ridKey !== undefined && this.header.version === 2;
+    return this.ridKey !== undefined && (this.header.version === 2 || this.header.version === 4);
   }
 
   /** Este aparelho tem sincronização ligada? (memória da sessão; o motor atualiza ao ativar, sair ou ser removido). */
@@ -982,7 +1018,7 @@ export class Session {
 
   /** Chaves de uso (não extraíveis) para o motor cifrar e decifrar envelopes. Lança se a sessão acabou. */
   syncKeys(): { data: CryptoKey; rid: CryptoKey; keyId: Bytes } {
-    const keyId = this.header.version === 2 ? this.header.keyId : undefined;
+    const keyId = this.header.version === 2 || this.header.version === 4 ? this.header.keyId : undefined;
     if (this.disposed || !this.ridKey || !keyId) throw new UserError('Sessão encerrada.');
     return { data: this.key, rid: this.ridKey, keyId };
   }
@@ -1079,8 +1115,13 @@ export class Session {
    * (M2: a troca de PIN no cofre v2 não muda a chave de dados; só a comparação de bytes a detecta). Cobre as leituras.
    */
   private async assertVaultCurrent(): Promise<void> {
-    const header = (await this.db.get('meta', 'vault')) as VaultHeader | undefined;
-    if (header && sameVaultHeader(header, this.header) && (await keyOpensHeader(this.key, header))) return;
+    let header: StoredVaultHeader | undefined;
+    try {
+      header = await readStoredHeader(this.db);
+    } catch {
+      throw this.invalidate(); // cabeçalho ilegível ou de versão nova: esta sessão já não vale
+    }
+    if (header && sameStoredHeader(header, this.header) && (await keyOpensHeader(this.key, header))) return;
     throw this.invalidate();
   }
 
@@ -1110,7 +1151,7 @@ export class Session {
     const withMeta: StoreName[] = stores.includes('meta') ? stores : ['meta', ...stores];
     const all: StoreName[] = touches.length > 0 && !withMeta.includes('sync') ? [...withMeta, 'sync'] : withMeta;
     return atomicWrite(this.db, all, touches.length > 0 ? (tx, add) => { fill(tx, add); markDirty(tx, add, touches); } : fill, {
-      accept: (h) => !!h && sameVaultHeader(h, this.header),
+      accept: (h) => !!h && sameStoredHeader(h, this.header),
       reject: () => this.invalidate(),
       snapshot,
     });
@@ -1323,9 +1364,72 @@ export class Session {
 export async function initializeVault(db: Db, pin: string, coord: TabCoordinator = browserCoordinator()): Promise<VaultKeys> {
   const { header, keys } = await createVault(pin);
   await coord.withWriteLock(async () => {
-    if (await readVaultHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
-    await db.put('meta', header satisfies VaultHeader, 'vault');
+    if (await readStoredHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
+    await db.put('meta', header satisfies VaultHeaderV2, 'vault');
   });
   coord.announce('created');
   return keys;
+}
+
+/** Quem abriu: a fechadura amarrada às chaves e, para uma fechadura de pessoa (1 a 99), o cadastro dela na equipe. */
+function resolveOpener(
+  header: StoredVaultHeader,
+  keys: VaultKeys,
+  staff: readonly StaffRecord[],
+): { lock: number; person?: StaffRecord } {
+  const bound = openedLockOf(keys);
+  if (header.version !== 4) {
+    if (bound !== undefined && bound >= 1) throw new UserError('Não foi possível identificar quem abriu. Entre de novo.');
+    return { lock: 0 };
+  }
+  if (bound === undefined || !header.locks.some((l) => l.number === bound)) {
+    throw new UserError('Não foi possível identificar quem abriu. Entre de novo.');
+  }
+  if (bound === 0) return { lock: 0 };
+  const people = staff.filter((p) => p.active && p.number === bound);
+  if (people.length !== 1) throw new UserError('Este número não está na equipe. Chame o síndico.');
+  return { lock: bound, person: people[0]! };
+}
+
+/**
+ * Conferências do cofre v4 na abertura (VaultKeyMismatchError):
+ * - R15: o canário `vault-epoch` existe, decifra e bate com o cabeçalho;
+ * - R8 estrito: QUALQUER registro que não autentica (AES-GCM) com a chave aberta é divergência de chave (cabeçalho reposto,
+ *   PIN antigo por hábito, M imposto), não "corrompido". Cobre os registros do `scan`, `sync-config`, `pending-activation`,
+ *   `audit:*`, `quarantine:*`, `prev:*` e os blobs `info` do store `sync`. Esquema inválido depois de decifrar não conta.
+ * Banco vazio passa. Quem chama garante que o cabeçalho não mudou durante a leitura.
+ */
+async function assertV4Consistent(db: Db, key: CryptoKey, header: VaultHeaderV4, found: Awaited<ReturnType<typeof scan>>): Promise<void> {
+  await assertVaultEpoch(key, header, (await db.get('meta', VAULT_EPOCH_KEY)) as StoredRecord | undefined);
+  if (found.unauthenticated > 0) throw new VaultKeyMismatchError();
+  const authenticates = async (record: StoredRecord, context: string) => {
+    try {
+      await decryptBytes(key, record, context);
+    } catch {
+      throw new VaultKeyMismatchError();
+    }
+  };
+  for (const id of ['sync-config', 'pending-activation'] as const) {
+    const rec = (await db.get('meta', id)) as StoredRecord | undefined;
+    if (rec) await authenticates(rec, id);
+  }
+  for (const a of await readMetaGroup(db, 'audit')) await authenticates(a, auditContext(a.id));
+  // Quarentena e versão anterior: o contexto é a própria chave do registro no `meta`.
+  // Chaves e valores lidos na MESMA transação: os pares não podem se desencontrar se outra aba gravar no meio.
+  const ranges = (['quarantine', 'prev'] as const).map((p) => IDBKeyRange.bound(`${p}:`, `${p};`));
+  const tx = db.transaction(['meta', 'sync'], 'readonly');
+  const [aux, syncKeys, syncVals] = await Promise.all([
+    Promise.all(ranges.map(async (range) => ({
+      keys: (await tx.objectStore('meta').getAllKeys(range)) as string[],
+      vals: (await tx.objectStore('meta').getAll(range)) as StoredRecord[],
+    }))),
+    tx.objectStore('sync').getAllKeys() as Promise<string[]>,
+    tx.objectStore('sync').getAll(),
+    tx.done,
+  ]).then(([a, k, v]) => [a, k, v] as const);
+  for (const g of aux) for (const [i, k] of g.keys.entries()) await authenticates(g.vals[i]!, k);
+  for (const [i, k] of syncKeys.entries()) {
+    const info = syncVals[i]?.info;
+    if (info) await authenticates({ id: k, ...info }, infoContext(k));
+  }
 }

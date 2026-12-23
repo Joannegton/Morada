@@ -11,7 +11,8 @@ import { formatRecoveryCode, parseRecoveryCode } from '../src/domain/recovery-co
 import { ROTATION_PENDING_TEXT } from '../src/domain/rotation';
 import { statusText } from '../src/domain/sync-status';
 import { parseBackup, restoreBackup } from '../src/db/backup';
-import { readLockout, readVaultHeader } from '../src/db/database';
+import { readLockout } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { UnreadableRecordsError } from '../src/db/rekey';
 import { Session } from '../src/db/session';
 import { loadSecurity } from '../src/db/sync-devices';

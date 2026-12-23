@@ -5,6 +5,7 @@ import {
   changeLockPin,
   closeAdmin,
   createLockedVault,
+  createSharedLockVault,
   grantAdmin,
   isVaultHeaderV4,
   openAdminLock,
@@ -42,8 +43,8 @@ afterAll(() => {
 
 /** Cofre com as fechaduras 0 (admin, PIN_A), 7 (PIN_B) e 42 (PIN_C). */
 async function threeLocks() {
-  const { header, keys } = await createLockedVault(0, PIN_A);
-  const admin = await openAdminLock(header, 0, PIN_A);
+  const { header, keys } = await createLockedVault(1, PIN_A);
+  const admin = await openAdminLock(header, 1, PIN_A);
   try {
     const h2 = await addLock(header, admin, 7, PIN_B);
     const h3 = await addLock(h2, admin, 42, PIN_C);
@@ -81,9 +82,9 @@ describe('cofre com várias fechaduras', () => {
   it('round-trip: cada pessoa abre com o seu número e PIN, e todas chegam ao mesmo M', async () => {
     const { header, keys } = await threeLocks();
     expect(header.version).toBe(4);
-    expect(header.locks.map((l) => l.number)).toEqual([0, 7, 42]);
+    expect(header.locks.map((l) => l.number)).toEqual([1, 7, 42]);
     const blob = await encryptJson(keys.data, { ok: 1 }, 'ctx');
-    for (const [n, pin] of [[0, PIN_A], [7, PIN_B], [42, PIN_C]] as const) {
+    for (const [n, pin] of [[1, PIN_A], [7, PIN_B], [42, PIN_C]] as const) {
       const k = await openVaultLock(header, n, pin);
       expect(await decryptJson(k.data, blob, 'ctx')).toEqual({ ok: 1 });
       expect(Array.from(k.keyId)).toEqual(Array.from(keys.keyId));
@@ -94,7 +95,7 @@ describe('cofre com várias fechaduras', () => {
   it('PIN errado e número errado falham do mesmo jeito', async () => {
     const { header } = await threeLocks();
     await expect(openVaultLock(header, 7, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
-    await expect(openVaultLock(header, 0, PIN_B)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(openVaultLock(header, 1, PIN_B)).rejects.toBeInstanceOf(WrongPinError);
     await expect(openVaultLock(header, 8, PIN_B)).rejects.toBeInstanceOf(WrongPinError);
     await expect(openVaultLock(header, 100, PIN_B)).rejects.toBeInstanceOf(WrongPinError);
     await expect(openVaultLock(header, -1, PIN_B)).rejects.toBeInstanceOf(WrongPinError);
@@ -103,8 +104,8 @@ describe('cofre com várias fechaduras', () => {
   it('adicionar e remover não mudam M nem recifram nada; a removida não abre mais', async () => {
     const { header, keys } = await threeLocks();
     const blob = await encryptJson(keys.data, { a: 2 }, 'ctx');
-    const less = await withAdmin(header, 0, PIN_A, (a) => removeLock(header, a, 7));
-    expect(less.locks.map((l) => l.number)).toEqual([0, 42]);
+    const less = await withAdmin(header, 1, PIN_A, (a) => removeLock(header, a, 7));
+    expect(less.locks.map((l) => l.number)).toEqual([1, 42]);
     expect(Array.from(less.keyId)).toEqual(Array.from(header.keyId));
     await expect(openVaultLock(less, 7, PIN_B)).rejects.toBeInstanceOf(WrongPinError);
     const k = await openVaultLock(less, 42, PIN_C);
@@ -114,10 +115,10 @@ describe('cofre com várias fechaduras', () => {
 
   it('remover não corta quem guardou o cabeçalho antigo; reinserir a fechadura no novo quebra a assinatura', async () => {
     const { header } = await threeLocks();
-    const less = await withAdmin(header, 0, PIN_A, (a) => removeLock(header, a, 7));
+    const less = await withAdmin(header, 1, PIN_A, (a) => removeLock(header, a, 7));
     await openVaultLock(header, 7, PIN_B); // cópia antiga continua abrindo o M antigo
     const back: VaultHeaderV4 = { ...less, locks: [...less.locks, header.locks[1]!].sort((a, b) => a.number - b.number) };
-    await expectRefused(openVaultLock(back, 0, PIN_A), VaultTamperedError);
+    await expectRefused(openVaultLock(back, 1, PIN_A), VaultTamperedError);
   });
 
   it('regras: número repetido, fora da faixa, PIN curto, remover inexistente, a última e o último admin', async () => {
@@ -152,36 +153,36 @@ describe('cofre com várias fechaduras', () => {
 
   it('redefinir o PIN de uma fechadura comum vale só para ela e deixa as outras iguais byte a byte', async () => {
     const { header } = await threeLocks();
-    const next = await withAdmin(header, 0, PIN_A, (a) => changeLockPin(header, a, 7, PIN_D));
+    const next = await withAdmin(header, 1, PIN_A, (a) => changeLockPin(header, a, 7, PIN_D));
     await expect(openVaultLock(next, 7, PIN_B)).rejects.toBeInstanceOf(WrongPinError);
     await openVaultLock(next, 7, PIN_D);
-    await openVaultLock(next, 0, PIN_A);
+    await openVaultLock(next, 1, PIN_A);
     const only = (h: VaultHeaderV4, n: number): VaultHeaderV4 => ({ ...h, signature: header.signature, epoch: header.epoch, locks: h.locks.filter((l) => l.number === n) });
-    for (const n of [0, 42]) expect(sameVaultHeaderV4(only(header, n), only(next, n))).toBe(true);
+    for (const n of [1, 42]) expect(sameVaultHeaderV4(only(header, n), only(next, n))).toBe(true);
     expect(sameVaultHeaderV4(only(header, 7), only(next, 7))).toBe(false);
   });
 
   it('administrador troca o próprio PIN e continua administrando', async () => {
     const { header } = await threeLocks();
-    const next = await changeAdminPin(header, 0, PIN_A, PIN_D);
-    await expect(openVaultLock(next, 0, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
+    const next = await changeAdminPin(header, 1, PIN_A, PIN_D);
+    await expect(openVaultLock(next, 1, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
     await openVaultLock(next, 7, PIN_B);
-    await withAdmin(next, 0, PIN_D, async (a) => {
+    await withAdmin(next, 1, PIN_D, async (a) => {
       expect((await addLock(next, a, 9, PIN_B)).locks.length).toBe(4);
     });
-    await expect(changeAdminPin(header, 0, PIN_B, PIN_D)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(changeAdminPin(header, 1, PIN_B, PIN_D)).rejects.toBeInstanceOf(WrongPinError);
   });
 
   it('conceder e retirar administração', async () => {
     const { header } = await threeLocks();
-    const granted = await grantAdmin(header, 0, PIN_A, 7, PIN_B);
-    await expect(grantAdmin(header, 0, PIN_A, 7, PIN_C)).rejects.toBeInstanceOf(WrongPinError);
-    await expect(grantAdmin(granted, 0, PIN_A, 7, PIN_B)).rejects.toBeInstanceOf(UserError);
+    const granted = await grantAdmin(header, 1, PIN_A, 7, PIN_B);
+    await expect(grantAdmin(header, 1, PIN_A, 7, PIN_C)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(grantAdmin(granted, 1, PIN_A, 7, PIN_B)).rejects.toBeInstanceOf(UserError);
     await withAdmin(granted, 7, PIN_B, async (a7) => {
       const added = await addLock(granted, a7, 9, PIN_D); // o 7 também assina
       await openVaultLock(added, 9, PIN_D);
     });
-    const revoked = await withAdmin(granted, 0, PIN_A, (a) => revokeAdmin(granted, a, 7));
+    const revoked = await withAdmin(granted, 1, PIN_A, (a) => revokeAdmin(granted, a, 7));
     await expectRefused(openAdminLock(revoked, 7, PIN_B));
     await openVaultLock(revoked, 7, PIN_B);
   });
@@ -190,13 +191,13 @@ describe('cofre com várias fechaduras', () => {
     const { header, keys } = await threeLocks();
     const oldBlob = await encryptJson(keys.data, { velho: 1 }, 'ctx');
     const newM = randomBytes(32);
-    const next = await withAdmin(header, 0, PIN_A, (a) => rewrapAllLocks(header, a, newM, { keep: [0, 42] }));
+    const next = await withAdmin(header, 1, PIN_A, (a) => rewrapAllLocks(header, a, newM, { keep: [1, 42] }));
     newM.fill(0);
     expect(isVaultHeaderV4(next.header)).toBe(true);
-    expect(next.header.locks.map((l) => l.number)).toEqual([0, 42]);
+    expect(next.header.locks.map((l) => l.number)).toEqual([1, 42]);
     expect(Array.from(next.header.keyId)).not.toEqual(Array.from(header.keyId));
     const fresh = await encryptJson(next.keys.data, { novo: 1 }, 'ctx');
-    for (const [n, pin] of [[0, PIN_A], [42, PIN_C]] as const) {
+    for (const [n, pin] of [[1, PIN_A], [42, PIN_C]] as const) {
       const k = await openVaultLock(next.header, n, pin);
       expect(await decryptJson(k.data, fresh, 'ctx')).toEqual({ novo: 1 });
       await expect(decryptJson(k.data, oldBlob, 'ctx')).rejects.toBeDefined();
@@ -207,7 +208,7 @@ describe('cofre com várias fechaduras', () => {
       ...next.header,
       locks: [next.header.locks[0]!, header.locks[1]!, next.header.locks[1]!],
     };
-    await expectRefused(openVaultLock(reinserted, 0, PIN_A), VaultTamperedError);
+    await expectRefused(openVaultLock(reinserted, 1, PIN_A), VaultTamperedError);
     next.header.locks.forEach((l) => {
       const before = header.locks.find((x) => x.number === l.number)!;
       expect(Array.from(l.publicKey)).toEqual(Array.from(before.publicKey));
@@ -216,7 +217,7 @@ describe('cofre com várias fechaduras', () => {
 
   it('rewrapAllLocks recusa lista inválida e cabeçalho inválido', async () => {
     const { header } = await threeLocks();
-    await withAdmin(header, 0, PIN_A, async (a) => {
+    await withAdmin(header, 1, PIN_A, async (a) => {
       const m = randomBytes(32);
       await expect(rewrapAllLocks(header, a, m, { keep: [] })).rejects.toBeInstanceOf(UserError);
       await expect(rewrapAllLocks(header, a, m, { keep: [0, 0] })).rejects.toBeInstanceOf(UserError);
@@ -224,25 +225,24 @@ describe('cofre com várias fechaduras', () => {
       await expect(rewrapAllLocks(header, a, m, { keep: [7, 42] })).rejects.toBeInstanceOf(UserError); // sem admin
       const bad = clone(header);
       bad.locks[0]!.iterations = 50_000_000;
-      await expectRefused(rewrapAllLocks(bad, a, m, { keep: [0] }));
+      await expectRefused(rewrapAllLocks(bad, a, m, { keep: [1] }));
       m.fill(0);
     });
   });
 
   it('rotateAdminKey: recria as fechaduras com PIN novo; o ex-administrador não volta com a âncora nem a fechadura antiga', async () => {
     const { header } = await threeLocks();
-    const old = await openAdminLock(header, 0, PIN_A);
+    const old = await openAdminLock(header, 1, PIN_A);
     try {
       const pins = [
-        { number: 0, currentPin: PIN_A, newPin: PIN_D },
+        { number: 1, currentPin: PIN_A, newPin: PIN_D },
         { number: 42, currentPin: PIN_C, newPin: PIN_E },
       ];
-      await expect(rotateAdminKey(header, old, [{ number: 0, currentPin: PIN_B, newPin: PIN_D }])).rejects.toBeInstanceOf(WrongPinError);
-      await expect(rotateAdminKey(header, old, [{ number: 0, currentPin: PIN_A, newPin: PIN_A }])).rejects.toBeInstanceOf(UserError); // mesmo PIN
-      await expect(rotateAdminKey(header, old, [{ number: 0, currentPin: PIN_A, newPin: '482915' }])).rejects.toBeInstanceOf(UserError); // admin curto
+      await expect(rotateAdminKey(header, old, [{ number: 1, currentPin: PIN_B, newPin: PIN_D }])).rejects.toBeInstanceOf(WrongPinError);
+      await expect(rotateAdminKey(header, old, [{ number: 1, currentPin: PIN_A, newPin: PIN_A }])).rejects.toBeInstanceOf(UserError); // mesmo PIN
       await expect(rotateAdminKey(header, old, [{ number: 7, currentPin: PIN_B, newPin: PIN_E }])).rejects.toBeInstanceOf(UserError); // sem admin
       const next = await rotateAdminKey(header, old, pins);
-      expect(next.locks.map((l) => l.number)).toEqual([0, 42]);
+      expect(next.locks.map((l) => l.number)).toEqual([1, 42]);
       // Salt e par novos em cada fechadura que ficou.
       for (const l of next.locks) {
         const before = header.locks.find((x) => x.number === l.number)!;
@@ -250,23 +250,23 @@ describe('cofre com várias fechaduras', () => {
         expect(Array.from(l.publicKey)).not.toEqual(Array.from(before.publicKey));
       }
       await openVaultLock(next, 42, PIN_E);
-      await openVaultLock(next, 0, PIN_D);
-      await expect(openVaultLock(next, 0, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
+      await openVaultLock(next, 1, PIN_D);
+      await expect(openVaultLock(next, 1, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
       await expect(openVaultLock(next, 42, PIN_C)).rejects.toBeInstanceOf(WrongPinError);
       await expectRefused(addLock(next, old, 9, PIN_D), VaultTamperedError); // a chave de assinatura antiga não vale mais
-      await withAdmin(next, 0, PIN_D, async (a) => {
-        expect((await addLock(next, a, 7, PIN_B)).locks.map((l) => l.number)).toEqual([0, 7, 42]);
+      await withAdmin(next, 1, PIN_D, async (a) => {
+        expect((await addLock(next, a, 7, PIN_B)).locks.map((l) => l.number)).toEqual([1, 7, 42]);
       });
 
       // Cenário da PoC: o ex-administrador repõe no cabeçalho novo a âncora ou a fechadura antiga.
       const backAnchor = clone(next);
       backAnchor.locks[0]!.wrappedAnchor = header.locks[0]!.wrappedAnchor;
-      await expect(openVaultLock(backAnchor, 0, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
-      await expect(openVaultLock(backAnchor, 0, PIN_D)).rejects.toBeInstanceOf(WrongPinError);
+      await expect(openVaultLock(backAnchor, 1, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
+      await expect(openVaultLock(backAnchor, 1, PIN_D)).rejects.toBeInstanceOf(WrongPinError);
       const backLock = clone(next);
       backLock.locks[0] = structuredClone(header.locks[0]!);
-      await expectRefused(openVaultLock(backLock, 0, PIN_A), VaultTamperedError); // assinatura nova x âncora velha
-      await expect(openVaultLock(backLock, 0, PIN_D)).rejects.toBeInstanceOf(WrongPinError);
+      await expectRefused(openVaultLock(backLock, 1, PIN_A), VaultTamperedError); // assinatura nova x âncora velha
+      await expect(openVaultLock(backLock, 1, PIN_D)).rejects.toBeInstanceOf(WrongPinError);
       // E um cabeçalho antigo reassinado com a chave antiga: quem mudou de PIN não abre nele.
       const forged = await removeLock(header, old, 7);
       await expect(openVaultLock(forged, 42, PIN_E)).rejects.toBeInstanceOf(WrongPinError);
@@ -276,40 +276,39 @@ describe('cofre com várias fechaduras', () => {
   });
 
   it('epoch sobe em toda operação, é assinada, e a adulterada quebra a assinatura', async () => {
-    const { header } = await createLockedVault(0, PIN_A);
+    const { header } = await createLockedVault(1, PIN_A);
     expect(vaultEpoch(header)).toBe(1);
-    const admin = await openAdminLock(header, 0, PIN_A);
+    const admin = await openAdminLock(header, 1, PIN_A);
     try {
       const h2 = await addLock(header, admin, 7, PIN_B);
       const h3 = await changeLockPin(h2, admin, 7, PIN_C);
       const h4 = await removeLock(h3, admin, 7);
       expect([h2, h3, h4].map(vaultEpoch)).toEqual([2, 3, 4]);
       const m = randomBytes(32);
-      const re = await rewrapAllLocks(h4, admin, m, { keep: [0] });
+      const re = await rewrapAllLocks(h4, admin, m, { keep: [1] });
       m.fill(0);
       expect(vaultEpoch(re.header)).toBe(5);
-      const h6 = await rotateAdminKey(h4, admin, [{ number: 0, currentPin: PIN_A, newPin: PIN_D }]);
+      const h6 = await rotateAdminKey(h4, admin, [{ number: 1, currentPin: PIN_A, newPin: PIN_D }]);
       expect(vaultEpoch(h6)).toBe(5);
       const back = clone(h3);
       back.epoch = 99; // epoch adulterada
-      await expectRefused(openVaultLock(back, 0, PIN_A), VaultTamperedError);
+      await expectRefused(openVaultLock(back, 1, PIN_A), VaultTamperedError);
       const bad = clone(h4);
       bad.epoch = (h4.epoch - 1) as number;
-      await expectRefused(openVaultLock(bad, 0, PIN_A), VaultTamperedError);
+      await expectRefused(openVaultLock(bad, 1, PIN_A), VaultTamperedError);
       invalidEpoch(h4);
     } finally {
       closeAdmin(admin);
     }
   });
 
-  it('administração exige PIN de 10 dígitos ou mais', async () => {
-    await expect(createLockedVault(0, '482915')).rejects.toBeInstanceOf(UserError);
-    await expect(createLockedVault(0, '482915307')).rejects.toBeInstanceOf(UserError);
+  it('administração exige PIN de 10 dígitos ou mais (exceto a fechadura 0, provisória)', async () => {
+    await expect(createLockedVault(5, '482915')).rejects.toBeInstanceOf(UserError);
+    await expect(createLockedVault(5, '482915307')).rejects.toBeInstanceOf(UserError);
     const { header } = await threeLocks();
-    await expect(grantAdmin(header, 0, PIN_A, 7, '730164')).rejects.toBeInstanceOf(UserError);
-    await expect(changeAdminPin(header, 0, PIN_A, '261847')).rejects.toBeInstanceOf(UserError);
+    await expect(grantAdmin(header, 1, PIN_A, 7, '730164')).rejects.toBeInstanceOf(UserError);
     // Fechadura comum continua com 6 dígitos.
-    const admin = await openAdminLock(header, 0, PIN_A);
+    const admin = await openAdminLock(header, 1, PIN_A);
     try {
       await addLock(header, admin, 9, '730164');
     } finally {
@@ -317,11 +316,78 @@ describe('cofre com várias fechaduras', () => {
     }
   });
 
+  it('exceção da fechadura 0: administração com PIN comum (6 dígitos), só para o nº 0', async () => {
+    const { header } = await createLockedVault(0, '482915');
+    await expect(openVaultLock(header, 0, '482915')).resolves.toBeDefined();
+    // changeAdminPin(0) com 6 dígitos funciona; o PIN comum ainda passa pelas regras de PIN (validateNewPin).
+    const changed = await changeAdminPin(header, 0, '482915', '730164');
+    await expect(openVaultLock(changed, 0, '730164')).resolves.toBeDefined();
+    await expect(changeAdminPin(header, 0, '482915', '12345')).rejects.toBeInstanceOf(UserError);
+    // Outro número de administração: 10 dígitos.
+    const other = await createLockedVault(5, PIN_A);
+    await expect(changeAdminPin(other.header, 5, PIN_A, '730164')).rejects.toBeInstanceOf(UserError);
+    await expect(changeAdminPin(other.header, 5, PIN_A, PIN_B)).resolves.toBeDefined();
+  });
+
+  it('nº 0 reservado: grantAdmin e addLock recusam; a fechadura 0 de administração é a única fechadura', async () => {
+    const { header } = await createLockedVault(5, PIN_A);
+    await expect(grantAdmin(header, 5, PIN_A, 0, PIN_C)).rejects.toBeInstanceOf(UserError);
+    await withAdmin(header, 5, PIN_A, async (admin) => {
+      await expect(addLock(header, admin, 0, '730164')).rejects.toBeInstanceOf(UserError);
+    });
+    // Invariante: com a fechadura 0 de administração, nenhuma outra fechadura nasce.
+    const shared = await createSharedLockVault('482915');
+    await withAdmin(shared.header, 0, '482915', async (admin) => {
+      await expect(addLock(shared.header, admin, 7, '730164')).rejects.toBeInstanceOf(UserError);
+    });
+    // E um cabeçalho com 0 administrador + outras fechaduras não passa no formato.
+    const { header: three } = await threeLocks();
+    const forged = clone(three);
+    forged.locks[0]!.number = 0;
+    expect(isVaultHeaderV4(forged)).toBe(false);
+  });
+
+  it('rotateAdminKey: PIN de 6 dígitos recusado no nº 1 e aceito no nº 0 (exceção provisória)', async () => {
+    const { header } = await threeLocks();
+    await withAdmin(header, 1, PIN_A, async (a) => {
+      await expect(rotateAdminKey(header, a, [{ number: 1, currentPin: PIN_A, newPin: '730164' }])).rejects.toBeInstanceOf(UserError);
+    });
+    const shared = await createSharedLockVault('482915');
+    await withAdmin(shared.header, 0, '482915', async (a) => {
+      const next = await rotateAdminKey(shared.header, a, [{ number: 0, currentPin: '482915', newPin: '730164' }]);
+      await expect(openVaultLock(next, 0, '730164')).resolves.toBeDefined();
+    });
+  });
+
+  it('createSharedLockVault: nº 0 com M dado, PIN existente sem regras novas', async () => {
+    const created = await createSharedLockVault('482915');
+    expect(created.header.locks.map((l) => l.number)).toEqual([0]);
+    await expect(openVaultLock(created.header, 0, '482915')).resolves.toBeDefined();
+    await expect(createSharedLockVault('12345')).rejects.toBeInstanceOf(UserError);
+
+    // Migração: mesmo M => mesmo keyId; PIN antigo (fora das regras novas) com existingPin.
+    const m = randomBytes(32);
+    const copy = new Uint8Array(m);
+    const a = await createSharedLockVault('121212', { m, existingPin: true });
+    expect(m).toEqual(copy); // não zera o M do chamador
+    const b = await createSharedLockVault('482915', { m });
+    expect(a.header.keyId).toEqual(b.header.keyId);
+    expect(a.header.epoch).toBe(1);
+    const keys = await openVaultLock(a.header, 0, '121212');
+    const blob = await encryptJson(keys.data, { x: 1 }, 'ctx');
+    expect(await decryptJson(b.keys.data, blob, 'ctx')).toEqual({ x: 1 }); // a mesma chave de dados
+    const bytes = await unwrapLockMasterBytes(a.header, 0, '121212');
+    expect(bytes).toEqual(copy);
+    bytes.fill(0);
+    await expect(createSharedLockVault('', { existingPin: true })).rejects.toBeInstanceOf(UserError);
+    await expect(createSharedLockVault('482915', { m: new Uint8Array(8) })).rejects.toThrow();
+  });
+
   it('assinatura low-s: toda assinatura sai normalizada e a de s alto é recusada', async () => {
-    const { header } = await createLockedVault(0, PIN_A);
+    const { header } = await createLockedVault(1, PIN_A);
     const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
     const sOf = (sig: Uint8Array) => BigInt('0x' + Array.from(sig.subarray(32), (b) => b.toString(16).padStart(2, '0')).join(''));
-    const admin = await openAdminLock(header, 0, PIN_A);
+    const admin = await openAdminLock(header, 1, PIN_A);
     try {
       for (let i = 0; i < 16; i++) expect(sOf((await addLock(header, admin, 9, PIN_B)).signature)).toBeLessThanOrEqual(N >> 1n);
       // Forma maleável (n - s): ECDSA a aceitaria, a conferência não.
@@ -331,8 +397,8 @@ describe('cofre com várias fechaduras', () => {
       const hexS = flipped.toString(16).padStart(64, '0');
       mall.signature.set(Uint8Array.from(hexS.match(/../g)!.map((x) => parseInt(x, 16))), 32);
       expect(sOf(mall.signature)).toBeGreaterThan(N >> 1n);
-      await expectRefused(openVaultLock(mall, 0, PIN_A), VaultTamperedError);
-      await openVaultLock(next, 0, PIN_A);
+      await expectRefused(openVaultLock(mall, 1, PIN_A), VaultTamperedError);
+      await openVaultLock(next, 1, PIN_A);
     } finally {
       closeAdmin(admin);
     }
@@ -340,12 +406,12 @@ describe('cofre com várias fechaduras', () => {
 
   it('A1: quem escreve no cabeçalho sem PIN nem M não consegue impor um M', async () => {
     const { header } = await threeLocks();
-    const attacker = await createLockedVault(0, PIN_D);
-    const aAdmin = await openAdminLock(attacker.header, 0, PIN_D);
+    const attacker = await createLockedVault(1, PIN_D);
+    const aAdmin = await openAdminLock(attacker.header, 1, PIN_D);
     try {
       // Usando o próprio administrador contra o cabeçalho da vítima.
       const m = randomBytes(32);
-      await expectRefused(rewrapAllLocks(header, aAdmin, m, { keep: [0, 7, 42] }), VaultTamperedError);
+      await expectRefused(rewrapAllLocks(header, aAdmin, m, { keep: [1, 7, 42] }), VaultTamperedError);
       m.fill(0);
       await expectRefused(addLock(header, aAdmin, 9, PIN_D), VaultTamperedError);
     } finally {
@@ -358,7 +424,7 @@ describe('cofre com várias fechaduras', () => {
       verifier: attacker.header.verifier,
       signature: attacker.header.signature,
     };
-    await expectRefused(openVaultLock(forged, 0, PIN_A), VaultTamperedError);
+    await expectRefused(openVaultLock(forged, 1, PIN_A), VaultTamperedError);
   });
 
   it('A2: fechadura injetada no cabeçalho invalida a assinatura e não recebe o M novo', async () => {
@@ -369,10 +435,10 @@ describe('cofre com várias fechaduras', () => {
       locks: [...clone(header).locks, structuredClone(attacker.header.locks[0]!)].sort((a, b) => a.number - b.number),
     };
     expect(isVaultHeaderV4(injected)).toBe(true);
-    await expectRefused(openVaultLock(injected, 0, PIN_A), VaultTamperedError);
-    await withAdmin(header, 0, PIN_A, async (a) => {
+    await expectRefused(openVaultLock(injected, 1, PIN_A), VaultTamperedError);
+    await withAdmin(header, 1, PIN_A, async (a) => {
       const m = randomBytes(32);
-      await expectRefused(rewrapAllLocks(injected, a, m, { keep: [0, 5, 7, 42] }), VaultTamperedError);
+      await expectRefused(rewrapAllLocks(injected, a, m, { keep: [1, 5, 7, 42] }), VaultTamperedError);
       m.fill(0);
     });
   });
@@ -399,7 +465,7 @@ describe('cofre com várias fechaduras', () => {
     mixed.locks[1] = structuredClone(other.header.locks[0]!);
     expect(isVaultHeaderV4(mixed)).toBe(true);
     await expectRefused(openVaultLock(mixed, 7, PIN_B), VaultTamperedError); // a âncora é de outro cofre
-    await expectRefused(openVaultLock(mixed, 0, PIN_A), VaultTamperedError);
+    await expectRefused(openVaultLock(mixed, 1, PIN_A), VaultTamperedError);
   });
 
   it('adulterar qualquer parte assinada do cabeçalho é detectado (VaultTamperedError)', async () => {
@@ -418,16 +484,16 @@ describe('cofre com várias fechaduras', () => {
     for (const tamper of parts) {
       const bad = clone(header);
       tamper(bad);
-      await expectRefused(openVaultLock(bad, 0, PIN_A), VaultTamperedError);
+      await expectRefused(openVaultLock(bad, 1, PIN_A), VaultTamperedError);
     }
     // Âncora trocada na própria fechadura (pela de outra): o PIN deixa de abrir.
     const swapAnchor = clone(header);
     swapAnchor.locks[0]!.wrappedAnchor = swapAnchor.locks[1]!.wrappedAnchor;
-    await expect(openVaultLock(swapAnchor, 0, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(openVaultLock(swapAnchor, 1, PIN_A)).rejects.toBeInstanceOf(WrongPinError);
     // Retirar o poder de administração de fora (apagar o campo) também quebra a assinatura.
     const noSign = clone(header);
     delete noSign.locks[0]!.wrappedSigning;
-    await expect(openVaultLock(noSign, 0, PIN_A)).rejects.toBeInstanceOf(UserError);
+    await expect(openVaultLock(noSign, 1, PIN_A)).rejects.toBeInstanceOf(UserError);
   });
 
   it('abre com uma única derivação de PBKDF2 (também como administrador)', async () => {
@@ -450,7 +516,7 @@ describe('cofre com várias fechaduras', () => {
     expect(s2.count()).toBe(1);
     s2.done();
     const s3 = track();
-    closeAdmin(await openAdminLock(header, 0, PIN_A));
+    closeAdmin(await openAdminLock(header, 1, PIN_A));
     expect(s3.count()).toBe(1);
     s3.done();
   });
@@ -479,8 +545,8 @@ describe('cofre com várias fechaduras', () => {
       return false;
     };
     const bytes = flat(header);
-    const m = await unwrapLockMasterBytes(header, 0, PIN_A);
-    const admin = await openAdminLock(header, 0, PIN_A);
+    const m = await unwrapLockMasterBytes(header, 1, PIN_A);
+    const admin = await openAdminLock(header, 1, PIN_A);
     try {
       expect(has(bytes, m)).toBe(false);
       expect(has(bytes, admin.anchorRaw)).toBe(false); // a âncora também fica selada
@@ -512,9 +578,9 @@ describe('cofre com várias fechaduras', () => {
     badPoint.locks[1]!.wrappedM.ephemeral[0] = 4;
     const dk = vi.spyOn(crypto.subtle, 'deriveKey');
     for (const h of [bad, badPoint]) {
-      await expectRefused(openVaultLock(h, 0, PIN_A));
-      await expectRefused(openAdminLock(h, 0, PIN_A));
-      await expectRefused(unwrapLockMasterBytes(h, 0, PIN_A));
+      await expectRefused(openVaultLock(h, 1, PIN_A));
+      await expectRefused(openAdminLock(h, 1, PIN_A));
+      await expectRefused(unwrapLockMasterBytes(h, 1, PIN_A));
     }
     expect(dk).not.toHaveBeenCalled();
     dk.mockRestore();

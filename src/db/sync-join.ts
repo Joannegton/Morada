@@ -8,7 +8,8 @@ import { condoShortId, parseClaimResponse, parsePairingPayload, parsePairingResu
 import type { PendingAudit, SyncConfig } from '../domain/sync-config';
 import { syncPinProblem } from '../domain/sync-pin';
 import { browserCoordinator, type TabCoordinator } from './coordination';
-import { readVaultHeader, type Db } from './database';
+import type { Db } from './database';
+import { readStoredHeader } from './vault-header';
 import { OFFLINE_TEXT, transportFailure } from './sync-errors';
 import type { Session } from './session';
 import { sendLabel, type SetupDeps } from './sync-setup';
@@ -97,7 +98,7 @@ const cancelled = (signal?: AbortSignal): void => {
 
 /** Lê o QR, confere o servidor e o aparelho, reivindica o pareamento e calcula o código. Não grava nada. */
 export async function startJoin(db: Db, deps: JoinDeps, args: { qrText: string; withData?: boolean }): Promise<JoinAttempt> {
-  const header = await readVaultHeader(db);
+  const header = await readStoredHeader(db);
   if (args.withData) {
     if (!header) throw new UserError('Este aparelho ainda não tem cofre.');
   } else if (header) {
@@ -294,7 +295,7 @@ export function joinReceived(env: ReceivedEnv): JoinReceived {
         const coord = deps.coord ?? browserCoordinator();
         await coord.withWriteLock(async () => {
           cancelled(createSignal); // conferido de novo já dentro da trava, imediatamente antes de gravar
-          if (await readVaultHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
+          if (await readStoredHeader(db)) throw new UserError('O app já foi configurado em outra janela.');
           cancelled(createSignal);
           const tx = db.transaction('meta', 'readwrite');
           await Promise.all([tx.store.put(vault.header, 'vault'), tx.store.put(sealed, 'sync-config'), tx.done]);

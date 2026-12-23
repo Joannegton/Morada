@@ -8,7 +8,6 @@ import {
   encryptBytes,
   encryptJson,
   openVault,
-  sameVaultHeader,
   type Bytes,
   type EncryptedBlob,
   type VaultHeader,
@@ -24,9 +23,11 @@ import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext 
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
+import { sameStoredHeader, type StoredVaultHeader } from './vault-header';
 import type { UnreadableRecord } from './rekey';
 import { hasPendingRotation } from './sync-store';
 
+const V4_RESTORE_TEXT = 'Este aparelho foi atualizado. Peça ao síndico para restaurar o backup.';
 const ROTATION_PENDING_RESTORE_TEXT = 'Há uma troca de chave pendente neste aparelho. Entre com o PIN para concluí-la ou cancelá-la antes de restaurar. Se ela não abre, use "Apagar tudo e restaurar".';
 
 /**
@@ -213,12 +214,12 @@ export async function exportBackup(
   db: Db,
   key: CryptoKey,
   backupKey: { header: BackupKeyHeader; key: CryptoKey },
-  opts: { expected?: VaultHeader; maxBytes?: number } = {},
+  opts: { expected?: StoredVaultHeader; maxBytes?: number } = {},
 ): Promise<Blob> {
   // Retrato único: uma transação só, para nunca misturar dados de antes e depois de uma troca de PIN.
   const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts', 'staff'], 'readonly');
   const [header, settings, packages, signatures, contacts, staff] = await Promise.all([
-    tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
+    tx.objectStore('meta').get('vault') as Promise<StoredVaultHeader | undefined>,
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
     tx.objectStore('packages').getAll(),
     tx.objectStore('signatures').getAll(),
@@ -227,7 +228,7 @@ export async function exportBackup(
     tx.done,
   ]).then(([h, s, p, g, c, t]) => [h, s, p, g, c, t] as const);
   if (!header) throw new UserError('Nada para exportar.');
-  if (opts.expected && !sameVaultHeader(opts.expected, header)) throw new VaultChangedError();
+  if (opts.expected && !sameStoredHeader(opts.expected, header)) throw new VaultChangedError();
 
   const { header: bkHeader, key: bk } = backupKey;
   const reseal = async (r: StoredRecord, context: string): Promise<SerializedRecord> => {
@@ -645,6 +646,10 @@ export async function restoreBackup(
       for (const r of contacts) add(tx.objectStore('contacts').put(r));
       for (const r of staff) add(tx.objectStore('staff').put(r));
       if (settings) add(meta.put(settings, 'settings'));
+    }, {
+      // Fail-closed: este caminho grava um cofre v2. Com cofre v4 gravado, nunca rebaixa (R3).
+      accept: (h) => !h || h.version !== 4,
+      reject: () => new UserError(V4_RESTORE_TEXT),
     });
   });
   coord.announce('restored');

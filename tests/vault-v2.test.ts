@@ -12,7 +12,8 @@ import {
 import { parseBackup, restoreBackup } from '../src/db/backup';
 import { exportV3, legacyBackupText } from './helpers/backup-fixtures';
 import { passthroughCoordinator, createCoordinator } from '../src/db/coordination';
-import { openDatabase, readLockout, readVaultHeader, type Db } from '../src/db/database';
+import { openDatabase, readLockout, type Db } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { migrateVault } from '../src/db/migration';
 import { attemptPin } from '../src/db/pin';
 import { UnreadableRecordsError } from '../src/db/rekey';

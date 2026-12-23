@@ -364,7 +364,7 @@ export function sameVaultHeader(a: VaultHeader, b: VaultHeader): boolean {
 }
 
 /** Diz se a chave de dados decifra o verificador do cabeçalho (a chave ainda pertence a este cofre). Nunca lança. */
-export async function keyOpensHeader(key: CryptoKey, header: VaultHeader): Promise<boolean> {
+export async function keyOpensHeader(key: CryptoKey, header: { verifier: EncryptedBlob }): Promise<boolean> {
   try {
     const plain = await decryptBytes(key, header.verifier, VERIFIER_AAD);
     return decoder.decode(plain) === VERIFIER_TEXT;

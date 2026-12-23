@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { decryptJson, encryptBytes, encryptJson, openVault, WrongPinError } from '../src/crypto/vault';
-import { openDatabase, readVaultHeader } from '../src/db/database';
+import { openDatabase } from '../src/db/database';
+import { readVaultHeader } from './helpers/header';
 import { initializeVault, Session } from '../src/db/session';
 import { openBackupKey, type BackupKeyHeader } from '../src/crypto/backup-key';
 import { countUnsentChanges, InvalidBackupError, MAX_BACKUP_CONTACTS, parseBackup, restoreBackup, type ParsedBackup } from '../src/db/backup';
