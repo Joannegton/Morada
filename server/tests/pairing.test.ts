@@ -88,7 +88,7 @@ test('fluxo completo: claim, status com tokenHash, confirm, result uma única ve
 
   const res = await env.call('GET', `/v1/pairings/${p.id}/result`, { token: c.token });
   assert.equal(res.status, 200);
-  const cond = (await env.db.query<{ epoch: string; key_id: Uint8Array }>('SELECT epoch, key_id FROM condos WHERE id = $1', [a.condoId])).rows[0]!;
+  const cond = (await env.db.query<{ epoch: string; key_id: Uint8Array }>('SELECT epoch, key_id FROM sync_condos WHERE id = $1', [a.condoId])).rows[0]!;
   assert.equal(res.json!.condoId, a.condoId);
   assert.equal(res.json!.epoch, cond.epoch);
   assert.equal(res.json!.keyId, Buffer.from(cond.key_id).toString('base64'));
@@ -449,7 +449,7 @@ test('limpeza revoga o aparelho entregue que nunca sincronizou e poupa o que já
     await env.db.query(`UPDATE pairings SET delivered_at = now() - interval '11 minutes' WHERE id = $1`, [d.pairingId]);
   }
   // O segundo faz um pull de verdade (marca `synced`).
-  const keyId = (await env.db.query<{ key_id: Uint8Array }>('SELECT key_id FROM condos WHERE id = $1', [a.condoId])).rows[0]!.key_id;
+  const keyId = (await env.db.query<{ key_id: Uint8Array }>('SELECT key_id FROM sync_condos WHERE id = $1', [a.condoId])).rows[0]!.key_id;
   const pull = await env.call('GET', '/v1/sync/pull?since=0', { token: synced.token, headers: { 'x-key-id': Buffer.from(keyId).toString('base64') } });
   assert.equal(pull.status, 200);
 

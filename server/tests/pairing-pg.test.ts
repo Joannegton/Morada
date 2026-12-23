@@ -8,7 +8,7 @@ import { runMigrations } from '../src/migrate.ts';
 import { LIVE_MIN_BYTES } from '../src/sync.ts';
 import { makeEnv, MIGRATIONS_DIR, newToken } from './helpers/env.ts';
 import { b64, claimPairing, confirmPairing, createPairing, keyIdOf, newRecovery, pairDevice, postRotation, putRecovery } from './helpers/flows.ts';
-import { SKIP_REAL_PG as skip, REAL_PG_URL, withRealPg } from './helpers/realpg.ts';
+import { SKIP_REAL_PG as skip, REAL_PG_URL, RESET_PUBLIC, withRealPg } from './helpers/realpg.ts';
 
 // Concorrência de verdade: Postgres real (TEST_DATABASE_URL), várias conexões, FOR UPDATE de verdade.
 
@@ -137,7 +137,7 @@ test('Postgres real: rotação concorrente com push e com outra rotação: sem d
       const c = await db.query<{ records_count: string; bytes_used: string; n: number; real: number }>(
         `SELECT c.records_count::text, c.bytes_used::text, (SELECT count(*)::int FROM records WHERE condo_id = c.id) AS n,
                 (SELECT coalesce(sum(length(blob)), 0)::int FROM records WHERE condo_id = c.id) AS real
-           FROM condos c WHERE c.id = $1`,
+           FROM sync_condos c WHERE c.id = $1`,
         [a.condoId],
       );
       // Contadores batem com o que sobrou (nenhum push gravou entre o DELETE e o UPDATE da rotação).
@@ -201,7 +201,7 @@ test('papel portaria_app executa os fluxos do ID-034 (permissões de tabela sufi
   const owner = createPgDb(REAL_PG_URL!);
   const app = createPgDb(appUrl!, { max: 5 });
   try {
-    await owner.exec('DROP TABLE IF EXISTS security_events, pairings, records, devices, condos, cli_codes, journal_state, schema_migrations CASCADE; DROP FUNCTION IF EXISTS journal_state_monotonic()');
+    await owner.exec(RESET_PUBLIC);
     await runMigrations(owner, MIGRATIONS_DIR);
     const env = await makeEnv({ db: app, claimsPerHour: 100_000, recoveryPerHour: 100_000, reenrollPerHour: 100_000 });
     try {

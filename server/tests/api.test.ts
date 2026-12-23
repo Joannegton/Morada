@@ -36,7 +36,7 @@ test('cadastro: código de uso único, hash no banco, criador vira recovery_rese
   const { condoId, deviceId, epoch } = r.json as { condoId: string; deviceId: string; epoch: string };
   assert.ok(condoId && deviceId && epoch);
 
-  const c = await env.db.query<{ recovery_reset_device: string }>('SELECT recovery_reset_device FROM condos WHERE id = $1', [condoId]);
+  const c = await env.db.query<{ recovery_reset_device: string }>('SELECT recovery_reset_device FROM sync_condos WHERE id = $1', [condoId]);
   assert.equal(c.rows[0]?.recovery_reset_device, deviceId);
   assert.deepEqual((await events(condoId)).map((e) => e.type), ['device-added']);
 

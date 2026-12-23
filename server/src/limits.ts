@@ -14,7 +14,7 @@ async function secondsToMidnight(tx: Queryable): Promise<number> {
 
 /** Trava o condomínio: serializa limites e contagens. Deve ser o primeiro passo da transação. */
 export async function lockCondo(tx: Queryable, condoId: string): Promise<void> {
-  await tx.query('SELECT 1 FROM condos WHERE id = $1 FOR UPDATE', [condoId]);
+  await tx.query('SELECT 1 FROM sync_condos WHERE id = $1 FOR UPDATE', [condoId]);
 }
 
 /**

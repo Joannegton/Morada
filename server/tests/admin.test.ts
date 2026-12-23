@@ -72,7 +72,7 @@ test('reset-recovery pela API grava recovery-retired, evento recovery-reset e a 
   assert.deepEqual(lines.map((l) => [l.phase, l.t]), [['intent', 'recovery-retired'], ['commit', undefined]]);
   assert.equal(lines[0]!.hash, r1.authHash.toString('hex'));
   assert.equal((await verifyJournalFile(env.journalPath)).ok, true);
-  const c = await env.db.query<{ recovery_auth_hash: unknown; recovery_reset_device: string }>('SELECT recovery_auth_hash, recovery_reset_device FROM condos WHERE id = $1', [a.condoId]);
+  const c = await env.db.query<{ recovery_auth_hash: unknown; recovery_reset_device: string }>('SELECT recovery_auth_hash, recovery_reset_device FROM sync_condos WHERE id = $1', [a.condoId]);
   assert.deepEqual([c.rows[0]!.recovery_auth_hash, c.rows[0]!.recovery_reset_device], [null, b.deviceId]);
   assert.equal((await env.db.query(`SELECT 1 FROM security_events WHERE condo_id = $1 AND type = 'recovery-reset'`, [a.condoId])).rows.length, 1);
   // Aparelho que não é ativo do condomínio: 404 e nada gravado.

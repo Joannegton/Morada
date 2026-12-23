@@ -25,17 +25,20 @@ async function tables(db: ReturnType<typeof createPgliteDb>): Promise<string[]> 
 test('migrations reais aplicam o esquema completo da seção 4.1', async () => {
   const db = createPgliteDb();
   try {
-    assert.deepEqual(await runMigrations(db, REAL_DIR), [1, 2, 3, 4, 5, 6, 7]);
-    assert.deepEqual(await tables(db), ['cli_codes', 'condos', 'devices', 'journal_state', 'pairings', 'records', 'schema_migrations', 'security_events']);
+    assert.deepEqual(await runMigrations(db, REAL_DIR), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(await tables(db), [
+      'access_log', 'audit_log', 'cli_codes', 'condos', 'contacts', 'devices', 'instance_settings', 'journal_state', 'login_failures', 'package_events',
+      'packages', 'pairings', 'records', 'resident_invites', 'schema_migrations', 'security_events', 'sessions', 'signatures', 'sync_condos', 'units', 'users',
+    ]);
     const idx = await db.query('SELECT 1 FROM pg_indexes WHERE indexname = $1', ['records_by_rev']);
     assert.equal(idx.rows.length, 1);
     const gc = await db.query('SELECT 1 FROM pg_indexes WHERE indexname = $1', ['records_gc']);
     assert.equal(gc.rows.length, 1);
     const v = await db.query<{ version: number }>('SELECT version FROM schema_migrations');
-    assert.deepEqual(v.rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }]);
+    assert.deepEqual(v.rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }]);
     // Constraints do desenho valem de fato.
     await assert.rejects(
-      db.query("INSERT INTO condos (id, key_id) VALUES (gen_random_uuid(), '\\x00'::bytea)"),
+      db.query("INSERT INTO sync_condos (id, key_id) VALUES (gen_random_uuid(), '\\x00'::bytea)"),
       'key_id deve ter 16 bytes',
     );
   } finally {
@@ -49,7 +52,7 @@ test('idempotência: rodar de novo não aplica nada', async () => {
     await runMigrations(db, REAL_DIR);
     assert.deepEqual(await runMigrations(db, REAL_DIR), []);
     const v = await db.query('SELECT version FROM schema_migrations');
-    assert.equal(v.rows.length, 7);
+    assert.equal(v.rows.length, 8);
   } finally {
     await db.close();
   }
@@ -171,7 +174,7 @@ test('limites de tamanho do esquema (seções 4.1/7)', async () => {
   const C = "'11111111-1111-4111-8111-111111111111'";
   try {
     await runMigrations(db, REAL_DIR);
-    await db.query(`INSERT INTO condos (id, key_id) VALUES (${C}, decode(repeat('00', 16), 'hex'))`);
+    await db.query(`INSERT INTO sync_condos (id, key_id) VALUES (${C}, decode(repeat('00', 16), 'hex'))`);
     let n = 0;
     const insert = (len: number, deleted: boolean) =>
       db.query(
@@ -218,8 +221,8 @@ test('limites de tamanho do esquema (seções 4.1/7)', async () => {
       'claimed_device referencia devices',
     );
 
-    await assert.rejects(db.query("UPDATE condos SET recovery_blob = decode(repeat('00', 513), 'hex')"), 'recovery_blob até 512');
-    await db.query("UPDATE condos SET recovery_blob = decode(repeat('00', 512), 'hex'), last_rotation_id = gen_random_uuid()");
+    await assert.rejects(db.query("UPDATE sync_condos SET recovery_blob = decode(repeat('00', 513), 'hex')"), 'recovery_blob até 512');
+    await db.query("UPDATE sync_condos SET recovery_blob = decode(repeat('00', 512), 'hex'), last_rotation_id = gen_random_uuid()");
 
     const tipos = [
       'device-added', 'device-revoked', 'device-left', 'pairing-rejected', 'pairing-expired', 'recovery-created',

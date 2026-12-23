@@ -227,7 +227,7 @@ export function pairingRoutes(authed: AuthedFn, journal: Journal, opts: { claims
           if (ctx.req.method === 'HEAD') throw new HttpError(405, 'method_not_allowed', {}, { Allow: 'GET' });
           const id = pairingId(ctx);
           const done = await ctx.db.query<{ blob: Uint8Array; condo_id: string; epoch: string; key_id: Uint8Array; head: string }>(
-            `UPDATE pairings p SET delivered_at = coalesce(p.delivered_at, now()) FROM condos c
+            `UPDATE pairings p SET delivered_at = coalesce(p.delivered_at, now()) FROM sync_condos c
               WHERE p.id = $1 AND p.claimed_device = $2 AND p.confirmed AND c.id = p.condo_id
                 AND p.blob IS NOT NULL
                 AND (p.delivered_at IS NULL OR p.delivered_at > now() - interval '${DELIVERY_GRACE}')

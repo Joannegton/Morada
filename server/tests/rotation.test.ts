@@ -29,7 +29,7 @@ const events = async (condoId: string, type?: string) =>
 const condoRow = async (id: string) =>
   (
     await env.db.query<{ epoch: string; key_id: Uint8Array; last_rotation_id: string | null; bytes_used: string; records_count: string; gc_rev: string; rev: string; recovery_auth_hash: Uint8Array | null; recovery_reset_device: string | null }>(
-      'SELECT epoch, key_id, last_rotation_id, bytes_used::text, records_count::text, gc_rev::text, rev::text, recovery_auth_hash, recovery_reset_device FROM condos WHERE id = $1',
+      'SELECT epoch, key_id, last_rotation_id, bytes_used::text, records_count::text, gc_rev::text, rev::text, recovery_auth_hash, recovery_reset_device FROM sync_condos WHERE id = $1',
       [id],
     )
   ).rows[0]!;

@@ -119,6 +119,14 @@ test('scripts: umask 077, restore confere a cadeia antes do pg_restore, e restau
   assert.doesNotMatch(read('roles.sql'), /pg_read_all_data/);
   assert.match(read('roles.sql'), /GRANT SELECT ON ALL TABLES IN SCHEMA public TO portaria_backup/);
   assert.match(read('roles.sql'), /CONNECTION LIMIT 2/);
+  // S2: o papel das funções auth_* é BYPASSRLS e o segredo dele não vai para a API.
+  assert.match(read('roles.sql'), /CREATE ROLE portaria_maint LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB BYPASSRLS/);
+  assert.match(read('roles.sql'), /ALTER ROLE portaria_backup BYPASSRLS/);
+  assert.doesNotMatch(read('roles.sql'), /GRANT CREATE ON SCHEMA public TO portaria_maint/);
+  assert.match(read('initdb/10-roles.sh'), /maint_pw/);
+  const compose = read('docker-compose.yml');
+  assert.match(compose, /secrets: \[postgres_password, owner_password, app_password, backup_password, maint_password\]/);
+  assert.equal(compose.match(/maint_password/g)?.length, 3, 'maint_password só no db e na lista de segredos');
 });
 
 const hasSh = spawnSync('sh', ['-c', 'true']).status === 0;

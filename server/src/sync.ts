@@ -48,7 +48,7 @@ function parseItem(raw: unknown): ParsedItem {
   return { valid: true, ridText, rid: Buffer.from(ridText, 'hex'), baseRev, deleted: it.deleted === true, blob };
 }
 
-/** `X-Key-Id`: 16 bytes em base64. Ausente ou malformado: 400. Diferente de `condos.key_id`: 409 `key_mismatch`. */
+/** `X-Key-Id`: 16 bytes em base64. Ausente ou malformado: 400. Diferente de `sync_condos.key_id`: 409 `key_mismatch`. */
 export function readKeyId(ctx: Ctx): Buffer {
   const h = ctx.req.headers['x-key-id'];
   const keyId = typeof h === 'string' ? decodeB64(h, { exact: 16 }) : null;
@@ -84,7 +84,7 @@ async function readJsonBody(ctx: Ctx): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
-const CONDO_COLS = 'SELECT epoch, key_id, rev::text AS rev, gc_rev::text AS gc_rev, bytes_used::text AS bytes_used, records_count::text AS records_count FROM condos WHERE id = $1';
+const CONDO_COLS = 'SELECT epoch, key_id, rev::text AS rev, gc_rev::text AS gc_rev, bytes_used::text AS bytes_used, records_count::text AS records_count FROM sync_condos WHERE id = $1';
 
 function b64Size(len: number): number {
   return Math.ceil(len / 3) * 4;
@@ -187,7 +187,7 @@ async function push(ctx: Ctx, auth: AuthDevice, journal: Journal, quotaRecords: 
     }
 
     if (rev !== startRev || bytes !== startBytes || count !== startCount) {
-      await tx.query('UPDATE condos SET rev = $2, bytes_used = $3, records_count = $4 WHERE id = $1', [auth.condoId, rev, bytes, count]);
+      await tx.query('UPDATE sync_condos SET rev = $2, bytes_used = $3, records_count = $4 WHERE id = $1', [auth.condoId, rev, bytes, count]);
     }
     return { results, epoch: condo.epoch, head: rev };
   });
@@ -263,7 +263,7 @@ async function pull(ctx: Ctx, auth: AuthDevice, journal: Journal): Promise<void>
   // apagou tombstones que esta página não tinha como trazer (410), e um aparelho revogado no meio não recebe a página.
   const fresh = await ctx.db.query<{ epoch: string; head: string; gc_rev: string; key_id: Uint8Array; revoked_reason: string | null; revoked_on: string | null }>(
     `SELECT c.epoch, c.rev::text AS head, c.gc_rev::text AS gc_rev, c.key_id, d.revoked_reason, d.revoked_on::text AS revoked_on
-       FROM condos c JOIN devices d ON d.id = $2 WHERE c.id = $1`,
+       FROM sync_condos c JOIN devices d ON d.id = $2 WHERE c.id = $1`,
     [auth.condoId, auth.deviceId],
   );
   const f = fresh.rows[0];
@@ -315,7 +315,7 @@ export async function gcTombstones(db: Db, opts: { retentionDays?: number; batch
           const maxRev = del.rows.reduce((m, r) => Math.max(m, Number(r.rev)), 0);
           const freed = del.rows.reduce((sum, r) => sum + r.len, 0);
           await tx.query(
-            `UPDATE condos SET gc_rev = greatest(gc_rev, $2), bytes_used = greatest(bytes_used - $3, 0),
+            `UPDATE sync_condos SET gc_rev = greatest(gc_rev, $2), bytes_used = greatest(bytes_used - $3, 0),
                     records_count = greatest(records_count - $4, 0) WHERE id = $1`,
             [condo_id, maxRev, freed, del.rows.length],
           );

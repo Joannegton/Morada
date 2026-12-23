@@ -42,7 +42,7 @@ export function rotationRoutes(authed: AuthedFn, journal: Journal, opts: { reenr
             await lockCondo(tx, auth.condoId);
             await assertActorActive(tx, auth.deviceId);
             const { rows } = await tx.query<CondoRow>(
-              'SELECT epoch, key_id, rev::text AS rev, recovery_auth_hash, last_rotation_id FROM condos WHERE id = $1',
+              'SELECT epoch, key_id, rev::text AS rev, recovery_auth_hash, last_rotation_id FROM sync_condos WHERE id = $1',
               [auth.condoId],
             );
             const c = rows[0];
@@ -68,7 +68,7 @@ export function rotationRoutes(authed: AuthedFn, journal: Journal, opts: { reenr
 
             await wipeCondoData(tx, auth.condoId);
             const upd = await tx.query<{ epoch: string }>(
-              `UPDATE condos SET key_id = $2, epoch = gen_random_uuid(), last_rotation_id = $3,
+              `UPDATE sync_condos SET key_id = $2, epoch = gen_random_uuid(), last_rotation_id = $3,
                       recovery_auth_hash = $4, recovery_blob = $5, recovery_reset_device = NULL
                 WHERE id = $1 RETURNING epoch`,
               [auth.condoId, newKeyId, rotationId, newHash, newBlob],
@@ -108,7 +108,7 @@ export function rotationRoutes(authed: AuthedFn, journal: Journal, opts: { reenr
         const id = ctx.params.rotationId;
         if (!isUuid(id)) throw new HttpError(404, 'not_found');
         const { rows } = await ctx.db.query<{ epoch: string; head: string }>(
-          'SELECT epoch, rev::text AS head FROM condos WHERE id = $1 AND last_rotation_id = $2',
+          'SELECT epoch, rev::text AS head FROM sync_condos WHERE id = $1 AND last_rotation_id = $2',
           [auth.condoId, id],
         );
         const c = rows[0];
@@ -137,7 +137,7 @@ export function rotationRoutes(authed: AuthedFn, journal: Journal, opts: { reenr
           const out = await journaled(journal, ctx.db, async (tx, emit) => {
             await lockCondo(tx, condoId);
             const { rows } = await tx.query<Pick<CondoRow, 'epoch' | 'key_id' | 'recovery_auth_hash'>>(
-              'SELECT epoch, key_id, recovery_auth_hash FROM condos WHERE id = $1',
+              'SELECT epoch, key_id, recovery_auth_hash FROM sync_condos WHERE id = $1',
               [condoId],
             );
             const c = rows[0];
@@ -154,7 +154,7 @@ export function rotationRoutes(authed: AuthedFn, journal: Journal, opts: { reenr
             let newEpoch = c.epoch;
             if (!safeEqual(toBuffer(c.key_id), keyId)) {
               await wipeCondoData(tx, condoId);
-              const upd = await tx.query<{ epoch: string }>('UPDATE condos SET key_id = $2, epoch = gen_random_uuid(), last_rotation_id = NULL WHERE id = $1 RETURNING epoch', [condoId, keyId]);
+              const upd = await tx.query<{ epoch: string }>('UPDATE sync_condos SET key_id = $2, epoch = gen_random_uuid(), last_rotation_id = NULL WHERE id = $1 RETURNING epoch', [condoId, keyId]);
               newEpoch = upd.rows[0]!.epoch;
               emit({ t: 'key-id', condo: condoId, keyId: keyId.toString('hex') });
             } else {

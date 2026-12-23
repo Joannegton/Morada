@@ -29,7 +29,7 @@ const events = async (condoId: string, type?: string) =>
 const condo = async (id: string) =>
   (
     await env.db.query<{ recovery_auth_hash: Uint8Array | null; recovery_blob: Uint8Array | null; recovery_reset_device: string | null }>(
-      'SELECT recovery_auth_hash, recovery_blob, recovery_reset_device FROM condos WHERE id = $1',
+      'SELECT recovery_auth_hash, recovery_blob, recovery_reset_device FROM sync_condos WHERE id = $1',
       [id],
     )
   ).rows[0]!;
@@ -100,7 +100,7 @@ test('claim por código: aparelho ativo, código consumido, via_recovery, diári
   const before = journalLines().length;
   const { res, t, next } = await claim(r1.auth);
   assert.equal(res.status, 200);
-  const cond = (await env.db.query<{ epoch: string; key_id: Uint8Array }>('SELECT epoch, key_id FROM condos WHERE id = $1', [a.condoId])).rows[0]!;
+  const cond = (await env.db.query<{ epoch: string; key_id: Uint8Array }>('SELECT epoch, key_id FROM sync_condos WHERE id = $1', [a.condoId])).rows[0]!;
   assert.deepEqual(
     { condoId: res.json!.condoId, epoch: res.json!.epoch, keyId: res.json!.keyId },
     { condoId: a.condoId, epoch: cond.epoch, keyId: Buffer.from(cond.key_id).toString('base64') },

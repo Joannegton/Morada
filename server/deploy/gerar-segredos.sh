@@ -19,7 +19,7 @@ adjust() { # adjust <modo> <dono:grupo> <caminho>
 adjust 750 1000:70 secrets
 adjust 700 1000:1000 backups
 
-for nome in postgres_password owner_password app_password backup_password; do
+for nome in postgres_password owner_password app_password backup_password maint_password; do
   if [ -e "secrets/$nome" ]; then echo "secrets/$nome já existe, mantido"; continue; fi
   LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 > "secrets/$nome"
   if [ "$(wc -c < "secrets/$nome" | tr -d ' ')" -ne 32 ]; then

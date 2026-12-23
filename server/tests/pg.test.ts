@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { createPgDb } from '../src/db-pg.ts';
 import { runMigrations } from '../src/migrate.ts';
+import { centralScenarios } from './helpers/central.ts';
+import { RESET_PUBLIC } from './helpers/realpg.ts';
 
 // Roda só com um Postgres de verdade (CI: service container; local: TEST_DATABASE_URL).
 //   TEST_DATABASE_URL      dono do schema (portaria_owner) ou superusuário; o teste APAGA as tabelas do app.
@@ -13,7 +15,7 @@ const REAL_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
 const skip = !url && 'TEST_DATABASE_URL não definida';
 
 // Derruba só as tabelas (não o schema): preserva os privilégios padrão dos papéis.
-const RESET = 'DROP TABLE IF EXISTS security_events, pairings, records, devices, condos, cli_codes, journal_state, schema_migrations CASCADE; DROP FUNCTION IF EXISTS journal_state_monotonic()';
+const RESET = RESET_PUBLIC;
 
 test('adaptador pg: migrations, idempotência, rollback e lock entre instâncias', { skip }, async () => {
   const a = createPgDb(url!);
@@ -23,7 +25,7 @@ test('adaptador pg: migrations, idempotência, rollback e lock entre instâncias
 
     // Duas instâncias subindo ao mesmo tempo: o esquema é aplicado uma única vez.
     const [r1, r2] = await Promise.all([runMigrations(a, REAL_DIR), runMigrations(b, REAL_DIR)]);
-    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.deepEqual(await runMigrations(a, REAL_DIR), []);
 
     await assert.rejects(
@@ -84,8 +86,8 @@ test('papel portaria_app: usa as tabelas, mas não consegue DDL nem criar papéi
     await app.query("INSERT INTO cli_codes (code_hash, purpose, expires_at) VALUES (decode(repeat('01', 32), 'hex'), 'enroll', now())");
     await app.query('UPDATE cli_codes SET used = true');
     assert.equal((await app.query('SELECT 1 FROM cli_codes')).rows.length, 1);
-    await app.query("INSERT INTO condos (id, key_id) VALUES (gen_random_uuid(), decode(repeat('00', 16), 'hex'))");
-    await app.query("INSERT INTO security_events (condo_id, type) SELECT id, 'device-added' FROM condos"); // usa a sequence
+    await app.query("INSERT INTO sync_condos (id, key_id) VALUES (gen_random_uuid(), decode(repeat('00', 16), 'hex'))");
+    await app.query("INSERT INTO security_events (condo_id, type) SELECT id, 'device-added' FROM sync_condos"); // usa a sequence
     await app.query('DELETE FROM cli_codes');
     // A API não reescreve eventos de segurança nem mexe em schema_migrations.
     await assert.rejects(app.query("UPDATE security_events SET via_recovery = true"), /permission denied/);
@@ -109,5 +111,23 @@ test('papel portaria_app: usa as tabelas, mas não consegue DDL nem criar papéi
   } finally {
     await app.close();
     await owner.close();
+  }
+});
+
+// Esquema central com os papéis de produção (deploy/roles.sql aplicado, inclusive portaria_maint).
+//   TEST_MAINT_DATABASE_URL (opcional) habilita o cenário da cadeia da instalação (condo nulo).
+test('esquema central no Postgres real: RLS, privilégios, FKs compostas, auditoria e auth_*', { skip: skip || (!appUrl && 'TEST_APP_DATABASE_URL não definida') }, async (t) => {
+  const admin = createPgDb(url!);
+  const app = createPgDb(appUrl!);
+  const maintUrl = process.env.TEST_MAINT_DATABASE_URL;
+  const maint = maintUrl ? createPgDb(maintUrl) : undefined;
+  try {
+    await admin.exec(RESET);
+    await runMigrations(admin, REAL_DIR);
+    for (const [name, fn] of centralScenarios) await t.test(name, () => fn({ admin, app, ...(maint ? { maint } : {}) }));
+  } finally {
+    await maint?.close();
+    await app.close();
+    await admin.close();
   }
 });
