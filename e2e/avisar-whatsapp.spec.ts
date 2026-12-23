@@ -168,7 +168,7 @@ test('ID-022/023: telefones cadastrados viram links, foco, Esc e volta ao "escol
   // c) apagar os telefones: volta ao link sem número
   await irParaAjustes(page);
   await c.locator('summary').click();
-  await c.getByPlaceholder('PIN atual').fill(PIN);
+  await c.getByPlaceholder('Senha atual').fill(PIN);
   await c.getByRole('button', { name: 'Apagar todos os telefones' }).click();
   await expect(c.getByText('Nenhum telefone cadastrado.')).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: /Na portaria/ }).click();

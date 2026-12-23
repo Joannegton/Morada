@@ -98,7 +98,7 @@ function StaffForm({ session, list, person, locked, onCancel, onSaved }: { sessi
       <ConfirmWithPin
         session={session}
         label="Salvar"
-        ariaLabel="PIN atual para salvar a equipe"
+        ariaLabel="Senha atual para salvar a equipe"
         buttonClass="btn btn--primary"
         disabled={!name.trim() || !num || !!userProblem}
         onConfirmed={save}
@@ -206,7 +206,7 @@ export function StaffCard({ session }: { session: Session }) {
                 <ConfirmWithPin
                   session={session}
                   label="Remover"
-                  ariaLabel={`PIN atual para remover ${m.name}`}
+                  ariaLabel={`Senha atual para remover ${m.name}`}
                   buttonClass="btn btn--danger"
                   onConfirmed={async () => {
                     await session.removeStaff(m.id);

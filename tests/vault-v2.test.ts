@@ -26,7 +26,7 @@ import { createV1Database, V1_PIN, V1_PNG } from './helpers/v1-fixture';
 
 let n = 0;
 const PIN = '482915';
-const NEW_PIN = '730164';
+const NEW_PIN = 'lua cheia 7301';
 const input = (code: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' });
 const C = passthroughCoordinator;
 
@@ -477,16 +477,16 @@ describe('troca de PIN no cofre v2', () => {
     const before = await snap();
     const headerBefore = (await readVaultHeader(db)) as VaultHeaderV2;
     // Com sincronização, o PIN novo também precisa ter 8 dígitos ou mais.
-    await expect(a.changePin(PIN, NEW_PIN)).rejects.toBeInstanceOf(UserError);
+    await expect(a.changePin(PIN, '730164')).rejects.toBeInstanceOf(UserError);
     expect(await snap()).toEqual(before);
-    await a.changePin(PIN, '73016428');
+    await a.changePin(PIN, 'nuvem rosa 7301');
     expect(await snap()).toEqual(before);
     const headerAfter = (await readVaultHeader(db)) as VaultHeaderV2;
     expect(sameVaultHeader(headerBefore, headerAfter)).toBe(false);
     expect(headerAfter.keyId).toEqual(headerBefore.keyId);
     expect(headerAfter.verifier).toEqual(headerBefore.verifier);
     await expect(openVault(PIN, headerAfter)).rejects.toBeInstanceOf(WrongPinError);
-    expect((await Session.open(db, await openVault('73016428', headerAfter), C)).list()).toHaveLength(1);
+    expect((await Session.open(db, await openVault('nuvem rosa 7301', headerAfter), C)).list()).toHaveLength(1);
     db.close();
   });
 

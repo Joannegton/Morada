@@ -10,7 +10,7 @@ import { openKeys } from './helpers/header';
 import { Session, initializeVault } from '../src/db/session';
 import { createPackage } from '../src/domain/packages';
 
-const PIN = '482915';
+const PIN = 'girassol azul 42';
 let n = 0;
 const input = (code: string) => ({ code, carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' });
 
@@ -149,7 +149,7 @@ describe('cache de decifragem das encomendas', () => {
   it('changePin: sessão segue correta, receive seguinte não redecifra tudo; outra instância trocando o PIN invalida A', async () => {
     const { a, b } = await twoSessions('cache-pin');
     for (let i = 0; i < 20; i++) await a.receive(input(`P${i}`));
-    await a.changePin(PIN, '730164');
+    await a.changePin(PIN, 'lua cheia 7301');
     const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
     const r = await a.receive(input('POS'));
     expect(decrypt.mock.calls.length).toBeLessThanOrEqual(6);

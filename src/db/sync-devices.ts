@@ -161,7 +161,7 @@ export async function wasRevoked(session: Session, deps: SetupDeps, deviceId: st
 export async function removeDevice(session: Session, deps: SetupDeps, args: { pin: string; deviceId: string; label?: string }): Promise<void> {
   const cfg = await activeConfig(session, deps);
   const check = await session.checkPin(args.pin);
-  if (!check.ok) throw new UserError('PIN incorreto.');
+  if (!check.ok) throw new UserError('Senha incorreta.');
   if (args.deviceId === cfg.deviceId) throw new UserError('Este é o aparelho que você está usando. Para sair, use Sair da sincronização.');
   const already = await wasRevoked(session, deps, args.deviceId);
   try {

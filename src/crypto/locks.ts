@@ -1,3 +1,4 @@
+import { existingPasswordFormatOk, passwordLength, samePassword, validateNewPassword } from '../domain/password';
 import { UserError, VaultTamperedError } from '../errors';
 import {
   decryptBytes,
@@ -12,7 +13,6 @@ import {
   randomBytes,
   SALT_BYTES,
   sameBytes,
-  validateNewPin,
   VERIFIER_AAD,
   VERIFIER_TEXT,
   WrongPinError,
@@ -49,9 +49,9 @@ import {
  * - Depois da rotação, o PIN ANTIGO volta a valer se o ex-administrador repuser a fechadura antiga inteira assinada com a
  *   chave antiga (qualquer epoch). Quem digitar o PIN antigo por hábito abre um cofre com M do atacante. Por isso a tela
  *   avisa "Esqueça o PIN antigo" e o ID-057 recusa gravar quando os registros existentes não abrem com o M aberto.
- * - Administração exige PIN de 10 dígitos ou mais (`checkAdminPin`): quem a tem manda no cofre.
+ * - Administração exige senha de 12 caracteres ou mais (`checkAdminPin`, regra em `domain/password.ts`): quem a tem manda no cofre.
  *   EXCEÇÃO PROVISÓRIA (ID-057): a fechadura nº 0, o PIN compartilhado da portaria que vem da migração, nasce como
- *   administração com a regra do PIN comum (6 dígitos ou mais; a camada db ainda exige 8+ com sync). Hoje todos que sabem o
+ *   administração com a regra da senha comum (8 caracteres ou mais, 10 se for só números); só a migração aceita o PIN numérico de hoje. Hoje todos que sabem o
  *   PIN compartilhado já mandam no cofre, então isso não piora nada. Vale SÓ para o nº 0; `grantAdmin` e `addLock` recusam o
  *   nº 0 (ele é de administração de nascença e, depois de sair, não volta).
  *   INVARIANTE (signHeader e isVaultHeaderV4): enquanto a fechadura 0 for de administração, ela é a ÚNICA fechadura. Assim o
@@ -89,7 +89,6 @@ const CURVE = { name: 'ECDH', namedCurve: 'P-256' } as const;
 const SIGN_CURVE = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const SIGN_ALG = { name: 'ECDSA', hash: 'SHA-256' } as const;
 export const MAX_EPOCH = 0xffffffff;
-const ADMIN_PIN_MIN_LENGTH = 10;
 const MAX_BASE_EPOCH = 1_000_000;
 const SHARED_LOCK_NUMBER = 0;
 const HEADER_KEYS = ['epoch', 'keyId', 'locks', 'signature', 'verifier', 'version'];
@@ -169,18 +168,23 @@ function checkNumber(n: number): void {
   if (!isNumber(n)) throw new UserError(`O número vai de ${LOCK_NUMBER_MIN} a ${LOCK_NUMBER_MAX}.`);
 }
 
+/** Senha comum (R4, `domain/password.ts`): 8+ (10+ se só números). */
 function checkPin(pin: string): void {
-  const problem = validateNewPin(pin);
+  const problem = validateNewPassword(pin, { admin: false });
   if (problem) throw new UserError(problem);
 }
 
 /**
- * Fechadura de administração: PIN de 10 dígitos ou mais (além das regras do PIN comum).
- * Exceção provisória, SÓ para o nº 0 (PIN compartilhado que vem da migração): vale a regra do PIN comum.
+ * Fechadura de administração: senha de 12 caracteres ou mais (além das regras da senha comum).
+ * Exceção provisória, SÓ para o nº 0 (senha compartilhada que vem da migração): vale a regra da senha comum.
  */
 function checkAdminPin(pin: string, number: number): void {
-  checkPin(pin);
-  if (number !== SHARED_LOCK_NUMBER && pin.length < ADMIN_PIN_MIN_LENGTH) throw new UserError(`PIN de administração: no mínimo ${ADMIN_PIN_MIN_LENGTH} dígitos.`);
+  if (number === SHARED_LOCK_NUMBER) {
+    checkPin(pin);
+    return;
+  }
+  const problem = validateNewPassword(pin, { admin: true });
+  if (problem) throw new UserError(problem);
 }
 
 /** Epoch de partida de um cofre novo: inteiro de 0 a 1.000.000 (erro de programação, não de usuário). */
@@ -458,9 +462,18 @@ async function buildVault(number: number, pin: string, m: Bytes, baseEpoch = 0):
   return { header: await signHeader({ version: 4, epoch: baseEpoch, locks: [lock], keyId: keys.keyId, verifier }, signing.privateKey), keys };
 }
 
-/** Formato mínimo de um PIN que já abriu um cofre anterior (só dígitos, 6+). Conferido ANTES de qualquer PBKDF2 na migração. */
+/** Formato mínimo de um PIN que já abriu um cofre anterior (só dígitos, 6+). Origem v1/v2. */
 export function existingPinFormatOk(pin: string): boolean {
   return /^[0-9]+$/.test(pin) && pin.length >= PIN_MIN_LENGTH;
+}
+
+/**
+ * Formato mínimo do segredo que já abriu um cofre anterior, SEM regra de senha fácil: PIN de dígitos (6+, como antes) ou
+ * senha bem formada (`existingPasswordFormatOk`; na migração, 8+ se não for só dígitos). Conferido ANTES de qualquer PBKDF2.
+ */
+export function existingSecretFormatOk(secret: string, minPasswordLength = 1): boolean {
+  if (/^[0-9]+$/.test(secret)) return existingPinFormatOk(secret);
+  return existingPasswordFormatOk(secret) && passwordLength(secret) >= minPasswordLength;
 }
 
 /**
@@ -470,7 +483,7 @@ export function existingPinFormatOk(pin: string): boolean {
  * - `baseEpoch`: epoch de partida (o cabeçalho nasce em `baseEpoch + 1`). Cofre novo passa a maior epoch já vista neste aparelho (marcador), para
  *   nunca ficar atrás dele (R15).
  * - `existingPin`: SÓ na migração e na restauração em aparelho vazio (o PIN já abriu o cofre anterior). Não aplica as
- *   regras de PIN novo, mas exige só dígitos e 6 ou mais.
+ *   regras de senha nova, mas exige PIN de 6 dígitos ou mais, ou senha bem formada (`existingPasswordFormatOk`).
  */
 export async function createSharedLockVault(
   pin: string,
@@ -478,7 +491,7 @@ export async function createSharedLockVault(
 ): Promise<{ header: VaultHeaderV4; keys: Required<VaultKeys>; keyId: Bytes }> {
   if (options.existingPin) {
     // O PIN já abriu o cofre anterior (migração, restauração em aparelho vazio): sem as regras de PIN novo, só o formato mínimo.
-    if (!existingPinFormatOk(pin)) throw new UserError('O PIN precisa ter só dígitos, no mínimo 6.');
+    if (!existingSecretFormatOk(pin)) throw new UserError('Senha ou PIN com formato inválido.');
   } else checkAdminPin(pin, SHARED_LOCK_NUMBER);
   if (options.m !== undefined && options.m.length !== MASTER_BYTES) throw new Error('M precisa de 32 bytes');
   const m = options.m ?? randomBytes(MASTER_BYTES);
@@ -636,7 +649,7 @@ export async function changeLockPin(header: VaultHeaderV4, admin: AdminAccess, n
 /** O administrador troca o próprio PIN (confere o atual) e assina a troca. Duas derivações (a do PIN atual e a do novo). */
 export async function changeAdminPin(header: VaultHeaderV4, number: number, currentPin: string, newPin: string): Promise<VaultHeaderV4> {
   checkAdminPin(newPin, number);
-  if (newPin === currentPin) throw new UserError('O PIN novo precisa ser diferente do atual.');
+  if (samePassword(newPin, currentPin)) throw new UserError('A senha nova precisa ser diferente da atual.');
   const admin = await openAdminInternal(header, number, currentPin, true);
   try {
     const lock = await makeLock(admin.m, header.keyId, number, newPin, admin.anchorRaw, admin.signingKey);
@@ -727,11 +740,11 @@ export async function promoteFromShared(
     throw new UserError(`O número do síndico vai de 1 a ${LOCK_NUMBER_MAX}.`);
   }
   checkAdminPin(sindico.pin, sindico.number);
-  if (sindico.pin === sharedCurrentPin) throw new UserError('O PIN do síndico precisa ser diferente do PIN da portaria.');
+  if (samePassword(sindico.pin, sharedCurrentPin)) throw new UserError('A senha do síndico precisa ser diferente da senha da portaria.');
   if (shared) {
     checkPin(shared.newPin);
-    if (shared.newPin === sharedCurrentPin) throw new UserError('O PIN novo da portaria precisa ser diferente do atual.');
-    if (shared.newPin === sindico.pin) throw new UserError('O PIN da portaria precisa ser diferente do PIN do síndico.');
+    if (samePassword(shared.newPin, sharedCurrentPin)) throw new UserError('A senha nova da portaria precisa ser diferente da atual.');
+    if (samePassword(shared.newPin, sindico.pin)) throw new UserError('A senha da portaria precisa ser diferente da senha do síndico.');
   }
   await authorize(header, admin0);
   const only = header.locks[0];
@@ -816,7 +829,7 @@ export async function rotateAdminKey(
   for (const p of pins) {
     const old = header.locks.find((l) => l.number === p.number);
     if (!old) throw new UserError('Fechadura não encontrada.');
-    if (p.newPin === p.currentPin) throw new UserError('O PIN novo precisa ser diferente do atual.');
+    if (samePassword(p.newPin, p.currentPin)) throw new UserError('A senha nova precisa ser diferente da atual.');
     if (old.wrappedSigning) checkAdminPin(p.newPin, p.number);
     else checkPin(p.newPin);
   }

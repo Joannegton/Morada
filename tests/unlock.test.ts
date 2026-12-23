@@ -24,7 +24,7 @@ describe('usuário digitado no login', () => {
     for (const bad of ['', 'ab', 'admin', 'sindico', '1abc', 'a b c', 'maria 12345678']) expect(parseLoginUsername(bad)).toBeNull();
   });
   it('mensagens não dizem qual dos dois errou', () => {
-    expect(unlockErrorText({ showUsername: false })).toBe('PIN incorreto.');
+    expect(unlockErrorText({ showUsername: false })).toBe('Senha incorreta.');
     expect(unlockErrorText({ showUsername: true })).toBe('Usuário ou senha incorretos.');
   });
   it('navegação depois do desbloqueio', () => {
@@ -37,7 +37,7 @@ describe('usuário digitado no login', () => {
 
 describe('número inexistente', () => {
   it('faz uma derivação de PBKDF2, igual ao PIN errado, e só então recusa', async () => {
-    const pin = '482915';
+    const pin = 'girassol azul 42';
     const { header } = await createSharedLockVault(pin);
     const derive = vi.spyOn(crypto.subtle, 'deriveKey');
     try {

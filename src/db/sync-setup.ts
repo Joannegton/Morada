@@ -127,7 +127,7 @@ export async function activateSync(session: Session, deps: SetupDeps, args: { co
   let cred: { token: string; tokenHash: string; keyId: string };
   if (stored && stored.code === code && stored.keyId === toBase64Url(session.syncKeys().keyId)) {
     const check = await session.checkPin(args.pin);
-    if (!check.ok) throw new UserError('PIN incorreto.');
+    if (!check.ok) throw new UserError('Senha incorreta.');
     cred = stored;
   } else {
     await session.renewLocalMaster(args.pin); // confere o PIN; nada de M antigo no condomínio
@@ -228,7 +228,7 @@ export async function leaveSync(session: Session, deps: SetupDeps, args: { pin: 
   // Com troca de chave pendente, sair daqui tiraria M′ e o aparelho do servidor de uma vez: só "Sair só neste aparelho", com aviso.
   if (await session.hasPendingRotation()) throw new UserError(ROTATION_BLOCKS_TEXT);
   const check = await session.checkPin(args.pin);
-  if (!check.ok) throw new UserError('PIN incorreto.');
+  if (!check.ok) throw new UserError('Senha incorreta.');
   const cfg = await session.runSync((h) => readSyncConfig(h.db, h.dataKey));
   if (!cfg) throw new UserError('A sincronização não está ligada.');
   try {
@@ -260,7 +260,7 @@ export async function leaveSync(session: Session, deps: SetupDeps, args: { pin: 
  */
 export async function leaveSyncLocalOnly(session: Session, args: { pin: string; discardRotation?: { seen: PendingSeen | null } }): Promise<{ renewal: RenewalResult }> {
   const check = await session.checkPin(args.pin);
-  if (!check.ok) throw new UserError('PIN incorreto.');
+  if (!check.ok) throw new UserError('Senha incorreta.');
   // Com troca de chave pendente M′ se perde ao sair: só com o aceite explícito (a tela mostra o aviso).
   if (args.discardRotation === undefined && (await session.hasPendingRotation())) throw new UserError(`Há uma troca de chave em andamento. ${ROTATION_LEAVE_TEXT} Confirme para sair mesmo assim.`);
   const cfg = await session.runSync((h) => readSyncConfig(h.db, h.dataKey));

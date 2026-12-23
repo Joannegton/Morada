@@ -64,7 +64,7 @@ export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validat
       }
     } catch (e) {
       if (selfChecking && e instanceof WrongPinError) {
-        setError('PIN incorreto.');
+        setError('Senha incorreta.');
         session.lockedUntil().then(setWaitUntil, () => {});
         return;
       }
@@ -78,7 +78,7 @@ export function ConfirmWithPin({ session, label, ariaLabel, onConfirmed, validat
 
   return (
     <form class="stack" onSubmit={(e) => e.preventDefault()}>
-      <PinField value={pin} onInput={setPin} placeholder="PIN atual" ariaLabel={ariaLabel} />
+      <PinField value={pin} onInput={setPin} placeholder="Senha atual" ariaLabel={ariaLabel} />
       {hint?.(pin) && <p class="warning">{hint(pin)}</p>}
       {error && (
         <p class="error" role="alert">

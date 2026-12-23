@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { Db } from '../../db/database';
 import type { Session } from '../../db/session';
 import type { SyncController } from '../../db/sync-controller';
-import { validateNewPin } from '../../crypto/vault';
+import { validateNewPassword } from '../../domain/password';
 import { syncPinProblem } from '../../domain/sync-pin';
 import { toCsv } from '../../domain/csv';
 import { shortPinBackupWarning } from '../../domain/restore-warning';
@@ -13,7 +13,7 @@ import { ContactsCard } from '../components/ContactsCard';
 import { StaffCard } from '../components/StaffCard';
 import { SyncCard } from '../components/SyncCard';
 import { UnitListCard } from '../components/UnitListCard';
-import { PinField } from '../components/PinField';
+import { PasswordField } from '../components/LoginFields';
 import { RenewalCard } from '../components/RenewalCard';
 import { MonthlyReportCard } from '../components/MonthlyReportCard';
 import { RepairCard } from '../components/RepairCard';
@@ -81,8 +81,8 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
     if (m > 0) notify(`${m} pessoas da equipe ilegíveis foram descartadas.`, 'error');
     notify(
       n > 0
-        ? `PIN alterado. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
-        : 'PIN alterado. Backups antigos continuam abrindo com o PIN antigo, mas não leem dados novos.',
+        ? `Senha alterada. ${n} telefone(s) ilegível(is) foi(ram) removido(s).`
+        : 'Senha alterada. Backups antigos continuam abrindo com a senha antiga, mas não leem dados novos.',
     );
   };
 
@@ -173,7 +173,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
         <ConfirmWithPin
           session={session}
           label="Baixar planilha (Excel / CSV)"
-          ariaLabel="PIN atual para baixar a planilha"
+          ariaLabel="Senha atual para baixar a planilha"
           buttonClass="btn btn--primary"
           onConfirmed={exportCsv}
         />
@@ -192,7 +192,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
         <ConfirmWithPin
           session={session}
           label="Baixar backup"
-          ariaLabel="PIN atual para baixar o backup"
+          ariaLabel="Senha atual para baixar o backup"
           selfChecking
           hint={shortPinBackupWarning}
           onConfirmed={async (pin) => {
@@ -241,17 +241,18 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
       </div>
 
       <div class="card stack">
-        <h3>Trocar PIN</h3>
-        <PinField value={newPin} onInput={setNewPin} placeholder="Novo PIN" ariaLabel="Novo PIN" isNew />
-        <PinField value={newPin2} onInput={setNewPin2} placeholder="Repita o novo PIN" ariaLabel="Repita o novo PIN" isNew />
+        <h3>Trocar senha</h3>
+        <p class="muted" id="rule-hint">{session.lockNumber !== 0 ? 'Mínimo de 12 caracteres (administração). Evite datas e sequências.' : 'Mínimo de 8 caracteres (10 se for só números). Evite datas e sequências.'}</p>
+        <PasswordField label="Nova senha" value={newPin} onInput={setNewPin} describedBy="rule-hint" enterKeyHint="next" />
+        <PasswordField label="Repita a nova senha" value={newPin2} onInput={setNewPin2} describedBy="rule-hint" enterKeyHint="next" />
         <ConfirmWithPin
           session={session}
-          label="Trocar PIN"
-          ariaLabel="PIN atual para trocar o PIN"
+          label="Trocar senha"
+          ariaLabel="Senha atual para trocar a senha"
           disabled={!newPin || !newPin2}
           selfChecking
           validate={() =>
-            validateNewPin(newPin) ?? (session.syncEnabled ? syncPinProblem(newPin) : null) ?? (newPin !== newPin2 ? 'Os PINs não conferem.' : null)
+            validateNewPassword(newPin, { admin: session.lockNumber !== 0 }) ?? (session.syncEnabled ? syncPinProblem(newPin) : null) ?? (newPin !== newPin2 ? 'As senhas não conferem.' : null)
           }
           onConfirmed={changePin}
         />
@@ -269,7 +270,7 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
         <ConfirmWithPin
           session={session}
           label="Apagar tudo"
-          ariaLabel="PIN atual para apagar tudo"
+          ariaLabel="Senha atual para apagar tudo"
           buttonClass="btn btn--danger"
           disabled={wipeText !== 'APAGAR'}
           onConfirmed={async () => {

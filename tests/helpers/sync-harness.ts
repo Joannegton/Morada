@@ -15,8 +15,8 @@ import { createSyncTransport, type SyncTransport } from '../../src/db/sync-trans
 import { createFakeSyncServer, type FakeSyncServer } from './fake-sync-server';
 import { validSyncConfig } from './sync-config';
 
-/** PIN de 8 dígitos: o mínimo para sincronizar. */
-export const SYNC_PIN = '48291573';
+/** senha de 8+ caracteres: o mínimo para sincronizar. */
+export const SYNC_PIN = 'tomate verde 4829';
 export const C = passthroughCoordinator;
 let dbCount = 0;
 
@@ -62,7 +62,7 @@ function wire(db: Db, session: Session, server: FakeSyncServer): TestDevice {
   return { db, session, engine, transport, deps: { transport, origin: server.origin, now: () => clock.now }, clock, server };
 }
 
-/** Aparelho novo com cofre v2 (o formato antigo, anterior ao ID-057d) e PIN de 8 dígitos, ainda sem sincronização. */
+/** Aparelho novo com cofre v2 (o formato antigo, anterior ao ID-057d) e senha de 8+ caracteres, ainda sem sincronização. */
 export async function newDeviceV2(server: FakeSyncServer): Promise<TestDevice> {
   const db = await openDatabase(`sync-${++dbCount}`);
   const keys = await initializeVaultV2(db, SYNC_PIN, C);
@@ -71,7 +71,7 @@ export async function newDeviceV2(server: FakeSyncServer): Promise<TestDevice> {
   return wire(db, session, server);
 }
 
-/** Aparelho novo com cofre v4 (fechadura 0 com o PIN de 8 dígitos), ainda sem sincronização: o que o app cria hoje. */
+/** Aparelho novo com cofre v4 (fechadura 0 com o senha de 8+ caracteres), ainda sem sincronização: o que o app cria hoje. */
 export async function newDevice(server: FakeSyncServer): Promise<TestDevice> {
   const db = await openDatabase(`sync-${++dbCount}`);
   const keys = await initializeVault(db, SYNC_PIN, C);

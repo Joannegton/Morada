@@ -39,7 +39,7 @@ export const PIN_WAIT_FAILURES = 5;
 
 /** Nunca diz qual dos dois errou (usuário ou senha). O contador de espera fica só no botão. */
 export function unlockErrorText(form: UnlockForm): string {
-  return form.showUsername ? 'Usuário ou senha incorretos.' : 'PIN incorreto.';
+  return form.showUsername ? 'Usuário ou senha incorretos.' : 'Senha incorreta.';
 }
 
 /** Depois do desbloqueio: fechadura pessoal (staff conhecido) pula "Quem está no turno?". */

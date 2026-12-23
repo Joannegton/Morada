@@ -7,7 +7,8 @@ import { initializeVault, type Session } from '../../db/session';
 import { readStoredHeader } from '../../db/vault-header';
 import { activeStaff, ROLE_LABEL, type StaffRecord } from '../../domain/staff';
 import { buildSyncOrigin } from '../../db/sync-transport';
-import { validateNewPin, WrongPinError, type VaultKeys } from '../../crypto/vault';
+import { WrongPinError, type VaultKeys } from '../../crypto/vault';
+import { validateNewPassword } from '../../domain/password';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
@@ -27,14 +28,15 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   const [pin2, setPin2] = useState('');
   const [restoring, setRestoring] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [setupError, setSetupError] = useState('');
 
   if (restoring) return <Restore db={db} onKey={onKey} onCancel={() => setRestoring(false)} device="empty" />;
   if (joining) return <Join db={db} onKey={onKey} onCancel={() => setJoining(false)} />;
 
   const create = async () => {
-    const problem = validateNewPin(pin);
-    if (problem) throw new UserError(problem);
-    if (pin !== pin2) throw new UserError('Os PINs não conferem.');
+    const problem = validateNewPassword(pin, { admin: false }) ?? (pin !== pin2 ? 'As senhas não conferem.' : null);
+    setSetupError(problem ?? '');
+    if (problem) return;
     await navigator.storage?.persist?.().catch(() => false);
     await onKey(await initializeVault(db, pin));
   };
@@ -42,14 +44,20 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   return (
     <main class="auth">
       <h1>Portaria Encomendas</h1>
-      <p>Crie um PIN de 6 dígitos ou mais. Ele protege as encomendas e assinaturas guardadas neste aparelho.</p>
+      <p>Crie a senha da portaria: 8 caracteres ou mais (10 se for só números). Ela protege as encomendas e assinaturas guardadas neste aparelho.</p>
       <p class="warning">
-        Se o PIN for esquecido, os dados <strong>não podem ser recuperados</strong>. Anote em local seguro e faça
+        Se a senha for esquecida, os dados <strong>não podem ser recuperados</strong>. Anote em local seguro e faça
         backups.
       </p>
       <form class="stack" onSubmit={(e) => e.preventDefault()}>
-        <PinField value={pin} onInput={setPin} placeholder="Novo PIN" isNew autoFocus />
-        <PinField value={pin2} onInput={setPin2} placeholder="Repita o PIN" isNew />
+        <PasswordField label="Senha da portaria" value={pin} onInput={(v) => { setPin(v); setSetupError(''); }} enterKeyHint="next" autoFocus invalid={!!setupError} describedBy={setupError ? 'setup-error' : undefined} />
+        <PasswordField label="Repita a senha" value={pin2} onInput={(v) => { setPin2(v); setSetupError(''); }} invalid={!!setupError} describedBy={setupError ? 'setup-error' : undefined} />
+        <p class="muted">{SAVE_PASSWORD_HINT}</p>
+        {setupError && (
+          <p class="error" role="alert" id="setup-error">
+            {setupError}
+          </p>
+        )}
         <AsyncButton type="submit" class="btn btn--primary" onClick={create} disabled={!pin || !pin2}>
           Começar
         </AsyncButton>
@@ -150,7 +158,7 @@ export function Unlock({
     onWiped();
   };
 
-  const toggleLabel = tampered ? (tampered.kind === 'newer' ? 'Mais opções' : 'Apagar tudo e recomeçar…') : 'Esqueci o PIN';
+  const toggleLabel = tampered ? (tampered.kind === 'newer' ? 'Mais opções' : 'Apagar tudo e recomeçar…') : 'Esqueci a senha';
 
   return (
     <main class="auth">
@@ -186,8 +194,9 @@ export function Unlock({
             (form.showUsername ? (
               <PasswordField label="Senha" value={pin} onInput={onPinInput} inputRef={pinRef} invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
             ) : (
-              <PinField value={pin} onInput={onPinInput} placeholder="PIN" ariaLabel="PIN" inputRef={pinRef} enterKeyHint="go" invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
+              <PasswordField label="Senha da portaria" value={pin} onInput={onPinInput} inputRef={pinRef} invalid={!!error} describedBy={error ? 'unlock-error' : undefined} />
             ))}
+          {ready && !form.showUsername && <p class="muted">Se você usava PIN de números, ele continua valendo.</p>}
           <p class="muted">{SAVE_PASSWORD_HINT}</p>
           {error && (
             <p class="error" role="alert" id="unlock-error">
@@ -209,8 +218,8 @@ export function Unlock({
           {!tampered && (
             <p>
               {device === 'locked-v4'
-                ? 'Sem o PIN não há como abrir os dados (essa é a proteção). Para restaurar um backup aqui é preciso o PIN atual do aparelho. Sem ele, apague tudo e restaure o backup no aparelho vazio.'
-                : 'Sem o PIN não há como abrir os dados (essa é a proteção). Você pode restaurar um backup (com o PIN da época dele) ou apagar tudo e começar do zero.'}
+                ? 'Sem a senha não há como abrir os dados (essa é a proteção). Para restaurar um backup aqui é preciso a senha atual do aparelho. Sem ela, apague tudo e restaure o backup no aparelho vazio.'
+                : 'Sem a senha não há como abrir os dados (essa é a proteção). Você pode restaurar um backup (com a senha da época dele) ou apagar tudo e começar do zero.'}
             </p>
           )}
           {!tampered && device !== null && (
@@ -278,7 +287,7 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
   const [deviceUser, setDeviceUser] = useState('');
   const [unsent, setUnsent] = useState(0);
   const passRef = useRef<HTMLInputElement>(null);
-  const deviceWrongText = withUsername ? 'Usuário ou senha do aparelho incorretos. Confira e tente de novo.' : 'PIN atual do aparelho incorreto. Confira e tente de novo.';
+  const deviceWrongText = withUsername ? 'Usuário ou senha do aparelho incorretos. Confira e tente de novo.' : 'Senha atual do aparelho incorreta. Confira e tente de novo.';
   const deviceInvalid = device === 'locked-v4' && error === deviceWrongText;
   const deviceDescribedBy = deviceInvalid ? 'restore-error' : undefined;
 
@@ -309,8 +318,8 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
       // No cofre v4 o PIN do backup errado tem erro próprio; WrongPinError é o PIN atual do aparelho (já contado).
       // Cofre alterado ou rebaixado: tela de cofre alterado (via `handleError`), nunca "PIN incorreto".
       if (tamperedInfo(e)) return void handleError(e);
-      if (e instanceof WrongBackupPinError) return setError('PIN do backup incorreto. Confira e tente de novo.');
-      if (e instanceof WrongPinError) return setError(device === 'locked-v4' ? deviceWrongText : 'PIN incorreto para este backup.');
+      if (e instanceof WrongBackupPinError) return setError('Senha do backup incorreta. Confira e tente de novo.');
+      if (e instanceof WrongPinError) return setError(device === 'locked-v4' ? deviceWrongText : 'Senha incorreta para este backup.');
       if (e instanceof UserError) return setError(e.message);
       if (e instanceof DOMException && e.name === 'QuotaExceededError') {
         return setError('Sem espaço no aparelho. Libere espaço e tente de novo.');
@@ -324,7 +333,7 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
       await onKey(key);
     } catch (e) {
       console.error(e instanceof Error ? e.name : typeof e);
-      setError('Backup restaurado, mas não foi possível entrar. Feche e abra o app e use o PIN do backup.');
+      setError('Backup restaurado, mas não foi possível entrar. Feche e abra o app e use a senha do backup.');
     }
   };
 
@@ -349,7 +358,7 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
               <p class="muted">
                 {withUsername
                   ? 'Para restaurar aqui, digite o usuário e a senha de administração deste aparelho. Sem eles, apague tudo e restaure o backup no aparelho vazio.'
-                  : 'Para restaurar aqui, digite o PIN atual do aparelho. Sem ele, apague tudo e restaure o backup no aparelho vazio.'}
+                  : 'Para restaurar aqui, digite a senha atual do aparelho. Sem ela, apague tudo e restaure o backup no aparelho vazio.'}
               </p>
               {withUsername ? (
                 <>
@@ -357,11 +366,11 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
                   <PasswordField label="Senha atual do aparelho" value={devicePin} onInput={setDevicePin} inputRef={passRef} enterKeyHint="next" invalid={deviceInvalid} describedBy={deviceDescribedBy} />
                 </>
               ) : (
-                <PinField value={devicePin} onInput={setDevicePin} placeholder="PIN atual do aparelho" ariaLabel="PIN atual do aparelho" autoComplete="off" />
+                <PinField value={devicePin} onInput={setDevicePin} placeholder="Senha atual do aparelho" ariaLabel="Senha atual do aparelho" autoComplete="off" />
               )}
             </>
           )}
-          <PinField value={pin} onInput={setPin} placeholder="PIN do backup" ariaLabel="PIN do backup" autoComplete="off" />
+          <PinField value={pin} onInput={setPin} placeholder="Senha do backup (ou PIN antigo)" ariaLabel="Senha do backup (ou PIN antigo)" autoComplete="off" />
           <AsyncButton type="submit" class="btn btn--primary" onClick={restore} disabled={!pin || (device === 'locked-v4' && (!devicePin || (withUsername && !deviceUser.trim())))}>
             Restaurar
           </AsyncButton>

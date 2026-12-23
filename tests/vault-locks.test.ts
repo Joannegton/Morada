@@ -22,11 +22,11 @@ import {
 import { decryptJson, deriveKek, encryptJson, randomBytes, WrongPinError } from '../src/crypto/vault';
 import { UserError, VaultTamperedError } from '../src/errors';
 
-const PIN_A = '4829153076';
-const PIN_B = '7301642859';
-const PIN_C = '9153728460';
-const PIN_D = '2618473950';
-const PIN_E = '5047291863';
+const PIN_A = 'ponte de vidro 4829';
+const PIN_B = 'sol de inverno 7301';
+const PIN_C = 'chuva 9153728460';
+const PIN_D = 'chuva 2618473950';
+const PIN_E = 'chuva 5047291863';
 
 // Poucas iterações só aqui; o cabeçalho continua dizendo 600 mil (produção).
 const originalDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
@@ -302,30 +302,30 @@ describe('cofre com várias fechaduras', () => {
     }
   });
 
-  it('administração exige PIN de 10 dígitos ou mais (exceto a fechadura 0, provisória)', async () => {
-    await expect(createLockedVault(5, '482915')).rejects.toBeInstanceOf(UserError);
-    await expect(createLockedVault(5, '482915307')).rejects.toBeInstanceOf(UserError);
+  it('administração exige senha de 12 caracteres ou mais (exceto a fechadura 0, provisória)', async () => {
+    await expect(createLockedVault(5, 'rio azul 7')).rejects.toBeInstanceOf(UserError);
+    await expect(createLockedVault(5, '4829153076')).rejects.toBeInstanceOf(UserError);
     const { header } = await threeLocks();
-    await expect(grantAdmin(header, 1, PIN_A, 7, '730164')).rejects.toBeInstanceOf(UserError);
-    // Fechadura comum continua com 6 dígitos.
+    await expect(grantAdmin(header, 1, PIN_A, 7, 'rio azul 7')).rejects.toBeInstanceOf(UserError);
+    // Fechadura comum continua com 8 caracteres.
     const admin = await openAdminLock(header, 1, PIN_A);
     try {
-      await addLock(header, admin, 9, '730164');
+      await addLock(header, admin, 9, 'lua cheia 7301');
     } finally {
       closeAdmin(admin);
     }
   });
 
-  it('exceção da fechadura 0: administração com PIN comum (6 dígitos), só para o nº 0', async () => {
-    const { header } = await createSharedLockVault('482915');
-    await expect(openVaultLock(header, 0, '482915')).resolves.toBeDefined();
+  it('exceção da fechadura 0: administração com senha comum (8+), só para o nº 0', async () => {
+    const { header } = await createSharedLockVault('girassol azul 42');
+    await expect(openVaultLock(header, 0, 'girassol azul 42')).resolves.toBeDefined();
     // changeAdminPin(0) com 6 dígitos funciona; o PIN comum ainda passa pelas regras de PIN (validateNewPin).
-    const changed = await changeAdminPin(header, 0, '482915', '730164');
-    await expect(openVaultLock(changed, 0, '730164')).resolves.toBeDefined();
-    await expect(changeAdminPin(header, 0, '482915', '12345')).rejects.toBeInstanceOf(UserError);
-    // Outro número de administração: 10 dígitos.
+    const changed = await changeAdminPin(header, 0, 'girassol azul 42', 'lua cheia 7301');
+    await expect(openVaultLock(changed, 0, 'lua cheia 7301')).resolves.toBeDefined();
+    await expect(changeAdminPin(header, 0, 'girassol azul 42', '12345')).rejects.toBeInstanceOf(UserError);
+    // Outro número de administração: 12 caracteres.
     const other = await createLockedVault(5, PIN_A);
-    await expect(changeAdminPin(other.header, 5, PIN_A, '730164')).rejects.toBeInstanceOf(UserError);
+    await expect(changeAdminPin(other.header, 5, PIN_A, 'rio azul 7')).rejects.toBeInstanceOf(UserError);
     await expect(changeAdminPin(other.header, 5, PIN_A, PIN_B)).resolves.toBeDefined();
   });
 
@@ -333,12 +333,12 @@ describe('cofre com várias fechaduras', () => {
     const { header } = await createLockedVault(5, PIN_A);
     await expect(grantAdmin(header, 5, PIN_A, 0, PIN_C)).rejects.toBeInstanceOf(UserError);
     await withAdmin(header, 5, PIN_A, async (admin) => {
-      await expect(addLock(header, admin, 0, '730164')).rejects.toBeInstanceOf(UserError);
+      await expect(addLock(header, admin, 0, 'lua cheia 7301')).rejects.toBeInstanceOf(UserError);
     });
     // Invariante: com a fechadura 0 de administração, nenhuma outra fechadura nasce.
-    const shared = await createSharedLockVault('482915');
-    await withAdmin(shared.header, 0, '482915', async (admin) => {
-      await expect(addLock(shared.header, admin, 7, '730164')).rejects.toBeInstanceOf(UserError);
+    const shared = await createSharedLockVault('girassol azul 42');
+    await withAdmin(shared.header, 0, 'girassol azul 42', async (admin) => {
+      await expect(addLock(shared.header, admin, 7, 'lua cheia 7301')).rejects.toBeInstanceOf(UserError);
     });
     // E um cabeçalho com 0 administrador + outras fechaduras não passa no formato.
     const { header: three } = await threeLocks();
@@ -347,22 +347,22 @@ describe('cofre com várias fechaduras', () => {
     expect(isVaultHeaderV4(forged)).toBe(false);
   });
 
-  it('rotateAdminKey: PIN de 6 dígitos recusado no nº 1 e aceito no nº 0 (exceção provisória)', async () => {
+  it('rotateAdminKey: senha de 10 caracteres recusada no nº 1 e aceito no nº 0 (exceção provisória)', async () => {
     const { header } = await threeLocks();
     await withAdmin(header, 1, PIN_A, async (a) => {
-      await expect(rotateAdminKey(header, a, [{ number: 1, currentPin: PIN_A, newPin: '730164' }])).rejects.toBeInstanceOf(UserError);
+      await expect(rotateAdminKey(header, a, [{ number: 1, currentPin: PIN_A, newPin: 'rio azul 7' }])).rejects.toBeInstanceOf(UserError);
     });
-    const shared = await createSharedLockVault('482915');
-    await withAdmin(shared.header, 0, '482915', async (a) => {
-      const next = await rotateAdminKey(shared.header, a, [{ number: 0, currentPin: '482915', newPin: '730164' }]);
-      await expect(openVaultLock(next, 0, '730164')).resolves.toBeDefined();
+    const shared = await createSharedLockVault('girassol azul 42');
+    await withAdmin(shared.header, 0, 'girassol azul 42', async (a) => {
+      const next = await rotateAdminKey(shared.header, a, [{ number: 0, currentPin: 'girassol azul 42', newPin: 'lua cheia 7301' }]);
+      await expect(openVaultLock(next, 0, 'lua cheia 7301')).resolves.toBeDefined();
     });
   });
 
   it('createSharedLockVault: nº 0 com M dado, PIN existente sem regras novas', async () => {
-    const created = await createSharedLockVault('482915');
+    const created = await createSharedLockVault('girassol azul 42');
     expect(created.header.locks.map((l) => l.number)).toEqual([0]);
-    await expect(openVaultLock(created.header, 0, '482915')).resolves.toBeDefined();
+    await expect(openVaultLock(created.header, 0, 'girassol azul 42')).resolves.toBeDefined();
     await expect(createSharedLockVault('12345')).rejects.toBeInstanceOf(UserError);
 
     // Migração: mesmo M => mesmo keyId; PIN antigo (fora das regras novas) com existingPin.
@@ -370,7 +370,7 @@ describe('cofre com várias fechaduras', () => {
     const copy = new Uint8Array(m);
     const a = await createSharedLockVault('121212', { m, existingPin: true });
     expect(m).toEqual(copy); // não zera o M do chamador
-    const b = await createSharedLockVault('482915', { m });
+    const b = await createSharedLockVault('girassol azul 42', { m });
     expect(a.header.keyId).toEqual(b.header.keyId);
     expect(a.header.epoch).toBe(1);
     const keys = await openVaultLock(a.header, 0, '121212');
@@ -380,7 +380,7 @@ describe('cofre com várias fechaduras', () => {
     expect(bytes).toEqual(copy);
     bytes.fill(0);
     await expect(createSharedLockVault('', { existingPin: true })).rejects.toBeInstanceOf(UserError);
-    await expect(createSharedLockVault('482915', { m: new Uint8Array(8) })).rejects.toThrow();
+    await expect(createSharedLockVault('girassol azul 42', { m: new Uint8Array(8) })).rejects.toThrow();
   });
 
   it('assinatura low-s: toda assinatura sai normalizada e a de s alto é recusada', async () => {

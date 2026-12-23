@@ -10,9 +10,9 @@ import { initializeVault } from '../src/db/session';
 import { openVault } from '../src/crypto/vault';
 
 let n = 0;
-const PIN = '482915';
-const WRONG = '159357';
-const NEW_PIN = '730164';
+const PIN = 'girassol azul 42';
+const WRONG = 'cafe com leite 15';
+const NEW_PIN = 'lua cheia 7301';
 const T0 = 1_000_000;
 const input = { code: 'ML1', carrier: 'mercado_livre' as const, block: '', unit: '302', recipientName: 'Maria' };
 
@@ -122,8 +122,8 @@ describe('Session.checkPin', () => {
   it('após changePin, vale só o PIN novo', async () => {
     const { db, key } = await fresh();
     const session = await Session.open(db, key);
-    await session.changePin(PIN, NEW_PIN);
+    await session.changePin(PIN, (kind === 'v2' ? 'lua cheia 7301' : NEW_PIN));
     expect(await session.checkPin(PIN)).toMatchObject({ ok: false, reason: 'wrong' });
-    expect(await session.checkPin(NEW_PIN)).toEqual({ ok: true });
+    expect(await session.checkPin((kind === 'v2' ? 'lua cheia 7301' : NEW_PIN))).toEqual({ ok: true });
   }, 60_000);
 });

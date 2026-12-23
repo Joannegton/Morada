@@ -6,7 +6,7 @@ test.setTimeout(120_000);
 test('cabeçalho do cofre alterado: aviso para chamar o síndico, sem contar tentativa e sem pedir PIN', async ({ page }) => {
   await criarPinEOperador(page);
   await page.getByRole('button', { name: 'Bloquear', exact: true }).click();
-  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeVisible();
 
   // Altera 1 byte da assinatura do cabeçalho (a assinatura deixa de conferir; o app trata como cofre alterado).
   await page.evaluate(
@@ -33,10 +33,10 @@ test('cabeçalho do cofre alterado: aviso para chamar o síndico, sem contar ten
       }),
   );
 
-  await page.getByPlaceholder('PIN', { exact: true }).fill(PIN);
+  await page.getByPlaceholder('Senha da portaria').fill(PIN);
   await page.getByRole('button', { name: 'Entrar' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Chame o síndico' })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByPlaceholder('PIN', { exact: true })).toHaveCount(0);
+  await expect(page.getByPlaceholder('Senha da portaria')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Restaurar backup' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Apagar tudo e recomeçar' })).toBeVisible();
 

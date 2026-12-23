@@ -35,10 +35,10 @@ import { readAllMeta } from './helpers/raw-db';
 
 const C = passthroughCoordinator;
 const NOW = () => 1_000_000;
-const ZERO = '583907';
-const SIND = '4829153076';
-const BRUNO = '730164';
-const CARLA = '915372';
+const ZERO = 'chuva 583907';
+const SIND = 'ponte de vidro 4829';
+const BRUNO = 'lua cheia 7301';
+const CARLA = 'chuva 915372';
 let n = 0;
 
 // Poucas iterações só aqui; o cabeçalho continua dizendo 600 mil (produção).
@@ -79,7 +79,7 @@ interface Vault {
  * Cofre v4 com a 0 comum (senha ZERO), o síndico na 3 (SIND) e porteiros nas fechaduras 5 e 6, montado com as primitivas do
  * 058a e a equipe cifrada no banco. `index`: grava o índice como o app faz (a equipe com usuário).
  */
-const EXTRA_PINS = ['846205', '519384', '672913', '308571', '745129', '280946', '931057'];
+const EXTRA_PINS = ['chuva 846205', 'chuva 519384', 'chuva 672913', 'chuva 308571', 'chuva 745129', '280946', 'chuva 931057'];
 
 async function vault(opts: { index?: boolean; staff?: StaffRecord[]; pins?: Record<number, string>; extra?: number } = {}): Promise<Vault> {
   const db = await openDatabase(`login-${++n}`);
@@ -218,7 +218,7 @@ describe('modo degradado (índice ausente, ilegível ou apontando fechadura que 
   });
 
   it('duas fechaduras com a mesma senha: recusa identidade trocada', async () => {
-    const same = '846205';
+    const same = 'chuva 846205';
     const v = await vault({ index: false, pins: { 5: same, 6: same } });
     // Carla digita a senha que também abre a fechadura 5 (de Bruno): a 5 abre, mas o usuário não é o dela e a busca segue.
     const carla = await login(v, 'carla.dias', same);
@@ -231,7 +231,7 @@ describe('modo degradado (índice ausente, ilegível ou apontando fechadura que 
   });
 
   it('a identidade trocada (aberta mas de outro usuário) não zera o bloqueio', async () => {
-    const same = '846205';
+    const same = 'chuva 846205';
     const v = await vault({ index: false, pins: { 5: same, 6: same } });
     await login(v, 'fulano.tal', same);
     expect((await readLockout(v.db)).failures).toBe(3);
@@ -539,7 +539,7 @@ describe('índice fora de backup, restauração e rotinas de varredura', () => {
     const session = await Session.open(db, keys, C); // R8 estrito não tropeça no lixo
     expect(session.unreadableCount).toBe(0);
     expect((await scanUnreadable(db, keys.data)).length).toBe(0);
-    await session.changePin(ZERO, '9153728460'); // recifra tudo com M novo
+    await session.changePin(ZERO, 'chuva 9153728460'); // recifra tudo com M novo
     expect(await db.get('meta', LOGIN_INDEX_KEY)).toEqual(junk);
     session.dispose();
   });

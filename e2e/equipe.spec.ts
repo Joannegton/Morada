@@ -15,7 +15,7 @@ test('ID-055: cadastra a equipe em Ajustes (com PIN) e escolhe o nome na lista d
     await card.getByLabel('Nome').fill(nome!);
     await card.getByLabel('Papel').selectOption({ label: papel! });
     await card.getByLabel(/Número na portaria/).fill(numero!);
-    await card.getByLabel('PIN atual para salvar a equipe').fill(PIN);
+    await card.getByLabel('Senha atual para salvar a equipe').fill(PIN);
     await card.getByRole('button', { name: 'Salvar' }).click();
     await expect(card).toContainText(nome!);
   }
@@ -24,7 +24,7 @@ test('ID-055: cadastra a equipe em Ajustes (com PIN) e escolhe o nome na lista d
   await card.getByRole('button', { name: 'Adicionar pessoa' }).click();
   await card.getByLabel('Nome').fill('Caio');
   await card.getByLabel(/Número na portaria/).fill('2');
-  await card.getByLabel('PIN atual para salvar a equipe').fill(PIN);
+  await card.getByLabel('Senha atual para salvar a equipe').fill(PIN);
   await card.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByRole('status')).toContainText('número 2');
   await card.getByRole('button', { name: 'Cancelar' }).click();
@@ -49,7 +49,7 @@ test('ID-055: cadastra a equipe em Ajustes (com PIN) e escolhe o nome na lista d
   // remover a pessoa (com PIN) tira o nome da lista
   await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
   await page.getByRole('button', { name: 'Remover Ana Souza' }).click();
-  await page.getByLabel('PIN atual para remover Ana Souza').fill(PIN);
+  await page.getByLabel('Senha atual para remover Ana Souza').fill(PIN);
   await page.getByRole('group', { name: 'Confirmar remoção' }).getByRole('button', { name: 'Remover' }).click();
   await expect(page.getByTestId('equipe')).not.toContainText('Ana Souza');
 });
@@ -63,14 +63,14 @@ test('ID-058b: usuário opcional é mostrado normalizado, salvo e recusado se re
   await card.getByLabel('Nome').fill('Joana Dias');
   await card.getByLabel(/Usuário/).fill('João.Silva');
   await expect(card.getByTestId('usuario-normalizado')).toContainText('joao.silva');
-  await card.getByLabel('PIN atual para salvar a equipe').fill(PIN);
+  await card.getByLabel('Senha atual para salvar a equipe').fill(PIN);
   await card.getByRole('button', { name: 'Salvar' }).click();
   await expect(card).toContainText('joao.silva');
 
   await card.getByRole('button', { name: 'Adicionar pessoa' }).click();
   await card.getByLabel('Nome').fill('Outra Pessoa');
   await card.getByLabel(/Usuário/).fill('JOAO.silva');
-  await card.getByLabel('PIN atual para salvar a equipe').fill(PIN);
+  await card.getByLabel('Senha atual para salvar a equipe').fill(PIN);
   await card.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByRole('status')).toContainText('esse usuário');
 });

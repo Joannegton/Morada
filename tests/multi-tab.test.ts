@@ -21,8 +21,8 @@ import { UserError, VaultChangedError } from '../src/errors';
 
 let n = 0;
 const freshDb = () => openDatabase(`tabs-${++n}`);
-const PIN = '482915';
-const NEW_PIN = '730164';
+const PIN = 'girassol azul 42';
+const NEW_PIN = 'lua cheia 7301';
 const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
 const input = (code: string) => ({
   code,
@@ -439,7 +439,7 @@ describe('restauração, apagar tudo e configuração em outra aba', () => {
     const coord = memoryBus()();
     await initializeVault(db, PIN, coord);
     const first = await db.get('meta', 'vault');
-    await expect(initializeVault(db, NEW_PIN, coord)).rejects.toThrow('O app já foi configurado em outra janela.');
+    await expect(initializeVault(db, 'lua cheia 7301', coord)).rejects.toThrow('O app já foi configurado em outra janela.');
     expect(await db.get('meta', 'vault')).toEqual(first);
     expect((await attemptPin(db, PIN, Date.now, coord, { lock: 0 })).ok).toBe(true);
   });

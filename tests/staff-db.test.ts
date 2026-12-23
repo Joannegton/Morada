@@ -35,8 +35,8 @@ beforeAll(() => {
 afterAll(() => {
   crypto.subtle.deriveKey = originalDeriveKey;
 });
-const PIN = '482915';
-const OTHER = '730164';
+const PIN = 'girassol azul 42';
+const OTHER = 'lua cheia 7301';
 let n = 0;
 
 /**
@@ -91,8 +91,8 @@ describe('equipe cifrada', () => {
   it('sobrevive a trocar o PIN e a reabrir; apagar tudo esvazia', async () => {
     const { s, db } = await setup();
     await s.saveStaff(person('Ana', 1));
-    await s.changePin(PIN, '159357');
-    const again = await Session.open(db, await openKeys(db, '159357'), C);
+    await s.changePin(PIN, 'cafe com leite 15');
+    const again = await Session.open(db, await openKeys(db, 'cafe com leite 15'), C);
     expect(await again.listStaff()).toHaveLength(1);
     await again.wipe();
     expect(await db.count('staff')).toBe(0);
@@ -186,10 +186,10 @@ describe('equipe ilegível', () => {
     await db.put('staff', { id: '00000000-0000-4000-8000-0000000000aa', iv: new Uint8Array(12).fill(7), data: new Uint8Array(40).fill(9).buffer });
     const again = await Session.open(db, await openKeys(db, PIN), C);
     expect(again.unreadableCount).toBe(1);
-    const r = await again.changePin(PIN, '159357');
+    const r = await again.changePin(PIN, 'cafe com leite 15');
     expect(r).toEqual({ droppedContacts: 0, droppedStaff: 1 });
     expect(await db.count('staff')).toBe(2);
-    const final = await Session.open(db, await openKeys(db, '159357'), C);
+    const final = await Session.open(db, await openKeys(db, 'cafe com leite 15'), C);
     expect((await final.listStaff()).map((m) => m.name).sort()).toEqual(['Ana', 'Beto']);
   });
 });
@@ -255,10 +255,10 @@ describe('migração do banco v3 para v4', () => {
 
 // ---------- ID-058b: guardas da equipe no cofre v4 com várias fechaduras ----------
 describe('equipe: guardas de administração e fechaduras', () => {
-  const ADMIN = '4829153076'; // 10+ dígitos
-  const ADMIN2 = '7301642859';
-  const COMMON = '730164';
-  const SHARED = '159357';
+  const ADMIN = 'ponte de vidro 4829'; // 12+ caracteres
+  const ADMIN2 = 'sol de inverno 7301';
+  const COMMON = 'lua cheia 7301';
+  const SHARED = 'cafe com leite 15';
   const NOW = () => 1_000_000;
   const stamp = '2026-01-01T00:00:00.000Z';
 
@@ -279,7 +279,7 @@ describe('equipe: guardas de administração e fechaduras', () => {
       const base = await createSharedLockVault(SHARED);
       const a0 = await openAdminLock(base.header, 0, SHARED);
       try {
-        header = await promoteFromShared(base.header, a0, SHARED, { number: 1, pin: ADMIN }, { newPin: '519374' });
+        header = await promoteFromShared(base.header, a0, SHARED, { number: 1, pin: ADMIN }, { newPin: 'chuva 519374' });
       } finally {
         closeAdmin(a0);
       }
@@ -291,7 +291,7 @@ describe('equipe: guardas de administração e fechaduras', () => {
     const adm = await openAdminLock(header, 1, ADMIN);
     try {
       header = await addLock(header, adm, 7, COMMON);
-      if (opts.orphan) header = await addLock(header, adm, 20, '903517');
+      if (opts.orphan) header = await addLock(header, adm, 20, 'chuva 903517');
     } finally {
       closeAdmin(adm);
     }
@@ -401,7 +401,7 @@ describe('equipe: guardas de administração e fechaduras', () => {
 
   it('sessão da fechadura 0 com PINs pessoais: operador recusado e lista sem quem tem PIN', async () => {
     const { open } = await v4({ zero: true });
-    const shared = await open(0, '519374');
+    const shared = await open(0, 'chuva 519374');
     expect(shared.lockNumber).toBe(0);
     await expect(shared.setOperator('Beto Lima')).rejects.toThrow('Beto Lima tem PIN próprio.');
     await expect(shared.setOperator('  ana   SOUZA')).rejects.toThrow(/PIN próprio/);

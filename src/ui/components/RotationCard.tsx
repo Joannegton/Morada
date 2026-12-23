@@ -141,7 +141,7 @@ export function DiscardUnreadableRotation({ session, sync, onDiscarded }: { sess
       <ConfirmWithPin
         session={session}
         label="Descartar troca ilegível"
-        ariaLabel="PIN para descartar a troca ilegível"
+        ariaLabel="Senha para descartar a troca ilegível"
         selfChecking
         buttonClass="btn btn--danger"
         onConfirmed={async (pin) => {
@@ -204,11 +204,11 @@ export function RotationCard({
       <div class="card stack" data-testid="rotation-card">
         <h3>Trocar a chave do condomínio</h3>
         {applied && <p class="warning" data-testid="rotation-applied">Troca aplicada no servidor. Desbloqueie e conclua agora.</p>}
-        <p class="warning">Há uma troca de chave pendente. Digite o PIN para ver o código novo e concluir ou cancelar.</p>
+        <p class="warning">Há uma troca de chave pendente. Digite a senha para ver o código novo e concluir ou cancelar.</p>
         <ConfirmWithPin
           session={session}
           label="Retomar a troca"
-          ariaLabel="PIN para retomar a troca de chave"
+          ariaLabel="Senha para retomar a troca de chave"
           selfChecking
           buttonClass="btn btn--primary"
           onConfirmed={async (pin) => {
@@ -254,7 +254,7 @@ export function RotationCard({
       <ConfirmWithPin
         session={session}
         label="Trocar a chave"
-        ariaLabel="PIN para trocar a chave do condomínio"
+        ariaLabel="Senha para trocar a chave do condomínio"
         selfChecking
         buttonClass="btn btn--danger"
         validate={() => (current.trim() ? null : `Digite o ${proofLabel(hasCode ? 'recovery' : 'cli').toLowerCase()}.`)}

@@ -49,7 +49,7 @@ export function RenewalCard({ session }: { session: Session }) {
           <ConfirmWithPin
             session={session}
             label="Baixar cópia dos registros ilegíveis"
-            ariaLabel="PIN atual para baixar a cópia"
+            ariaLabel="Senha atual para baixar a cópia"
             onConfirmed={async () => {
               downloadBlob(await session.exportUnreadableCopy(), `registros-ilegiveis_${fileStamp()}.json`);
             }}
@@ -59,7 +59,7 @@ export function RenewalCard({ session }: { session: Session }) {
       <ConfirmWithPin
         session={session}
         label={broken ? 'Apagar ilegíveis e trocar a chave' : 'Trocar a chave agora'}
-        ariaLabel="PIN atual para trocar a chave"
+        ariaLabel="Senha atual para trocar a chave"
         buttonClass="btn btn--danger"
         selfChecking
         onConfirmed={run}

@@ -57,7 +57,7 @@ export function JoinReviewCard({ session, sync, review, onChanged }: { session: 
           <ConfirmWithPin
             session={session}
             label="Não enviar e sair"
-            ariaLabel="PIN para sair do condomínio"
+            ariaLabel="Senha para sair do condomínio"
             selfChecking={false}
             buttonClass="btn btn--danger"
             onConfirmed={async (pin) => {

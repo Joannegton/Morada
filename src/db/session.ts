@@ -38,6 +38,7 @@ import { normalizeContactEntries, parseContactRecord, pickLatestPerUnit, type Co
 import { normalizeStaffInput, staffConflict, type StaffInput, type StaffRecord } from '../domain/staff';
 import { canonicalJson } from '../domain/canonical';
 import { syncPinProblem } from '../domain/sync-pin';
+import { samePassword, validateNewPassword } from '../domain/password';
 import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
@@ -737,8 +738,10 @@ export class Session {
    */
   async changePin(currentPin: string, newPin: string): Promise<{ droppedContacts: number; droppedStaff: number }> {
     if (this.header.version === 4) return this.changePinV4(currentPin, newPin);
-    const invalid = validateNewPin(newPin);
+    // Cofre v2: a senha nova segue a regra de senha (o PIN antigo de 6 a 9 dígitos não vale mais como novo).
+    const invalid = validateNewPassword(newPin, { admin: false });
     if (invalid) throw new UserError(invalid);
+    if (samePassword(newPin, currentPin)) throw new UserError('A senha nova precisa ser diferente da atual.');
     const syncing = await this.syncActive();
     const tooShort = syncing ? syncPinProblem(newPin) : null;
     if (tooShort) throw new UserError(tooShort);
@@ -784,9 +787,9 @@ export class Session {
       throw new UserError('Para trocar o PIN, chame o síndico.');
     }
     if (!currentPin) throw new WrongPinError();
-    const invalid = validateNewPin(newPin);
+    const invalid = validateNewPassword(newPin, { admin: number !== 0 });
     if (invalid) throw new UserError(invalid);
-    if (newPin === currentPin) throw new UserError('O PIN novo precisa ser diferente do atual.');
+    if (samePassword(newPin, currentPin)) throw new UserError('A senha nova precisa ser diferente da atual.');
     const syncing = await this.syncActive();
     const tooShort = syncing ? syncPinProblem(newPin) : null;
     if (tooShort) throw new UserError(tooShort);
@@ -1005,7 +1008,7 @@ export class Session {
     opts: { saveBackup: (backup: Blob) => Promise<void>; beforeCommit?: () => void },
   ): Promise<void> {
     const problem = syncPinProblem(pin);
-    if (problem) throw new UserError(`${problem} Troque o PIN em Ajustes e tente de novo.`);
+    if (problem) throw new UserError(`${problem} Troque a senha em Ajustes e tente de novo.`);
     const v4 = this.header.version === 4;
     if ((this.header.version !== 2 && !v4) || !this.canSync) throw new UserError('Atualize o cofre antes de entrar num condomínio.');
     if (this.unreadableCount > 0 || (await this.migrationBlock())) throw new UserError('Repare os registros corrompidos antes de entrar num condomínio.');

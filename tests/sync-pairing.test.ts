@@ -371,7 +371,7 @@ describe('QR e aparelho de B', () => {
     expect(server.requests.length).toBe(before);
   });
 
-  it('aparelho precisa estar vazio; PIN de 8 ou mais dígitos só é pedido depois do resultado', async () => {
+  it('aparelho precisa estar vazio; senha de 8 ou mais caracteres só é pedida depois do resultado', async () => {
     const { server, a } = await setup();
     const host = await startPairing(a.session, a.deps, { pin: SYNC_PIN });
     const full = await emptyDevice(server);
@@ -384,7 +384,7 @@ describe('QR e aparelho de B', () => {
     const attempt = await startJoin(b.db, b.deps, { qrText: host.qr });
     await host.confirm(attempt.code);
     const received = await attempt.receive();
-    await expect(received.create('482915')).rejects.toThrow(/8 ou mais dígitos/);
+    await expect(received.create('482915')).rejects.toThrow(/8 (ou mais )?caracteres/);
     expect(await readVaultHeader(b.db)).toBeUndefined();
     expect((await received.create(SYNC_PIN)).data).toBeDefined(); // o mesmo resultado serve para tentar de novo
   });

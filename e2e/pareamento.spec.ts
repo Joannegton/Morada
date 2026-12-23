@@ -17,7 +17,7 @@ async function prepararA(page: Page, server: FakeSyncServer, codigo: string, apt
   await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
   const card = page.getByTestId('sync-card');
   await card.getByLabel('Código de ativação').fill('CODIGO-PAR');
-  await card.getByLabel('PIN para ativar a sincronização').fill(PIN);
+  await card.getByLabel('Senha para ativar a sincronização').fill(PIN);
   await card.getByRole('button', { name: 'Ativar sincronização' }).click();
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
   return card;
@@ -50,9 +50,9 @@ test('A ativa, B pareia pelo QR, e os dados vão e voltam entre os dois aparelho
 
   // B mostra o mesmo identificador do condomínio e só então pede o PIN.
   await expect(b.getByTestId('join-condo-label')).toHaveText(rotuloA, { timeout: 60_000 });
-  await b.getByPlaceholder('Novo PIN').fill(PIN);
-  await b.getByPlaceholder('Repita o PIN').fill(PIN);
-  await b.getByRole('button', { name: 'Criar PIN e entrar' }).click();
+  await b.getByPlaceholder('Nova senha').fill(PIN);
+  await b.getByPlaceholder('Repita a senha').fill(PIN);
+  await b.getByRole('button', { name: 'Criar senha e entrar' }).click();
 
   // B entra: cofre novo com o PIN dele e o primeiro sync traz a encomenda de A.
   await expect(b.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 120_000 });

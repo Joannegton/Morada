@@ -21,7 +21,7 @@ async function prepararA(page: Page, server: FakeSyncServer, codigo: string, apt
   await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
   const card = page.getByTestId('sync-card');
   await card.getByLabel('Código de ativação').fill('CODIGO-ROT');
-  await card.getByLabel('PIN para ativar a sincronização').fill(PIN);
+  await card.getByLabel('Senha para ativar a sincronização').fill(PIN);
   await card.getByRole('button', { name: 'Ativar sincronização' }).click();
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
   return card;
@@ -37,7 +37,7 @@ async function abrirSeguranca(page: Page): Promise<Locator> {
 
 async function gerarCodigo(tela: Locator): Promise<string> {
   const card = tela.getByTestId('recovery-card');
-  await card.getByLabel('PIN para gerar o código de recuperação').fill(PIN);
+  await card.getByLabel('Senha para gerar o código de recuperação').fill(PIN);
   await card.getByRole('button', { name: 'Gerar código' }).click();
   const codigo = ((await card.getByTestId('recovery-code').textContent({ timeout: 60_000 })) ?? '').trim();
   await card.getByRole('button', { name: 'Anotei, guardar o código' }).click();
@@ -49,7 +49,7 @@ async function gerarCodigo(tela: Locator): Promise<string> {
 async function prepararTroca(tela: Locator, atual: string): Promise<string> {
   const card = tela.getByTestId('rotation-card');
   await card.getByLabel('Código de recuperação atual').fill(atual);
-  await card.getByLabel('PIN para trocar a chave do condomínio').fill(PIN);
+  await card.getByLabel('Senha para trocar a chave do condomínio').fill(PIN);
   await card.getByRole('button', { name: 'Trocar a chave', exact: true }).click();
   const novo = ((await card.getByTestId('rotation-code').textContent({ timeout: 90_000 })) ?? '').trim();
   expect(novo).toMatch(CODIGO_RE);
@@ -83,7 +83,7 @@ async function vazou(page: Page, codigos: string[]): Promise<boolean> {
 
 async function bloquearEDesbloquear(page: Page): Promise<void> {
   await page.reload();
-  await page.getByPlaceholder('PIN', { exact: true }).fill(PIN);
+  await page.getByPlaceholder('Senha da portaria').fill(PIN);
   await page.getByRole('button', { name: 'Entrar' }).click();
 }
 

@@ -36,7 +36,7 @@ export class UnreadableContactsError extends UserError {
 /** O PIN digitado para abrir o arquivo de backup não confere. Não é tentativa de PIN do aparelho: não entra no bloqueio. */
 export class WrongBackupPinError extends UserError {
   constructor() {
-    super('PIN do backup incorreto.');
+    super('Senha do backup incorreta.');
     this.name = 'WrongBackupPinError';
   }
 }
@@ -145,7 +145,7 @@ export class SyncPayloadTooLargeError extends SyncError {
 /** O cabeçalho do cofre com fechaduras não confere com a assinatura do administrador: foi alterado fora do app. */
 export class VaultTamperedError extends UserError {
   constructor() {
-    super('Este aparelho foi alterado fora do app. Não digite o PIN de novo. Chame o síndico.');
+    super('Este aparelho foi alterado fora do app. Não digite a senha de novo. Chame o síndico.');
     this.name = 'VaultTamperedError';
   }
 }

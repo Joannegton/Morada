@@ -102,7 +102,7 @@ function Root({ db }: { db: Db }) {
     }
     // Cofre v2 -> v4 (fechadura nº 0, mesmo PIN, mesmo M): só com o PIN digitado; sem ele fica para o próximo desbloqueio.
     const locks = await migrateToLocks(db, migration.keys, pin, undefined, () => setProgress('Atualizando o app… não feche.'));
-    if (locks.status === 'needs-pin-change') notify('Troque o PIN em Ajustes para atualizar a segurança.', 'error');
+    if (locks.status === 'needs-pin-change') notify('Troque a senha em Ajustes para atualizar a segurança.', 'error');
     if (locks.status === 'failed') notify('Atualização de segurança adiada.');
     resumeSyncRequests(); // o bloqueio anterior fechou o transporte; a sessão nova reabre
     const session = await Session.open(db, locks.keys);

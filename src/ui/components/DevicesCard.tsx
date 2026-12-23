@@ -62,7 +62,7 @@ export function DevicesCard({ session, sync, devices, onChanged }: { session: Se
                     <ConfirmWithPin
                       session={session}
                       label="Remover aparelho"
-                      ariaLabel="PIN para remover o aparelho"
+                      ariaLabel="Senha para remover o aparelho"
                       buttonClass="btn btn--danger"
                       onConfirmed={async (pin) => {
                         try {

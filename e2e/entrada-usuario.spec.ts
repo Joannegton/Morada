@@ -7,9 +7,9 @@ import type { StaffRecord } from '../src/domain/staff';
 
 test.setTimeout(240_000);
 
-const PORTARIA = '583907';
-const SINDICO = '4829153076';
-const BRUNO = '730164';
+const PORTARIA = 'chuva 583907';
+const SINDICO = 'ponte de vidro 4829';
+const BRUNO = 'lua cheia 7301';
 
 /**
  * Cofre v4 com fechaduras pessoais (a 0 comum, o síndico na 3, o porteiro na 5), montado com as mesmas primitivas do app e
@@ -20,7 +20,7 @@ async function cofrePessoal() {
   const admin0 = await openAdminLock(shared.header, 0, PORTARIA);
   let header: VaultHeaderV4;
   try {
-    header = await promoteFromShared(shared.header, admin0, PORTARIA, { number: 3, pin: SINDICO }, { newPin: '916254' });
+    header = await promoteFromShared(shared.header, admin0, PORTARIA, { number: 3, pin: SINDICO }, { newPin: 'chuva 916254' });
   } finally {
     closeAdmin(admin0);
   }
@@ -60,7 +60,7 @@ function emJson(v: unknown): string {
 test('cofre com fechaduras pessoais: entra com usuário e senha, sem pedir número', async ({ page }) => {
   const seed = emJson(await cofrePessoal());
   await page.goto('/');
-  await expect(page.getByPlaceholder('Novo PIN')).toBeVisible();
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeVisible();
   await page.evaluate(
     (json) =>
       new Promise<void>((resolve, reject) => {

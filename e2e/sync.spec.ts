@@ -118,7 +118,7 @@ test('ativa, sincroniza com um aparelho par, trabalha offline e sai', async ({ p
   const card = page.getByTestId('sync-card');
   await expect(card).toBeVisible();
   await card.getByLabel('Código de ativação').fill('CODIGO-E2E');
-  await card.getByLabel('PIN para ativar a sincronização').fill(PIN);
+  await card.getByLabel('Senha para ativar a sincronização').fill(PIN);
   await card.getByRole('button', { name: 'Ativar sincronização' }).click();
   await expect(card.getByRole('button', { name: 'Sincronizar agora' })).toBeVisible({ timeout: 60_000 });
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 30_000 });
@@ -146,7 +146,7 @@ test('ativa, sincroniza com um aparelho par, trabalha offline e sai', async ({ p
 
   // Sair: o servidor perde o aparelho e o cartão volta a oferecer a ativação; os dados ficam.
   await card.getByText('Sair da sincronização').first().click();
-  await card.getByLabel('PIN para sair da sincronização').fill(PIN);
+  await card.getByLabel('Senha para sair da sincronização').fill(PIN);
   await card.getByRole('button', { name: 'Sair da sincronização' }).last().click();
   await expect(card.getByRole('button', { name: 'Ativar sincronização' })).toBeVisible({ timeout: 60_000 });
   expect(server.activeDevices()).toBe(1); // sobrou só o par
@@ -163,7 +163,7 @@ test('servidor restaurado: o aparelho suspende e pede o código de recadastro, s
   await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
   const card = page.getByTestId('sync-card');
   await card.getByLabel('Código de ativação').fill('CODIGO-E2E');
-  await card.getByLabel('PIN para ativar a sincronização').fill(PIN);
+  await card.getByLabel('Senha para ativar a sincronização').fill(PIN);
   await card.getByRole('button', { name: 'Ativar sincronização' }).click();
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
 
@@ -188,7 +188,7 @@ test('servidor restaurado de antes da troca de chave: avisa o administrador e n�
   await page.getByRole('button', { name: 'Ajustes', exact: true }).click();
   const card = page.getByTestId('sync-card');
   await card.getByLabel('Código de ativação').fill('CODIGO-KM');
-  await card.getByLabel('PIN para ativar a sincronização').fill(PIN);
+  await card.getByLabel('Senha para ativar a sincronização').fill(PIN);
   await card.getByRole('button', { name: 'Ativar sincronização' }).click();
   await expect(card.getByTestId('sync-status')).toContainText('Tudo sincronizado', { timeout: 60_000 });
 

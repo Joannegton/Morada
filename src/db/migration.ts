@@ -1,5 +1,5 @@
 import { VaultChangedError } from '../errors';
-import { createSharedLockVault, existingPinFormatOk } from '../crypto/locks';
+import { createSharedLockVault, existingSecretFormatOk } from '../crypto/locks';
 import { keyOpensHeader, migrateFromV1, sameBytes, unwrapMasterBytes, type VaultKeys } from '../crypto/vault';
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
@@ -112,7 +112,7 @@ export async function migrateToLocks(
   if (header.version !== 2) return { status: 'not-v2', keys };
   await assertNotDowngraded(db, header); // v2 com marcador/canário: VaultTamperedError, sem migrar
   if (!pin || (await hasPendingRotation(db))) return { status: 'deferred', keys };
-  if (!existingPinFormatOk(pin)) return { status: 'needs-pin-change', keys }; // antes de qualquer PBKDF2
+  if (!existingSecretFormatOk(pin, 8)) return { status: 'needs-pin-change', keys }; // antes de qualquer PBKDF2
   onStart?.();
 
   try {

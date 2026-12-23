@@ -421,7 +421,7 @@ describe('segurança da troca', () => {
 
   it('preparar com PIN errado conta no bloqueio e não grava nada', async () => {
     const { a, code } = await condo();
-    await expect(prepare(a, code!, { pin: '11223344' })).rejects.toThrow('PIN incorreto');
+    await expect(prepare(a, code!, { pin: '11223344' })).rejects.toThrow('Senha incorreta');
     expect((await readLockout(a.db)).failures).toBe(1);
     expect(await a.session.hasPendingRotation()).toBe(false);
   });
@@ -610,7 +610,7 @@ describe('o resto do app enquanto há troca pendente', () => {
   it('bloqueios: trocar PIN, adicionar aparelho, trocar o código, sair e restaurar são recusados', async () => {
     const { a, code } = await condo();
     await prepare(a, code!);
-    await expect(a.session.changePin(SYNC_PIN, '73920148')).rejects.toThrow('troca de chave em andamento');
+    await expect(a.session.changePin(SYNC_PIN, 'barco amarelo 73')).rejects.toThrow('troca de chave em andamento');
     await expect(startPairing(a.session, a.deps, { pin: SYNC_PIN })).rejects.toThrow('troca de chave em andamento');
     await expect(prepareRecovery(a.session, a.deps, { pin: SYNC_PIN, currentCode: code! })).rejects.toThrow('troca de chave em andamento');
     await expect(leaveSync(a.session, a.deps, { pin: SYNC_PIN })).rejects.toThrow('troca de chave em andamento');
@@ -792,7 +792,7 @@ describe('revisão: abas, código da CLI, pendente ilegível, aviso de aplicada'
     await a.db.put('meta', { ...rec, sealed: 'x' } as never, 'pending-rotation');
     expect(await a.session.pendingRotationState()).toBe('unreadable');
     expect(await a.session.hasPendingRotation()).toBe(true); // continua bloqueando o resto
-    await expect(a.session.changePin(SYNC_PIN, '73920148')).rejects.toThrow('troca de chave em andamento');
+    await expect(a.session.changePin(SYNC_PIN, 'barco amarelo 73')).rejects.toThrow('troca de chave em andamento');
     await expect(a.session.discardUnreadableRotation('11223344')).rejects.toBeInstanceOf(WrongPinError);
     expect(await a.session.hasPendingRotation()).toBe(true);
     await a.session.discardUnreadableRotation(SYNC_PIN);
@@ -839,7 +839,7 @@ describe('revisão: abas, código da CLI, pendente ilegível, aviso de aplicada'
     const real = a.session.checkPin.bind(a.session);
     vi.spyOn(a.session, 'checkPin').mockImplementationOnce(async (pin: string) => {
       const r = await real(pin);
-      await a.session.changePin(SYNC_PIN, '73920148');
+      await a.session.changePin(SYNC_PIN, 'barco amarelo 73');
       return r;
     });
     await expect(prepare(a, code!)).rejects.toThrow('mudaram durante a troca');

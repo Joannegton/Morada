@@ -4,7 +4,7 @@ import type { FakeSyncServer } from '../tests/helpers/fake-sync-server';
 /** Peças comuns dos e2e com sincronização (servidor falso ligado por `context.route`, criar conta, receber). */
 
 export const ORIGIN = 'https://sync.e2e.test';
-export const PIN = '48291573';
+export const PIN = 'tomate verde 4829';
 
 export const CORS = {
   'access-control-allow-origin': '*',
@@ -33,8 +33,8 @@ export async function ligaServidor(context: BrowserContext, server: FakeSyncServ
 
 export async function criarContaEAjustes(page: Page): Promise<void> {
   await page.goto('/');
-  await page.getByPlaceholder('Novo PIN').fill(PIN);
-  await page.getByPlaceholder('Repita o PIN').fill(PIN);
+  await page.getByPlaceholder('Senha da portaria').fill(PIN);
+  await page.getByPlaceholder('Repita a senha').fill(PIN);
   await page.getByRole('button', { name: 'Começar' }).click();
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
   await page.locator('main.auth input').fill('Porteiro A');
@@ -55,7 +55,7 @@ export async function receber(page: Page, codigo: string, apto: string): Promise
 
 /** A gera o QR de pareamento (PIN) e devolve o texto dele. */
 export async function gerarQr(card: Locator): Promise<string> {
-  await card.getByLabel('PIN para adicionar um aparelho').fill(PIN);
+  await card.getByLabel('Senha para adicionar um aparelho').fill(PIN);
   await card.getByRole('button', { name: 'Adicionar aparelho' }).click();
   const img = card.getByRole('img', { name: 'QR para adicionar um aparelho' });
   await expect(img).toBeVisible({ timeout: 60_000 });

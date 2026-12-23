@@ -1,7 +1,8 @@
 import { confirmationCodeFor, derivePairingKeys, sha256 } from '../crypto/keys';
 import { openPairingBlob } from '../crypto/pairing';
 import { createSharedLockVault } from '../crypto/locks';
-import { keyIdOfMaster, randomBytes, sameBytes, validateNewPin, type VaultKeys } from '../crypto/vault';
+import { keyIdOfMaster, randomBytes, sameBytes, type VaultKeys } from '../crypto/vault';
+import { validateNewPassword } from '../domain/password';
 import { SyncAbortedError, SyncApiError, SyncAuthError, SyncRateLimitedError, SyncTransientError, UserError } from '../errors';
 import { toBase64Url } from '../domain/base64url';
 import { checkPairingQr } from '../domain/pairing-qr';
@@ -81,7 +82,7 @@ export const QR_USED_TEXT = 'Este QR já foi usado ou venceu. No outro aparelho,
 const REFUSED_TEXT = 'O pareamento foi recusado ou venceu. Peça um QR novo no outro aparelho.';
 const MISMATCH_TEXT = 'Os dados do condomínio não conferem. Pareamento cancelado.';
 export const CANCELLED_TEXT = 'Pareamento cancelado.';
-export const EXPIRED_TEXT = 'O tempo para criar o PIN acabou. Peça um QR novo no outro aparelho.';
+export const EXPIRED_TEXT = 'O tempo para criar a senha acabou. Peça um QR novo no outro aparelho.';
 
 const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
@@ -271,7 +272,7 @@ export function joinReceived(env: ReceivedEnv): JoinReceived {
         await discard();
         throw new UserError(EXPIRED_TEXT);
       }
-      const pinProblem = validateNewPin(pin) ?? syncPinProblem(pin);
+      const pinProblem = validateNewPassword(pin, { admin: false }) ?? syncPinProblem(pin);
       if (pinProblem) throw new UserError(pinProblem);
       cancelled(createSignal);
       const again = await env.open();
@@ -320,7 +321,7 @@ export function joinReceived(env: ReceivedEnv): JoinReceived {
       }
     },
     async joinWithData(session, j) {
-      if (!env.withData) throw new UserError('Este aparelho está vazio: crie o PIN.');
+      if (!env.withData) throw new UserError('Este aparelho está vazio: crie a senha.');
       if (!env.live()) throw new UserError(EXPIRED_TEXT);
       if (clock().getTime() > deadline) {
         await discard();

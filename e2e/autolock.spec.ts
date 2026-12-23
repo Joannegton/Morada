@@ -4,7 +4,7 @@ import { criarPin, informarOperador, PIN } from './helpers';
 const MIN = 60_000;
 
 async function esperaTelaDePin(page: Page, timeout = 5_000) {
-  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeVisible({ timeout });
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeVisible({ timeout });
   await expect(page.getByRole('button', { name: 'Entrar' })).toBeVisible({ timeout });
 }
 
@@ -18,7 +18,7 @@ test('bloqueia por inatividade na tela "Quem está no turno?" e desbloqueia de n
   await page.clock.runFor(5 * MIN + 30_000);
   await esperaTelaDePin(page);
 
-  await page.getByPlaceholder('PIN', { exact: true }).fill(PIN);
+  await page.getByPlaceholder('Senha da portaria').fill(PIN);
   await page.getByRole('button', { name: 'Entrar' }).click();
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
 
@@ -47,7 +47,7 @@ test('atividade adia o bloqueio', async ({ page }) => {
 
   await page.clock.runFor(4 * MIN);
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible();
-  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeHidden();
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeHidden();
 });
 
 async function definirVisibilidade(page: Page, estado: 'hidden' | 'visible') {
@@ -79,7 +79,7 @@ test('não bloqueia ao voltar de segundo plano após 29 s (fase ready)', async (
 
   await ficarEmSegundoPlano(page, 29_000);
   await expect(page.getByText('Etiqueta não lê? Digite o código')).toBeVisible();
-  await expect(page.getByPlaceholder('PIN', { exact: true })).toBeHidden();
+  await expect(page.getByPlaceholder('Senha da portaria')).toBeHidden();
 });
 
 test('bloqueia ao voltar de segundo plano após 31 s na tela "Quem está no turno?"', async ({ page }) => {

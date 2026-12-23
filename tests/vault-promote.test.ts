@@ -17,11 +17,11 @@ import {
 import { decryptJson, encryptJson, isGuessablePin, randomBytes, WrongPinError } from '../src/crypto/vault';
 import { UserError, VaultTamperedError } from '../src/errors';
 
-const SHARED = '583907';
-const SHARED_NEW = '916254';
-const SIND = '4829153076';
-const OTHER = '7301642859';
-const THIRD = '9153728460';
+const SHARED = 'chuva 583907';
+const SHARED_NEW = 'chuva 916254';
+const SIND = 'ponte de vidro 4829';
+const OTHER = 'sol de inverno 7301';
+const THIRD = 'chuva 9153728460';
 
 // Poucas iterações só aqui; o cabeçalho continua dizendo 600 mil (produção).
 const originalDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
@@ -150,7 +150,7 @@ describe('promoteFromShared', () => {
       await bad({ number: 100, pin: SIND });
       await bad({ number: -1, pin: SIND });
       await bad({ number: 1.5, pin: SIND });
-      await bad({ number: 3, pin: '482915307' }); // 9 dígitos
+      await bad({ number: 3, pin: '482915307' }); // 9 dígitos (administração pede 12)
       await bad({ number: 3, pin: SIND }, { newPin: '12' });
     });
   });
@@ -210,7 +210,7 @@ describe('addAdminLock', () => {
 
   it('recusas', async () => {
     const h = await promoted();
-    await expect(addAdminLock(h, 3, SIND, 5, '482915307')).rejects.toBeInstanceOf(UserError); // 9 dígitos
+    await expect(addAdminLock(h, 3, SIND, 5, '482915307')).rejects.toBeInstanceOf(UserError); // 9 dígitos (administração pede 12)
     await expect(addAdminLock(h, 3, SIND, 0, OTHER)).rejects.toBeInstanceOf(UserError);
     await expect(addAdminLock(h, 3, SIND, 100, OTHER)).rejects.toBeInstanceOf(UserError);
     await expect(addAdminLock(h, 3, SIND, 3, OTHER)).rejects.toBeInstanceOf(UserError); // já existe

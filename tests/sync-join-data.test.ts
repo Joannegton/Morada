@@ -477,7 +477,7 @@ describe('falhas antes do commit não perdem nada', () => {
     let backups = 0;
     const saveBackup = async (): Promise<void> => void backups++;
     await expect(received.joinWithData(b.session, { pin: '00000000', saveBackup })).rejects.toThrow();
-    await expect(received.joinWithData(b.session, { pin: '1234', saveBackup })).rejects.toThrow(/8 ou mais dígitos/);
+    await expect(received.joinWithData(b.session, { pin: '1234', saveBackup })).rejects.toThrow(/8 ou mais caracteres/);
     expect(backups).toBe(0);
     expect(await readVaultHeader(b.db)).toEqual(headerBefore);
   });

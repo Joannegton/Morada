@@ -1,3 +1,7 @@
+/**
+ * Campo de senha genérico (texto livre, oculto). O nome é do tempo do PIN numérico. `maxLength` 128 é em unidades UTF-16 e
+ * cobre os 64 code points da regra (`domain/password.ts`); o limite de verdade é conferido na validação.
+ */
 export function PinField(props: {
   value: string;
   onInput: (v: string) => void;
@@ -21,14 +25,16 @@ export function PinField(props: {
       aria-describedby={props.describedBy}
       autoFocus={props.autoFocus}
       type="password"
-      inputMode="numeric"
-      pattern="[0-9]*"
-      maxLength={12}
+      inputMode="text"
+      maxLength={128}
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellcheck={false}
       autoComplete={props.autoComplete ?? (props.isNew ? 'new-password' : 'current-password')}
       placeholder={props.placeholder}
       aria-label={props.ariaLabel}
       value={props.value}
-      onInput={(e) => props.onInput(e.currentTarget.value.replace(/\D/g, ''))}
+      onInput={(e) => props.onInput(e.currentTarget.value)}
     />
   );
 }

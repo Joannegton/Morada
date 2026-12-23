@@ -31,8 +31,8 @@ import { UserError, VaultChangedError, VaultKeyMismatchError, VaultTamperedError
 import { exportV3 } from './helpers/backup-fixtures';
 
 const C = passthroughCoordinator;
-const PIN = '482915';
-const ADMIN_PIN = '4829153076';
+const PIN = 'girassol azul 42';
+const ADMIN_PIN = 'ponte de vidro 4829';
 const NOW = () => 1_000_000;
 let n = 0;
 
@@ -111,11 +111,11 @@ describe('desbloqueio v4 (attemptPin)', () => {
     const { db } = await v4Db();
     const ok = await attemptPin(db, PIN, NOW, C, { lock: 0 });
     expect(ok.ok).toBe(true);
-    const wrong = await attemptPin(db, '730164', NOW, C, { lock: 0 });
+    const wrong = await attemptPin(db, 'lua cheia 7301', NOW, C, { lock: 0 });
     expect(wrong).toMatchObject({ ok: false, reason: 'wrong', failures: 1 });
     const missing = await attemptPin(db, PIN, NOW, C, { lock: 9 });
     expect(missing).toMatchObject({ ok: false, reason: 'wrong', failures: 2 });
-    for (let i = 0; i < 3; i++) await attemptPin(db, '730164', NOW, C, { lock: 9 });
+    for (let i = 0; i < 3; i++) await attemptPin(db, 'lua cheia 7301', NOW, C, { lock: 9 });
     // 5 erros: bloqueou também o número 0.
     expect(await attemptPin(db, PIN, NOW, C, { lock: 0 })).toMatchObject({ ok: false, reason: 'locked' });
     expect((await readLockout(db)).failures).toBe(5);
@@ -337,7 +337,7 @@ describe('fechadura da pessoa (amarrada às chaves)', () => {
     const { db, keys } = await v4Db();
     const s = await Session.open(db, keys, C);
     expect(await s.checkPin(PIN)).toEqual({ ok: true });
-    expect(await s.checkPin('730164')).toMatchObject({ ok: false, reason: 'wrong' });
+    expect(await s.checkPin('lua cheia 7301')).toMatchObject({ ok: false, reason: 'wrong' });
     expect((await readLockout(db)).failures).toBe(1);
   });
 });
@@ -420,8 +420,9 @@ describe('marcador local', () => {
 });
 
 describe('createSharedLockVault: PIN existente', () => {
-  it('recusa PIN com letra mesmo com existingPin', async () => {
-    await expect(createSharedLockVault('12345a', { existingPin: true })).rejects.toBeInstanceOf(UserError);
+  it('com existingPin: senha bem formada vale (sem regra de senha fácil); malformada e PIN curto de dígitos não', async () => {
+    await expect(createSharedLockVault('12345a', { existingPin: true })).resolves.toBeDefined();
+    await expect(createSharedLockVault('12345\u0007a', { existingPin: true })).rejects.toBeInstanceOf(UserError);
     await expect(createSharedLockVault('12345', { existingPin: true })).rejects.toBeInstanceOf(UserError);
   });
 });
@@ -456,11 +457,11 @@ describe('fail-closed: nada grava v2 por cima de um cofre v4 (o que a 057b porta
 
   it('sessão v2 sobre v4 gravado: changePin, renewLocalMaster, repair, adoptRotatedMaster e joinCondoWithData recusam', async () => {
     const runs: Array<(s: Session) => Promise<unknown>> = [
-      (s) => s.changePin(PIN, '730164'),
+      (s) => s.changePin(PIN, 'lua cheia 7301'),
       (s) => s.renewLocalMaster(PIN),
       (s) => s.repair(PIN),
       async (s) => s.adoptRotatedMaster(await createVault(PIN), async () => () => undefined),
-      (s) => s.joinCondoWithData('48291573', randomBytes(32), validSyncConfig(), { saveBackup: async () => undefined }),
+      (s) => s.joinCondoWithData('tomate verde 4829', randomBytes(32), validSyncConfig(), { saveBackup: async () => undefined }),
     ];
     for (const run of runs) {
       const { db, s, v4 } = await v2ThenV4();
@@ -499,7 +500,7 @@ describe('fail-closed: nada grava v2 por cima de um cofre v4 (o que a 057b porta
       leaveServer: async () => undefined,
       release: () => undefined,
     } as unknown as ReceivedEnv;
-    await expect(joinReceived(env).create('48291573')).rejects.toThrow(/configurado/);
+    await expect(joinReceived(env).create('tomate verde 4829')).rejects.toThrow(/configurado/);
     await stillV4(db, header);
   });
 

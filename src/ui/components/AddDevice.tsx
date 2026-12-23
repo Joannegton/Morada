@@ -62,7 +62,7 @@ export function AddDevice({ session, sync }: { session: Session; sync: SyncContr
       <ConfirmWithPin
         session={session}
         label="Adicionar aparelho"
-        ariaLabel="PIN para adicionar um aparelho"
+        ariaLabel="Senha para adicionar um aparelho"
         selfChecking
         onConfirmed={async (pin) => {
           setHost(await sync.pair(pin));
