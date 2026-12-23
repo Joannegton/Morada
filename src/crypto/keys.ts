@@ -1,5 +1,6 @@
 import { confirmationCode } from '../domain/pairing-confirm';
 import { ridInput, type EnvelopeKind } from '../domain/sync-envelope';
+import { fromHex, toHex } from '../domain/hex';
 import { hkdf, type Bytes } from './vault';
 
 /**
@@ -29,18 +30,11 @@ export const pairingAad = (pairingId: string): string => `pair:v1:${pairingId}`;
 export const recoveryAad = (condoId: string): string => `recovery:v1:${condoId}`;
 
 /*
- * Chaves de uso (dados "pe:data:v1", ids "pe:rid:v1" e keyId "pe:keyid:v1") saem de `deriveUseKeys` (vault.ts),
+ * Chaves de uso (dados "pe:data:v1", ids "pe:rid:v1", keyId "pe:keyid:v1" e Kw da área do morador "pe:unit-wrap:v1") saem de `deriveUseKeys` (vault.ts),
  * a mesma derivação do cofre v2. Não há alias aqui: um nome só.
  */
 
-export const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-
-export function fromHex(hex: string): Bytes | null {
-  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) return null;
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
+export { fromHex, toHex };
 
 /** UUID (com hífens) em 16 bytes. Lança se não for UUID. */
 export function uuidBytes(uuid: string): Bytes {
