@@ -45,7 +45,8 @@ import { exportBackup, exportUnreadableCopy } from './backup';
 import { ALL_STORES, clearAllStores, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
 import { closeAdmin, createSharedLockVault, openAdminLock, rewrapAllLocks, rotateAdminKey, unwrapLockMasterBytes, type VaultHeaderV4 } from '../crypto/locks';
 import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, newVaultBaseEpoch, readStoredHeader, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
-import { assertCanChangeMaster, CHANGED_TEXT, withAdmin } from './vault-admin';
+import { ADMIN_ONLY_TEXT, assertCanChangeMaster, CHANGED_TEXT, withAdmin } from './vault-admin';
+import { newStaffNumberProblem, sharedOperatorBlocked, sharedOperatorMessage, staffEditProblem } from '../domain/lock-roster';
 import { decryptContactsLenient, decryptStaffLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
 import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
@@ -299,11 +300,49 @@ export class Session {
     return this.currentOperator;
   }
 
+  /**
+   * Lê o cabeçalho GRAVADO agora (nunca o da abertura): permissão e fechaduras valem pelo que está no banco.
+   * v1/v2: PIN único manda no cofre (administração, sem fechaduras de pessoas).
+   */
+  private async lockState(): Promise<{ admin: boolean; numbers: number[] }> {
+    const h = await readStoredHeader(this.db);
+    if (!h) throw new UserError(CHANGED_TEXT);
+    if (h.version !== 4) {
+      if (this.header.version === 4) throw new VaultTamperedError(); // rebaixamento: nunca vira "PIN único = administração"
+      return { admin: true, numbers: [] };
+    }
+    return {
+      admin: h.locks.some((l) => l.number === this.lockNumber && l.wrappedSigning !== undefined),
+      numbers: h.locks.map((l) => l.number).filter((n) => n >= 1),
+    };
+  }
+
+  /** Números de pessoas (1 a 99) que já têm fechadura. Dica para a tela; a regra vale na gravação. */
+  lockedNumbers(): Promise<number[]> {
+    return this.exclusive(async () => (await this.lockState()).numbers);
+  }
+
+  /** Nomes que a sessão da fechadura 0 pode escolher como operador: fora quem tem PIN próprio (D7). */
+  operatorChoices(): Promise<StaffRecord[]> {
+    return this.exclusive(async () => {
+      const { records } = await this.readStaffLenient();
+      if (this.lockNumber !== 0) return records;
+      const { numbers } = await this.lockState();
+      return records.filter((p) => !(p.active && numbers.includes(p.number)));
+    });
+  }
+
   setOperator(name: string): Promise<void> {
     return this.exclusive(async () => {
       if (this.staffId !== undefined) throw new UserError('O seu nome vem do número do PIN.');
       const clean = cleanText(name, LIMITS.operator);
       if (!clean) throw new UserError('Informe seu nome.');
+      if (this.lockNumber === 0) {
+        const { numbers } = await this.lockState();
+        if (numbers.length > 0 && sharedOperatorBlocked(clean, (await this.readStaffLenient()).records, numbers)) {
+          throw new UserError(sharedOperatorMessage(clean));
+        }
+      }
       // Ajustes ilegíveis: não grava (não sobrescreve); o nome do turno fica só em memória.
       if (this.unreadable.settings === 0) await this.writeSettings({ lastOperator: clean });
       this.currentOperator = clean;
@@ -317,11 +356,22 @@ export class Session {
   /** Cadastra (sem `id`) ou edita uma pessoa da equipe. Número único entre as ativas. Não entra na sincronização. */
   saveStaff(input: StaffInput, id?: string): Promise<StaffRecord> {
     return this.exclusive(async () => {
+      const { admin, numbers } = await this.lockState();
+      if (!admin) throw new UserError(ADMIN_ONLY_TEXT); // antes de qualquer derivação, sem contar tentativa
       const clean = normalizeStaffInput(input);
       const { records } = await this.readStaffLenient();
-      if (id !== undefined && !records.some((s) => s.id === id && s.active)) throw new UserError('Pessoa não encontrada.');
+      const current = id === undefined ? undefined : records.find((s) => s.id === id && s.active);
+      if (id !== undefined && !current) throw new UserError('Pessoa não encontrada.');
       const problem = staffConflict(records, clean, id);
       if (problem) throw new UserError(problem);
+      if (current) {
+        const edit = staffEditProblem(current, clean, numbers.includes(current.number));
+        if (edit) throw new UserError(edit);
+      }
+      if (!current || clean.number !== current.number) {
+        const orphan = newStaffNumberProblem(clean.number, numbers);
+        if (orphan) throw new UserError(orphan);
+      }
       const record: StaffRecord = { id: id ?? crypto.randomUUID(), ...clean, active: true, updatedAt: new Date().toISOString() };
       const sealed = await seal(this.key, record.id, staffContext(record.id), record);
       await this.write(['staff'], (tx, add) => {
@@ -337,7 +387,12 @@ export class Session {
    */
   removeStaff(id: string): Promise<void> {
     return this.exclusive(async () => {
+      const { admin, numbers } = await this.lockState();
+      if (!admin) throw new UserError(ADMIN_ONLY_TEXT);
       if ((await this.db.get('staff', id)) === undefined) return;
+      const person = (await this.readStaffLenient()).records.find((p) => p.id === id);
+      if (!person && numbers.length > 0) throw new UserError('Registro ilegível. Chame o síndico.');
+      if (person?.active && numbers.includes(person.number)) throw new UserError('Remova o PIN primeiro.');
       await this.write(['staff'], (tx, add) => {
         add(tx.objectStore('staff').delete(id));
       });
@@ -858,7 +913,7 @@ export class Session {
     if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
   }
 
-  /** A fechadura que abriu esta sessão é de administração? (sempre sim no v1/v2: o PIN único manda no cofre.) */
+  /** A fechadura que abriu esta sessão é de administração? (sempre sim no v1/v2: o PIN único manda no cofre.) Só dica de UI; a permissão é conferida pelo cabeçalho gravado. */
   get isAdminLock(): boolean {
     const h = this.header;
     return h.version !== 4 || h.locks.some((l) => l.number === this.lockNumber && l.wrappedSigning !== undefined);
