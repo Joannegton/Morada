@@ -84,3 +84,16 @@ export async function colarQr(page: Page, qr: string): Promise<void> {
   await page.getByLabel('Texto do QR').fill(qr);
   await page.getByRole('button', { name: 'Continuar', exact: true }).click();
 }
+
+/**
+ * Pede a sincronização e espera o estado. O motor também sincroniza sozinho ~2 s depois de uma gravação (WRITE_DELAY_MS);
+ * sob carga ele pode chegar ao estado esperado antes do clique, e o botão some (ex.: "Servidor restaurado" troca o cartão
+ * pelo formulário de recadastro). Por isso o clique é opcional e a espera é pela condição.
+ */
+export async function sincronizarAte(card: Locator, esperado: string, timeout = 30_000): Promise<void> {
+  await expect(async () => {
+    const botao = card.getByRole('button', { name: 'Sincronizar agora' });
+    if (await botao.isVisible()) await botao.click({ timeout: 2_000 }).catch(() => undefined);
+    await expect(card.getByTestId('sync-status')).toContainText(esperado, { timeout: 2_000 });
+  }).toPass({ timeout });
+}
