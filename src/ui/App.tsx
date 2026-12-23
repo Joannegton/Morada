@@ -65,6 +65,9 @@ function Root({ db }: { db: Db }) {
     if (migration.status === 'migrated' && migration.droppedContacts > 0) {
       notify(`${migration.droppedContacts} telefones ilegíveis foram descartados.`, 'error');
     }
+    if (migration.status === 'migrated' && migration.droppedStaff > 0) {
+      notify(`${migration.droppedStaff} pessoas da equipe ilegíveis foram descartadas.`, 'error');
+    }
     resumeSyncRequests(); // o bloqueio anterior fechou o transporte; a sessão nova reabre
     const session = await Session.open(db, migration.keys);
     if (pin !== undefined && (await applyPendingRenewal(session, pin)) === 'blocked') {
@@ -176,6 +179,7 @@ function Root({ db }: { db: Db }) {
     case 'operator':
       return (
         <Operator
+          session={phase.session}
           initial={phase.session.operator}
           onDone={async (name) => {
             try {

@@ -71,6 +71,8 @@ export interface PortariaSchema extends DBSchema {
   packages: { key: string; value: StoredRecord };
   signatures: { key: string; value: StoredRecord };
   contacts: { key: string; value: StoredRecord };
+  /** Equipe (nome e papel), cifrada como os outros registros. Não sincroniza ainda. */
+  staff: { key: string; value: StoredRecord };
   /** Estado de sincronização por rid (hex). Vazio enquanto o aparelho não sincroniza. */
   sync: { key: string; value: SyncEntry };
 }
@@ -80,7 +82,7 @@ export type MetaKey = PortariaSchema['meta']['key'];
 
 export const DB_NAME = 'portaria-encomendas';
 
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 /** Abre (e migra o esquema, por versão, sem tocar nos registros) o banco. `onBlocked`: outra janela com versão antiga ainda aberta. */
 export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => void } = {}): Promise<Db> {
@@ -97,6 +99,9 @@ export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => v
       if (oldVersion < 3) {
         db.createObjectStore('sync');
         // Cofre v1 existente: a migração para o v2 roda no próximo desbloqueio (cabeçalho com version 1). O upgrade não toca nos registros.
+      }
+      if (oldVersion < 4) {
+        db.createObjectStore('staff', { keyPath: 'id' });
       }
     },
     blocked() {
@@ -123,12 +128,13 @@ export async function writeLockout(db: Db, state: LockoutState): Promise<void> {
  * A trava não é reentrante; pegá-la aqui de novo travaria a própria aba.
  */
 export async function wipe(db: Db): Promise<void> {
-  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'sync'], (tx, add) => {
+  await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'staff', 'sync'], (tx, add) => {
     add(tx.objectStore('meta').clear());
     add(tx.objectStore('sync').clear());
     add(tx.objectStore('packages').clear());
     add(tx.objectStore('signatures').clear());
     add(tx.objectStore('contacts').clear());
+    add(tx.objectStore('staff').clear());
   });
 }
 

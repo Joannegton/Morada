@@ -18,8 +18,9 @@ import { parseContactRecord, pickLatestPerUnit } from '../domain/contacts';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
 import type { ContactRecord } from '../domain/contacts';
+import { assertStaffList, parseStaffRecord, type StaffRecord } from '../domain/staff';
 import type { PackageRecord } from '../domain/types';
-import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
 import { atomicWrite } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
@@ -40,6 +41,8 @@ export const FORMAT = 'portaria-encomendas-backup';
 export const BACKUP_VERSION = 3;
 export const MAX_BACKUP_CONTACTS = 5000;
 export const MAX_CONTACT_CIPHERTEXT_BYTES = 2048;
+export const MAX_BACKUP_STAFF = 200;
+export const MAX_STAFF_CIPHERTEXT_BYTES = 1024;
 export const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
 // Faixa aceita para as iterações do PBKDF2 do arquivo (usadas só para abrir o backup; o cofre novo da restauração
 // sempre usa KDF_ITERATIONS). O app sempre gravou 600k; piso fixo para não rejeitar backups antigos se o padrão subir.
@@ -57,11 +60,14 @@ export const MAX_PACKAGE_CIPHERTEXT_BYTES = 64 * 1024;
 export const MAX_SIGNATURE_CIPHERTEXT_BYTES = 512 * 1024;
 export const MAX_BACKUP_RECORDS = 100_000;
 export const manifestMaxBytes = (records: number): number => 200 + 70 * records;
+export const STAFF_TOO_BIG_MESSAGE = 'Equipe grande demais para o backup.';
 export const BACKUP_TOO_BIG_MESSAGE = 'Backup grande demais para restaurar. Apague encomendas antigas.';
 /** Contexto AAD do v3: separa os registros do backup dos registros do aparelho. */
 const V3_PREFIX = 'backup:v3:';
 const MANIFEST_CONTEXT = 'manifest';
 const V3_TOP_KEYS = ['format', 'version', 'createdAt', 'backupKey', 'manifest', 'settings', 'packages', 'signatures', 'contacts'];
+/** `staff` é opcional no v3: backups feitos antes da equipe não o trazem (equivale a lista vazia). */
+const V3_STAFF_KEY = 'staff';
 
 interface SerializedRecord {
   id: string;
@@ -83,6 +89,8 @@ interface BackupFile {
   packages: SerializedRecord[];
   signatures: SerializedRecord[];
   contacts: SerializedRecord[];
+  /** Ausente quando a equipe está vazia: o arquivo continua igual ao de antes da equipe (abre no app antigo). */
+  staff?: SerializedRecord[];
 }
 
 interface Manifest {
@@ -91,6 +99,7 @@ interface Manifest {
   packages: string[];
   signatures: string[];
   contacts: string[];
+  staff?: string[];
 }
 
 export class InvalidBackupError extends UserError {
@@ -155,6 +164,18 @@ function deContact(r: unknown): StoredRecord {
   return { id, iv: ivBytes, data: dataBytes.buffer };
 }
 
+/** Equipe: id UUID minúsculo e tamanho limitado. */
+function deStaff(r: unknown): StoredRecord {
+  if (typeof r !== 'object' || r === null) throw new InvalidBackupError('equipe');
+  const { id, iv, data } = r as Record<string, unknown>;
+  if (typeof id !== 'string' || !UUID_RE.test(id)) throw new InvalidBackupError('id da equipe');
+  const ivBytes = fromBase64(iv, 12);
+  if (ivBytes.length !== 12) throw new InvalidBackupError('iv');
+  const dataBytes = fromBase64(data, MAX_STAFF_CIPHERTEXT_BYTES);
+  if (dataBytes.length < 17 || dataBytes.length > MAX_STAFF_CIPHERTEXT_BYTES) throw new InvalidBackupError('equipe');
+  return { id, iv: ivBytes, data: dataBytes.buffer };
+}
+
 const serBlob = (b: { iv: Uint8Array; data: ArrayBuffer }): SerializedBlob => ({
   iv: toBase64(b.iv),
   data: toBase64(new Uint8Array(b.data)),
@@ -195,15 +216,16 @@ export async function exportBackup(
   opts: { expected?: VaultHeader; maxBytes?: number } = {},
 ): Promise<Blob> {
   // Retrato único: uma transação só, para nunca misturar dados de antes e depois de uma troca de PIN.
-  const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts'], 'readonly');
-  const [header, settings, packages, signatures, contacts] = await Promise.all([
+  const tx = db.transaction(['meta', 'packages', 'signatures', 'contacts', 'staff'], 'readonly');
+  const [header, settings, packages, signatures, contacts, staff] = await Promise.all([
     tx.objectStore('meta').get('vault') as Promise<VaultHeader | undefined>,
     tx.objectStore('meta').get('settings') as Promise<StoredRecord | undefined>,
     tx.objectStore('packages').getAll(),
     tx.objectStore('signatures').getAll(),
     tx.objectStore('contacts').getAll(),
+    tx.objectStore('staff').getAll(),
     tx.done,
-  ]).then(([h, s, p, g, c]) => [h, s, p, g, c] as const);
+  ]).then(([h, s, p, g, c, t]) => [h, s, p, g, c, t] as const);
   if (!header) throw new UserError('Nada para exportar.');
   if (opts.expected && !sameVaultHeader(opts.expected, header)) throw new VaultChangedError();
 
@@ -231,6 +253,20 @@ export async function exportBackup(
   const outPackages = await Promise.all(packages.map((r) => reseal(r, pkgContext(r.id))));
   const outSignatures = await Promise.all(signatures.map((r) => reseal(r, sigContext(r.id))));
   const outContacts = await Promise.all(contacts.map((r) => reseal(r, contactContext(r.id))));
+  if (staff.length > MAX_BACKUP_STAFF) throw new UserError(STAFF_TOO_BIG_MESSAGE);
+  // Mesma validação da restauração: o que ela recusaria não sai no arquivo.
+  const outStaff = await Promise.all(staff.map((r) => reseal(r, staffContext(r.id))));
+  try {
+    const parsed: StaffRecord[] = [];
+    for (const r of staff) {
+      const m = parseStaffRecord(await decryptJson<unknown>(key, r, staffContext(r.id)));
+      if (m.id !== r.id) throw new Error('id');
+      parsed.push(m);
+    }
+    assertStaffList(parsed);
+  } catch {
+    throw new UserError(CORRUPT_MESSAGE);
+  }
 
   const createdAt = new Date().toISOString();
   const ids = (list: SerializedRecord[]) => list.map((r) => r.id).sort();
@@ -240,6 +276,7 @@ export async function exportBackup(
     packages: ids(outPackages),
     signatures: ids(outSignatures),
     contacts: ids(outContacts),
+    ...(outStaff.length > 0 && { staff: ids(outStaff) }),
   };
   const file: BackupFile = {
     format: FORMAT,
@@ -255,6 +292,7 @@ export async function exportBackup(
     packages: outPackages,
     signatures: outSignatures,
     contacts: outContacts,
+    ...(outStaff.length > 0 && { staff: outStaff }),
   };
   const text = JSON.stringify(file);
   if (new Blob([text]).size > (opts.maxBytes ?? MAX_BACKUP_BYTES)) throw new UserError(BACKUP_TOO_BIG_MESSAGE);
@@ -275,6 +313,8 @@ export interface ParsedBackup {
   packages: StoredRecord[];
   signatures: StoredRecord[];
   contacts: StoredRecord[];
+  /** Equipe. `null`: arquivo sem o campo (v1, v2 ou v3 anterior à equipe). */
+  staff: StoredRecord[] | null;
   createdAt: string;
 }
 
@@ -316,7 +356,7 @@ function strictRecord(r: unknown, what: string, parse: (r: unknown) => StoredRec
 }
 
 function parseV3(f: Record<string, unknown>): ParsedBackup {
-  exactKeys(f, V3_TOP_KEYS, 'campos');
+  exactKeys(f, 'staff' in f ? [...V3_TOP_KEYS, V3_STAFF_KEY] : V3_TOP_KEYS, 'campos');
   if (typeof f.createdAt !== 'string' || Number.isNaN(Date.parse(f.createdAt))) throw new InvalidBackupError('data');
   const bk = asObject(f.backupKey, 'chave de backup');
   exactKeys(bk, ['salt', 'iterations', 'wrapped'], 'chave de backup');
@@ -328,11 +368,13 @@ function parseV3(f: Record<string, unknown>): ParsedBackup {
     throw new InvalidBackupError('listas');
   }
   if (f.contacts.length > MAX_BACKUP_CONTACTS) throw new InvalidBackupError('contatos demais');
+  if ('staff' in f && !Array.isArray(f.staff)) throw new InvalidBackupError('listas');
+  if (Array.isArray(f.staff) && f.staff.length > MAX_BACKUP_STAFF) throw new InvalidBackupError('equipe demais');
   if (f.packages.length > MAX_BACKUP_RECORDS || f.signatures.length > MAX_BACKUP_RECORDS) {
     throw new InvalidBackupError('registros demais');
   }
   // O tamanho do manifest só vale depois de validar os arrays (a conta usa as contagens).
-  const total = f.packages.length + f.signatures.length + f.contacts.length;
+  const total = f.packages.length + f.signatures.length + f.contacts.length + (Array.isArray(f.staff) ? f.staff.length : 0);
   const manifest = blobOf(f.manifest, 'lista', 17, manifestMaxBytes(total));
   const settings = f.settings === null ? null : strictRecord(f.settings, 'ajustes', de);
   if (settings && settings.id !== SETTINGS_CONTEXT) throw new InvalidBackupError('ajustes');
@@ -343,6 +385,7 @@ function parseV3(f: Record<string, unknown>): ParsedBackup {
     packages: f.packages.map((r) => strictRecord(r, 'registro', (x) => de(x, MAX_PACKAGE_CIPHERTEXT_BYTES))),
     signatures: f.signatures.map((r) => strictRecord(r, 'registro', (x) => de(x, MAX_SIGNATURE_CIPHERTEXT_BYTES))),
     contacts: f.contacts.map((r) => strictRecord(r, 'contato', deContact)),
+    staff: Array.isArray(f.staff) ? f.staff.map((r) => strictRecord(r, 'equipe', deStaff)) : null,
     createdAt: f.createdAt,
   };
 }
@@ -413,6 +456,7 @@ export function parseBackup(text: string): ParsedBackup {
     packages: f.packages.map((r) => de(r)),
     signatures: f.signatures.map((r) => de(r)),
     contacts: f.version === 2 ? (f.contacts as unknown[]).map(deContact) : [],
+    staff: null,
     createdAt: typeof f.createdAt === 'string' ? f.createdAt : '',
   };
 }
@@ -429,6 +473,7 @@ interface VerifiedBackup {
   signatures: { id: string; plain: Bytes }[];
   /** Só um contato por apartamento (o mais recente). */
   contacts: { id: string; plain: Bytes }[];
+  staff: { id: string; plain: Bytes }[];
 }
 
 async function verifyManifest(key: CryptoKey, backup: ParsedBackup, wrap: (c: string) => string): Promise<void> {
@@ -441,7 +486,8 @@ async function verifyManifest(key: CryptoKey, backup: ParsedBackup, wrap: (c: st
   }
   const bad = () => new InvalidBackupError('lista corrompida');
   const o = asObject(m, 'lista corrompida');
-  exactKeys(o, ['createdAt', 'settings', 'packages', 'signatures', 'contacts'], 'lista corrompida');
+  // `staff` no manifesto só vale se o arquivo traz a lista (e vice-versa): nada é acrescentado nem tirado sem ser notado.
+  exactKeys(o, backup.staff ? ['createdAt', 'settings', 'packages', 'signatures', 'contacts', 'staff'] : ['createdAt', 'settings', 'packages', 'signatures', 'contacts'], 'lista corrompida');
   if (o.createdAt !== backup.createdAt || o.settings !== (backup.settings !== null)) throw bad();
   const same = (expected: unknown, records: StoredRecord[]) => {
     if (!Array.isArray(expected) || expected.length !== records.length) throw bad();
@@ -451,6 +497,7 @@ async function verifyManifest(key: CryptoKey, backup: ParsedBackup, wrap: (c: st
   same(o.packages, backup.packages);
   same(o.signatures, backup.signatures);
   same(o.contacts, backup.contacts);
+  if (backup.staff) same(o.staff, backup.staff);
 }
 
 /**
@@ -461,6 +508,7 @@ async function verifyRecords(key: CryptoKey, backup: ParsedBackup, wrap: (c: str
   assertUniqueIds(backup.packages, 'encomendas');
   assertUniqueIds(backup.signatures, 'assinaturas');
   assertUniqueIds(backup.contacts, 'contatos');
+  assertUniqueIds(backup.staff ?? [], 'equipe');
   if (backup.header.version === 3) await verifyManifest(key, backup, wrap);
   const referenced = new Set<string>();
   const packages: VerifiedBackup['packages'] = [];
@@ -519,7 +567,25 @@ async function verifyRecords(key: CryptoKey, backup: ParsedBackup, wrap: (c: str
     }
   }
   const contacts = pickLatestPerUnit(parsedContacts).map((c) => ({ id: c.id, plain: contactPlain.get(c.id)! }));
-  return { settings, packages, signatures, contacts };
+  const parsedStaff: StaffRecord[] = [];
+  const staff: VerifiedBackup['staff'] = [];
+  for (const r of backup.staff ?? []) {
+    try {
+      const plain = await decryptBytes(key, r, wrap(staffContext(r.id)));
+      const m = parseStaffRecord(JSON.parse(decoder.decode(plain)));
+      if (m.id !== r.id) throw new Error('id');
+      parsedStaff.push(m);
+      staff.push({ id: r.id, plain });
+    } catch {
+      throw new InvalidBackupError('equipe corrompida');
+    }
+  }
+  try {
+    assertStaffList(parsedStaff);
+  } catch {
+    throw new InvalidBackupError('equipe corrompida');
+  }
+  return { settings, packages, signatures, contacts, staff };
 }
 
 /** Mudanças locais ainda não enviadas (`dirty` no store `sync`). Sem sincronização, sempre 0. */
@@ -559,15 +625,17 @@ export async function restoreBackup(
   const packages = await Promise.all(verified.packages.map((r) => seal(r, pkgContext(r.id))));
   const signatures = await Promise.all(verified.signatures.map((r) => seal(r, sigContext(r.id))));
   const contacts = await Promise.all(verified.contacts.map((r) => seal(r, contactContext(r.id))));
+  const staff = await Promise.all(verified.staff.map((r) => seal(r, staffContext(r.id))));
   const settings = verified.settings ? await seal({ id: SETTINGS_CONTEXT, plain: verified.settings }, SETTINGS_CONTEXT) : null;
 
   // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
   await coord.withWriteLock(async () => {
     if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT); // outra janela preparou no meio
-    await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'sync'], (tx, add) => {
+    await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'staff', 'sync'], (tx, add) => {
       const meta = tx.objectStore('meta');
       add(meta.clear()); // inclui `sync-config`: a sincronização do aparelho é desligada
       add(tx.objectStore('sync').clear());
+      add(tx.objectStore('staff').clear()); // equipe de outro cofre não pode sobrar
       add(tx.objectStore('contacts').clear()); // telefones de outro cofre não podem sobrar (backup v1 não os traz)
       add(tx.objectStore('packages').clear());
       add(tx.objectStore('signatures').clear());
@@ -575,6 +643,7 @@ export async function restoreBackup(
       for (const r of packages) add(tx.objectStore('packages').put(r));
       for (const r of signatures) add(tx.objectStore('signatures').put(r));
       for (const r of contacts) add(tx.objectStore('contacts').put(r));
+      for (const r of staff) add(tx.objectStore('staff').put(r));
       if (settings) add(meta.put(settings, 'settings'));
     });
   });

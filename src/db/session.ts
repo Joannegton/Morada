@@ -35,6 +35,7 @@ import {
 import { DEFAULT_SETTINGS, type AuditEvent, type PackageRecord, type Settings } from '../domain/types';
 import { parseSettings } from '../domain/settings';
 import { normalizeContactEntries, parseContactRecord, pickLatestPerUnit, type ContactEntry, type ContactRecord } from '../domain/contacts';
+import { normalizeStaffInput, staffConflict, type StaffInput, type StaffRecord } from '../domain/staff';
 import { canonicalJson } from '../domain/canonical';
 import { syncPinProblem } from '../domain/sync-pin';
 import { atomicWrite, type StoreName, type VaultGuard, type WriteTx } from './atomic';
@@ -42,9 +43,9 @@ import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
 import { exportBackup, exportUnreadableCopy } from './backup';
 import { readVaultHeader, wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
-import { decryptContactsLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
+import { decryptContactsLenient, decryptStaffLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
-import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext } from './contexts';
+import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
 import { parseAuditBody } from '../domain/sync-envelope';
 import { abortSyncRequests } from './sync-transport';
 import { sha256, toHex } from '../crypto/keys';
@@ -124,11 +125,12 @@ export class Session {
    * Ilegíveis por store (não decifram ou não validam). Ficam fora da lista até o Reparar. Atualizado na abertura e
    * nas leituras seguintes de encomendas e telefones.
    */
-  private unreadable: Record<'packages' | 'signatures' | 'contacts' | 'settings' | 'dangling', number> = {
+  private unreadable: Record<'packages' | 'signatures' | 'contacts' | 'staff' | 'settings' | 'dangling', number> = {
     dangling: 0, // encomendas que citam assinatura inexistente
     packages: 0,
     signatures: 0,
     contacts: 0,
+    staff: 0,
     settings: 0,
   };
 
@@ -232,6 +234,11 @@ export class Session {
     });
   }
 
+  /** Equipe cadastrada (ativas e removidas), como está no banco agora. Ilegíveis ficam de fora. */
+  listStaff(): Promise<StaffRecord[]> {
+    return this.exclusive(async () => (await this.readStaffLenient()).records);
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -259,6 +266,36 @@ export class Session {
 
   updateSettings(patch: Partial<Settings>): Promise<void> {
     return this.exclusive(() => this.writeSettings(patch));
+  }
+
+  /** Cadastra (sem `id`) ou edita uma pessoa da equipe. Número único entre as ativas. Não entra na sincronização. */
+  saveStaff(input: StaffInput, id?: string): Promise<StaffRecord> {
+    return this.exclusive(async () => {
+      const clean = normalizeStaffInput(input);
+      const { records } = await this.readStaffLenient();
+      if (id !== undefined && !records.some((s) => s.id === id && s.active)) throw new UserError('Pessoa não encontrada.');
+      const problem = staffConflict(records, clean, id);
+      if (problem) throw new UserError(problem);
+      const record: StaffRecord = { id: id ?? crypto.randomUUID(), ...clean, active: true, updatedAt: new Date().toISOString() };
+      const sealed = await seal(this.key, record.id, staffContext(record.id), record);
+      await this.write(['staff'], (tx, add) => {
+        add(tx.objectStore('staff').put(sealed));
+      });
+      return record;
+    });
+  }
+
+  /**
+   * Remove a pessoa: apaga o registro de verdade (sem marca de remoção). Enquanto a equipe não sincroniza não há
+   * outro aparelho a avisar; o ID-063 decide a retenção das marcas. Idempotente.
+   */
+  removeStaff(id: string): Promise<void> {
+    return this.exclusive(async () => {
+      if ((await this.db.get('staff', id)) === undefined) return;
+      await this.write(['staff'], (tx, add) => {
+        add(tx.objectStore('staff').delete(id));
+      });
+    });
   }
 
   /** Grava os telefones do apto (lista vazia remove). Devolve o registro gravado, ou null se removeu. */
@@ -577,7 +614,7 @@ export class Session {
   /** Total de registros ilegíveis (encomendas, assinaturas, telefones e ajustes); 0 em condições normais. */
   get unreadableCount(): number {
     const u = this.unreadable;
-    return u.packages + u.signatures + u.contacts + u.settings + u.dangling;
+    return u.packages + u.signatures + u.contacts + u.staff + u.settings + u.dangling;
   }
 
   /** A troca do M local depois de sair/ser removido da sincronização ainda está pendente? */
@@ -597,7 +634,7 @@ export class Session {
    * - Aparelho sincronizado (ID-036): M precisa continuar o mesmo para os outros aparelhos; só reembrulha M com o
    *   PIN novo (nenhum registro é recifrado, IVs não mudam). As outras abas detectam pelo cabeçalho (M2).
    */
-  async changePin(currentPin: string, newPin: string): Promise<{ droppedContacts: number }> {
+  async changePin(currentPin: string, newPin: string): Promise<{ droppedContacts: number; droppedStaff: number }> {
     const invalid = validateNewPin(newPin);
     if (invalid) throw new UserError(invalid);
     const syncing = await this.syncActive();
@@ -621,14 +658,14 @@ export class Session {
         this.coord.announce('pin-changed');
         this.emit();
       });
-      return { droppedContacts: 0 };
+      return { droppedContacts: 0, droppedStaff: 0 };
     }
     const next = await createVault(newPin);
     const done = await this.exclusive(async () => {
       if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
       return this.rekey(next, false);
     });
-    return { droppedContacts: done.droppedContacts };
+    return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff };
   }
 
   /**
@@ -674,11 +711,11 @@ export class Session {
    * M novo é embrulhado por ele. Sem `dropUnreadable`, registros corrompidos abortam a operação
    * (UnreadableRecordsError) e nada é gravado. Telefones ilegíveis são sempre descartados e contados.
    */
-  async renewLocalMaster(pin: string, opts: { dropUnreadable?: boolean } = {}): Promise<{ droppedContacts: number; dropped: UnreadableRecord[] }> {
+  async renewLocalMaster(pin: string, opts: { dropUnreadable?: boolean } = {}): Promise<{ droppedContacts: number; droppedStaff: number; dropped: UnreadableRecord[] }> {
     await this.verifyPin(pin);
     const next = await createVault(pin); // PBKDF2 antes da trava
     const done = await this.exclusive(() => this.rekey(next, opts.dropUnreadable ?? false));
-    return { droppedContacts: done.droppedContacts, dropped: done.dropped };
+    return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff, dropped: done.dropped };
   }
 
   /**
@@ -836,7 +873,7 @@ export class Session {
    * apagada mantém o status e ganha o evento "assinatura perdida (reparo)"; ajustes ilegíveis voltam ao padrão.
    * A tela oferece antes a cópia bruta (`exportUnreadableCopy`) e avisa que eles não entram no backup.
    */
-  async repair(pin: string): Promise<{ droppedContacts: number; dropped: UnreadableRecord[] }> {
+  async repair(pin: string): Promise<{ droppedContacts: number; droppedStaff: number; dropped: UnreadableRecord[] }> {
     await this.verifyPin(pin);
     const next = this.header.version === 1 ? await createVault(pin) : undefined;
     const done = await this.exclusive(async () => {
@@ -850,7 +887,7 @@ export class Session {
       }
       return r;
     });
-    return { droppedContacts: done.droppedContacts, dropped: done.dropped };
+    return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff, dropped: done.dropped };
   }
 
   /** Registros ilegíveis como estão no banco (cifrados). */
@@ -908,7 +945,7 @@ export class Session {
     this.packages = new Map(result.packages.map((p) => [p.record.id, p.record]));
     // chave nova (ou registros regravados): repovoa o cache com os registros gravados
     this.cache = new Map(result.packages.map((p) => [p.record.id, cached(p.stored, p.record)]));
-    this.unreadable = { dangling: 0, packages: 0, signatures: 0, contacts: 0, settings: 0 };
+    this.unreadable = { dangling: 0, packages: 0, signatures: 0, contacts: 0, staff: 0, settings: 0 };
     this.currentSettings = result.settings;
     if (next || result.settings.lastOperator) this.operator = result.settings.lastOperator;
     if (next) this.coord.announce('pin-changed');
@@ -1123,6 +1160,12 @@ export class Session {
     if (cache.size !== this.cache.size) changed = true;
     if (!this.disposed) this.unreadable.packages = unreadable;
     return { list, cache, changed };
+  }
+
+  private async readStaffLenient(): Promise<{ records: StaffRecord[]; unreadable: StoredRecord[] }> {
+    const r = await decryptStaffLenient(this.key, await this.db.getAll('staff'));
+    if (!this.disposed) this.unreadable.staff = r.unreadable.length;
+    return r;
   }
 
   private contactKey(block: string, unit: string): string {

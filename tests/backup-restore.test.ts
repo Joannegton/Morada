@@ -40,6 +40,7 @@ async function resign(key: CryptoKey, b: ParsedBackup): Promise<void> {
     packages: ids(b.packages),
     signatures: ids(b.signatures),
     contacts: ids(b.contacts),
+    ...(b.staff ? { staff: ids(b.staff) } : {}),
   };
   b.manifest = await encryptJson(key, manifest, V3('manifest'));
 }
