@@ -1,13 +1,6 @@
-/**
- * Erro cuja mensagem foi escrita para o usuário final (pt-BR, sem detalhes internos).
- * Qualquer outro erro aparece na tela como mensagem genérica.
- */
-export class UserError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'UserError';
-  }
-}
+import { UserError } from '../shared/errors.ts';
+
+export { UserError, PermissionError, PERMISSION_TEXT } from '../shared/errors.ts';
 
 /** A troca de chave pendente (ID-040) existe mas não abre com o PIN certo do cofre (registro ou conteúdo selado quebrados). */
 export class RotationUnreadableError extends UserError {

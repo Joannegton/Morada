@@ -1,11 +1,1 @@
-import type { EventAction } from './types';
-
-/** Texto da trilha de auditoria; o Record obriga a cobrir toda ação nova. */
-export const EVENT_LABEL: Record<EventAction, string> = {
-  recebido: 'Recebida',
-  apto_alterado: 'Apto corrigido',
-  entregue: 'Entregue',
-  devolvido: 'Devolvida',
-  cancelado: 'Cancelada',
-  reparo: 'Reparo',
-};
+export * from '../../shared/domain/event-label.ts';

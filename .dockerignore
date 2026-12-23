@@ -1,0 +1,9 @@
+# Contexto da imagem da API (docker build -f server/Dockerfile .): só o que ela copia.
+*
+!server/package.json
+!server/package-lock.json
+!server/src
+!server/migrations
+!shared
+**/node_modules
+**/.env*

@@ -73,4 +73,5 @@ jobs:
       - name: Validar o compose (segredos de mentira)
         run: sh deploy/gerar-segredos.sh && docker compose -f deploy/docker-compose.yml config -q
       - name: Smoke do docker build
-        run: docker build -t portaria-server-smoke .
+        run: docker build -f server/Dockerfile -t portaria-server-smoke .
+        working-directory: .

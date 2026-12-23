@@ -39,7 +39,7 @@ Legado, até a remoção: `src/crypto/` (Web Crypto; não importa `db/` nem `ui/
 - Sessão só por cookie `__Host-` HttpOnly, Secure e SameSite=Strict. Métodos que gravam exigem `Origin` própria e `application/json`.
 - Nenhum dado pessoal persistido no aparelho (IndexedDB, localStorage, cache do service worker). O SW não intercepta `/api/`.
 - Senha nova passa por `validateNewPassword` (8+ ou 12+ para síndico e subsíndico, com número, maiúscula e caractere especial), aplicada no servidor.
-- Toda ação de suporte grava `audit_log`, visível ao síndico. A auditoria protege contra erro e dá transparência; não contra operador mal-intencionado.
+- Toda ação de suporte grava `audit_log`, visível à administração (síndico e subsíndico). A auditoria protege contra erro e dá transparência; não contra operador mal-intencionado.
 - Dumps do banco sempre cifrados, com a chave fora da VPS, inclusive o dump pré-restauração (S19).
 - Os requisitos S1–S23 de `docs/arquitetura-servidor-central.md` são obrigatórios no PR indicado em cada um, com os testes listados.
 - Aparelho (S1): o SW só com lista do que pode (`./`, `index.html`, manifest, ícones, `/assets/*`); `/api/` nunca em cache. O cliente novo apaga os caches `portaria-shell-*`, o IndexedDB, as chaves `pe:*` e o `sessionStorage`. Logout com `Clear-Site-Data: "cache"` e `location.replace('./')`.
