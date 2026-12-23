@@ -425,15 +425,7 @@ describe('createSharedLockVault: PIN existente', () => {
   });
 });
 
-describe('fail-closed: nada grava v2 por cima de um cofre v4', () => {
-  /** Sessão v4 de verdade (aberta pela fechadura 0). */
-  async function v4Session() {
-    const f = await v4Db();
-    const s = await Session.open(f.db, f.keys, C);
-    await s.setOperator('Ana');
-    await s.receive(input('AB123'));
-    return { ...f, s };
-  }
+describe('fail-closed: nada grava v2 por cima de um cofre v4 (o que a 057b porta está em vault-ops-v4.test.ts)', () => {
   /** Sessão v2 aberta; depois o cabeçalho gravado vira v4 (mesmo PIN). */
   async function v2ThenV4() {
     const db = await openDatabase(`fc-${++n}`);
@@ -449,27 +441,6 @@ describe('fail-closed: nada grava v2 por cima de um cofre v4', () => {
     const now = (await db.get('meta', 'vault')) as VaultHeaderV4;
     expect(sameStoredHeader(now, v4)).toBe(true);
   };
-
-  it('sessão v4: changePin, renewLocalMaster e repair recusam e o cabeçalho segue v4', async () => {
-    for (const run of [
-      (s: Session) => s.changePin(PIN, '730164'),
-      (s: Session) => s.renewLocalMaster(PIN),
-      (s: Session) => s.repair(PIN),
-    ]) {
-      const { db, header, s } = await v4Session();
-      await expect(run(s)).rejects.toBeInstanceOf(UserError);
-      await stillV4(db, header);
-      await expect(Session.open(db, (await attemptKeys(db)), C)).resolves.toBeDefined(); // o aparelho continua abrindo
-    }
-  });
-
-  it('sessão v4 com a marca master-renewal: applyPendingRenewal recusa e não regrava o cabeçalho', async () => {
-    const { db, header, s } = await v4Session();
-    await db.put('meta', { pending: true }, 'master-renewal');
-    await expect(applyPendingRenewal(s, PIN)).resolves.toBe('refused');
-    await stillV4(db, header);
-    expect(await db.get('meta', 'master-renewal')).toBeDefined();
-  });
 
   it('rekeyAll com cofre v4 gravado recusa "no lugar" e recusa um cabeçalho v2 novo', async () => {
     const { db, header, keys } = await v4Db();

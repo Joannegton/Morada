@@ -33,6 +33,14 @@ export class UnreadableContactsError extends UserError {
   }
 }
 
+/** O PIN digitado para abrir o arquivo de backup não confere. Não é tentativa de PIN do aparelho: não entra no bloqueio. */
+export class WrongBackupPinError extends UserError {
+  constructor() {
+    super('PIN do backup incorreto.');
+    this.name = 'WrongBackupPinError';
+  }
+}
+
 /** Outra janela trocou o PIN, restaurou ou apagou os dados: a sessão desta janela não vale mais. */
 export class VaultChangedError extends UserError {
   constructor() {
