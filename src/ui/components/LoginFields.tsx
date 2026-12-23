@@ -19,6 +19,7 @@ export function UsernameField(props: {
   describedBy?: string;
   onEnter?: () => void;
   onBlur?: () => void;
+  disabled?: boolean;
 }) {
   return (
     <label class="field">
@@ -26,6 +27,7 @@ export function UsernameField(props: {
       <input
         ref={props.inputRef}
         type="text"
+        disabled={props.disabled}
         inputMode="text"
         enterKeyHint="next"
         autoComplete="off"
@@ -70,6 +72,7 @@ export function PasswordField(props: {
   /** Enter no campo: avança (o `enterKeyHint="next"` sozinho não faz nada). */
   onEnter?: () => void;
   onBlur?: () => void;
+  disabled?: boolean;
 }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -88,6 +91,7 @@ export function PasswordField(props: {
         <input
           type="password"
           class="field--grow"
+          disabled={props.disabled}
           inputMode="text"
           autoFocus={props.autoFocus}
           enterKeyHint={props.enterKeyHint ?? 'go'}

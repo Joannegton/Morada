@@ -60,7 +60,7 @@ import { infoContext, auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, h
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
 import { buildLoginIndex, indexPeople, readLoginIndex, staffFingerprint, writeLoginIndex } from './login-index';
-import { canRetireShared, createPersonPin, retireStatus, peopleWithoutPin, removePersonPin, removePersonWithPin, resetPersonPin, retireSharedPin, type LockHost, type Progress, type RemoveOptions } from './staff-locks';
+import { canRetireShared, changeOwnPassword, createPersonPin, retireStatus, peopleWithoutPin, removePersonPin, removePersonWithPin, resetPersonPin, retireSharedPin, type LockHost, type OwnPasswordOptions, type Progress, type RemoveOptions } from './staff-locks';
 import { attemptPin, attemptWith, bindSharedLock, lockedUntil, openedLockOf, pinFailure, type PinAttempt } from './pin';
 
 const SYNC_FIRST_TEXT = 'Saia da sincronização antes. Chame o síndico.';
@@ -419,6 +419,11 @@ export class Session {
   /** Redefine a senha de quem tem fechadura comum (só administração). */
   resetPersonPin(adminPassword: string, staffId: string, newPassword: string, onProgress?: Progress): Promise<void> {
     return resetPersonPin(this.lockHost(), adminPassword, staffId, newPassword, onProgress);
+  }
+
+  /** "Trocar minha senha" de quem entrou com fechadura pessoal (porteiro com confirmação do síndico; administrador sozinho). */
+  changeOwnPassword(currentPassword: string, newPassword: string, opt: OwnPasswordOptions = {}): Promise<void> {
+    return changeOwnPassword(this.lockHost(), currentPassword, newPassword, opt);
   }
 
   /** Remove a senha da pessoa (ela continua na equipe, sem senha). `changeKey`: troca a chave junto (R9). */
@@ -1116,6 +1121,12 @@ export class Session {
   get isAdminLock(): boolean {
     const h = this.header;
     return h.version !== 4 || h.locks.some((l) => l.number === this.lockNumber && l.wrappedSigning !== undefined);
+  }
+
+  /** Esta fechadura é a única do cofre v4? Dica de UI ("Trocar também a chave"); a regra é conferida no commit. */
+  get isOnlyLock(): boolean {
+    const h = this.header;
+    return h.version === 4 && h.locks.length === 1;
   }
 
   /**

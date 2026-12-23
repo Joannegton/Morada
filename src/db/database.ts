@@ -68,6 +68,7 @@ export interface PortariaSchema extends DBSchema {
       | 'vault'
       | 'vault-epoch'
       | 'lockout'
+      | 'approval-lockout'
       | 'settings'
       | 'migrationBlocked'
       | 'sync-config'
@@ -129,6 +130,15 @@ export function openDatabase(name: string = DB_NAME, opts: { onBlocked?: () => v
 
 export async function readLockout(db: Db): Promise<LockoutState> {
   return ((await db.get('meta', 'lockout')) as LockoutState | undefined) ?? { failures: 0, lockedUntil: 0 };
+}
+
+/** Contador SEPARADO das tentativas de confirmação de administrador por outra pessoa (`changeOwnPassword`, ID-058e). */
+export async function readApprovalLockout(db: Db): Promise<LockoutState> {
+  return ((await db.get('meta', 'approval-lockout')) as LockoutState | undefined) ?? { failures: 0, lockedUntil: 0 };
+}
+
+export async function writeApprovalLockout(db: Db, state: LockoutState): Promise<void> {
+  await db.put('meta', state, 'approval-lockout');
 }
 
 export async function writeLockout(db: Db, state: LockoutState): Promise<void> {

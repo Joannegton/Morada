@@ -9,15 +9,16 @@
  */
 import { UserError } from '../errors';
 import { WrongPinError, MASTER_BYTES, randomBytes } from '../crypto/vault';
-import { addAdminLock, addLock, changeLockPin, removeLock, type AdminAccess, rewrapAllLocks, type VaultHeaderV4 } from '../crypto/locks';
-import { validateNewPassword } from '../domain/password';
+import { addAdminLock, addLock, changeAdminPin, changeLockPin, closeAdmin, openAdminLock, removeLock, rotateAdminKey, type AdminAccess, rewrapAllLocks, type VaultHeaderV4 } from '../crypto/locks';
+import { samePassword, validateNewPassword } from '../domain/password';
 import { syncPinProblem } from '../domain/sync-pin';
 import { lockInfoOf, lockKindForRole, rosterProblems } from '../domain/lock-roster';
 import type { StaffRecord } from '../domain/staff';
 import type { StoreName, VaultGuard, WriteTx } from './atomic';
 import type { TabCoordinator } from './coordination';
-import type { Db, StoredRecord } from './database';
-import { buildLoginIndex, indexPeople, readLoginIndex, staffFingerprint, writeLoginIndex } from './login-index';
+import { lockoutDelayMs, readApprovalLockout, writeApprovalLockout, type Db, type StoredRecord } from './database';
+import { buildLoginIndex, indexPeople, lockForUser, NO_LOCK, readLoginIndex, staffFingerprint, writeLoginIndex } from './login-index';
+import { attemptPin, pinFailure } from './pin';
 import { readStoredHeader, sameStoredHeader, type StoredVaultHeader } from './vault-header';
 import { ADMIN_ONLY_TEXT, assertCanChangeMaster, CHANGED_TEXT, withAdmin } from './vault-admin';
 
@@ -338,4 +339,128 @@ export async function retireSharedPin(host: LockHost, adminPassword: string, opt
     host.coord,
   );
   return peopleWithoutPin(host);
+}
+
+export interface OwnPasswordOptions {
+  /** Porteiro: usuário e senha de um administrador presente. Administrador: não usa. */
+  approver?: { username: string; password: string };
+  /** Administrador com a única fechadura do cofre e sem sync: troca também a chave (M novo). */
+  changeKey?: boolean;
+  onProgress?: Progress;
+}
+
+/**
+ * Contador próprio das confirmações de administrador (`meta['approval-lockout']`), com o mesmo atraso progressivo do bloqueio global.
+ * Reserva a tentativa ANTES de derivar, igual para o usuário real e para o caminho falso (-1): nada diz se o nome é de administrador.
+ * Só zera quando uma fechadura de administração abre; acertar a senha de uma fechadura comum (o próprio porteiro) não o toca. Sem isso, o
+ * porteiro chutaria a senha do síndico, cancelaria, acertaria a própria senha (zera o bloqueio global) e repetiria sem limite.
+ */
+async function reserveApproval(host: LockHost): Promise<void> {
+  await host.coord.withWriteLock(async () => {
+    const state = await readApprovalLockout(host.db);
+    if (state.lockedUntil > Date.now()) throw new UserError('Muitas tentativas. Aguarde.');
+    const failures = state.failures + 1;
+    await writeApprovalLockout(host.db, { failures, lockedUntil: Date.now() + lockoutDelayMs(failures) });
+  });
+}
+
+const OWN_WRONG_TEXT = 'A senha atual não confere.';
+export const APPROVER_WRONG_TEXT = 'Usuário ou senha do síndico incorretos. Tente de novo.';
+
+/**
+ * "Trocar minha senha" (ID-058e) de quem entrou com fechadura PESSOAL (a 0 compartilhada usa `Session.changePin`).
+ * - Porteiro (fechadura comum): a senha atual dele (conta no bloqueio) E a confirmação de um administrador presente, com usuário e
+ *   senha (conta no bloqueio global E no contador próprio de confirmação, `reserveApproval`). A assinatura do cabeçalho exige administrador (`changeLockPin`: par novo, mesmo M, índice igual). A
+ *   senha nova nunca é comparada com a do administrador, nem o contrário (sem oráculo). Usuário do administrador desconhecido, da
+ *   portaria ou que não é de administração cai no caminho falso (-1): mesmo custo, mesma mensagem, conta.
+ * - Administrador: a própria senha atual (conta) e a nova, sem terceiro. Única fechadura do cofre: `rotateAdminKey` (âncora e par de
+ *   assinatura novos; a chave antiga deixa de valer) e, com `changeKey` sem sync, M novo e recifragem. Com outras fechaduras:
+ *   `changeAdminPin` (a âncora continua: não corta senha vazada, isso é a saída de administrador).
+ * Nova senha igual à atual é recusada; a regra de cada papel vale (12+ administração, 8+ comum, 8+ com sync).
+ */
+export async function changeOwnPassword(host: LockHost, currentPassword: string, newPassword: string, opt: OwnPasswordOptions = {}): Promise<void> {
+  const progress = opt.onProgress;
+  if (host.lockNumber === 0 || host.staffId === undefined) throw new UserError('Esta sessão troca a senha da portaria em outro lugar.');
+  const header = await readStoredHeader(host.db);
+  if (!header) throw new UserError(CHANGED_TEXT);
+  if (header.version !== 4) throw new UserError('Atualize o cofre antes de trocar a senha.');
+  const own = header.locks.find((l) => l.number === host.lockNumber);
+  if (!own) throw new UserError(CHANGED_TEXT);
+  const isAdmin = own.wrappedSigning !== undefined;
+  const p = await plan(host, host.staffId);
+  if (p.person.number !== host.lockNumber) throw new UserError(CHANGED_TEXT);
+  const bad = passwordProblem(p.person, newPassword, p.syncing);
+  if (bad) throw new UserError(bad);
+  if (samePassword(newPassword, currentPassword)) throw new UserError('A senha nova precisa ser diferente da atual.');
+  if (!currentPassword) throw new WrongPinError();
+  const sole = header.locks.length === 1;
+  if (opt.changeKey && (!isAdmin || !sole)) throw new UserError('Só dá para trocar a chave quando você é a única senha do aparelho.');
+  if (opt.changeKey && p.syncing) throw new UserError(SYNC_KEY_TEXT);
+  const approver = opt.approver;
+  if (!isAdmin && !approver?.password) throw new UserError('Peça ao síndico para confirmar.');
+  await host.queue(() => host.inQueueAssertState(false));
+  if (opt.changeKey) await host.queue(() => host.inQueueAssertState(true));
+
+  if (!isAdmin && approver) {
+    // Só administração vale como confirmação; qualquer outro caso vira o caminho falso (não revela quem é quem).
+    let number = await lockForUser(host.db, approver.username);
+    if (!header.locks.some((l) => l.number === number && l.wrappedSigning !== undefined)) number = NO_LOCK;
+    await reserveApproval(host);
+    progress?.('Conferindo o síndico…');
+    try {
+      await withAdmin(
+        host.db,
+        number,
+        approver.password,
+        async (admin, h) => {
+          if (!sameStoredHeader(h, host.session())) throw new UserError(CHANGED_TEXT);
+          // Uma fechadura de administração abriu: só aqui o contador de confirmação zera. Depois do síndico vem a senha do porteiro
+          // (o acerto dela zera o bloqueio global, mas NÃO o contador de confirmação).
+          await host.coord.withWriteLock(() => writeApprovalLockout(host.db, { failures: 0, lockedUntil: 0 }));
+          progress?.('Conferindo a sua senha…');
+          const mine = await attemptPin(host.db, currentPassword, Date.now, host.coord, { lock: host.lockNumber });
+          if (!mine.ok) throw mine.reason === 'wrong' ? new UserError(OWN_WRONG_TEXT) : pinFailure(mine);
+          progress?.('Criando a senha nova…');
+          const h1 = await changeLockPin(h, admin, host.lockNumber, newPassword);
+          progress?.('Gravando…');
+          await commitHeader(host, h, h1, p, p.records);
+        },
+        host.coord,
+      );
+    } catch (e) {
+      if (e instanceof WrongPinError) throw new UserError(APPROVER_WRONG_TEXT);
+      throw e;
+    }
+    return;
+  }
+
+  progress?.('Conferindo a sua senha…');
+  await withAdmin(
+    host.db,
+    host.lockNumber,
+    currentPassword,
+    async (admin, h) => {
+      if (!sameStoredHeader(h, host.session())) throw new UserError(CHANGED_TEXT);
+      progress?.('Criando a senha nova…');
+      if (!sole) {
+        const h1 = await changeAdminPin(h, host.lockNumber, currentPassword, newPassword);
+        progress?.('Gravando…');
+        await commitHeader(host, h, h1, p, p.records);
+        return;
+      }
+      const h1 = await rotateAdminKey(h, admin, [{ number: host.lockNumber, currentPin: currentPassword, newPin: newPassword }]);
+      if (!opt.changeKey) {
+        progress?.('Gravando…');
+        await commitHeader(host, h, h1, p, p.records);
+        return;
+      }
+      const admin1 = await openAdminLock(h1, host.lockNumber, newPassword);
+      try {
+        await rotateAndCommit(host, { base: h, header: h1, admin: admin1, keep: [host.lockNumber], staff: p.records, snap: p, progress });
+      } finally {
+        closeAdmin(admin1);
+      }
+    },
+    host.coord,
+  );
 }
