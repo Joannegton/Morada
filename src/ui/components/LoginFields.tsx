@@ -18,6 +18,7 @@ export function UsernameField(props: {
   invalid?: boolean;
   describedBy?: string;
   onEnter?: () => void;
+  onBlur?: () => void;
 }) {
   return (
     <label class="field">
@@ -37,6 +38,7 @@ export function UsernameField(props: {
         aria-describedby={props.describedBy}
         value={props.value}
         onInput={(e) => props.onInput(e.currentTarget.value)}
+        onBlur={props.onBlur}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && props.onEnter) {
             e.preventDefault();
@@ -63,6 +65,10 @@ export function PasswordField(props: {
   describedBy?: string;
   enterKeyHint?: 'next' | 'go' | 'done';
   autoFocus?: boolean;
+  /** Criação de senha: `new-password` (o navegador pode sugerir uma). Fora disso, `off`. */
+  isNew?: boolean;
+  /** Enter no campo: avança (o `enterKeyHint="next"` sozinho não faz nada). */
+  onEnter?: () => void;
 }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -84,7 +90,7 @@ export function PasswordField(props: {
           inputMode="text"
           autoFocus={props.autoFocus}
           enterKeyHint={props.enterKeyHint ?? 'go'}
-          autoComplete="off"
+          autoComplete={props.isNew ? 'new-password' : 'off'}
           autoCapitalize="none"
           autoCorrect="off"
           spellcheck={false}
@@ -95,6 +101,12 @@ export function PasswordField(props: {
           aria-describedby={props.describedBy}
           value={props.value}
           onInput={(e) => props.onInput(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && props.onEnter) {
+              e.preventDefault();
+              props.onEnter();
+            }
+          }}
           ref={(el: HTMLInputElement | null) => {
             own.current = el;
             if (props.inputRef) props.inputRef.current = el;

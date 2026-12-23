@@ -15,6 +15,7 @@ export function PinField(props: {
   invalid?: boolean;
   describedBy?: string;
   inputRef?: { current: HTMLInputElement | null };
+  readOnly?: boolean;
 }) {
   return (
     <input
@@ -24,6 +25,7 @@ export function PinField(props: {
       aria-invalid={props.invalid ? true : undefined}
       aria-describedby={props.describedBy}
       autoFocus={props.autoFocus}
+      readOnly={props.readOnly}
       type="password"
       inputMode="text"
       maxLength={128}

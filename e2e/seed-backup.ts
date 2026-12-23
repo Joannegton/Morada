@@ -5,7 +5,7 @@ import { encryptJson } from '../src/crypto/vault';
 import { BACKUP_VERSION, FORMAT } from '../src/db/backup';
 import { pkgContext } from '../src/db/contexts';
 import type { PackageRecord } from '../src/domain/types';
-import { informarOperador, PIN_V2 } from './helpers';
+import { PIN, PIN_V2 } from './helpers';
 
 /**
  * Semeia volume nos e2e por backup restaurado, em vez de cadastrar pela tela. Usa os mesmos módulos do app
@@ -80,7 +80,8 @@ export async function montarBackup(packages: PackageRecord[]): Promise<string> {
 }
 
 /**
- * Restaura as encomendas pela tela ("Já tenho um backup"), informa o operador e termina na tela principal.
+ * Restaura as encomendas pela tela ("Já tenho um backup") e termina na tela principal. O aparelho vazio cria só o acesso do síndico
+ * (nome novo "Porteiro Teste", usuário porteiro.teste, senha = PIN dos helpers): ele entra direto, sem "Quem está no turno?".
  * `arquivo` é um caminho gravável (use `testInfo.outputPath('backup.json')`).
  */
 export async function semearPorBackup(page: Page, packages: PackageRecord[], arquivo: string) {
@@ -89,7 +90,11 @@ export async function semearPorBackup(page: Page, packages: PackageRecord[], arq
   await page.getByRole('button', { name: 'Já tenho um backup' }).click();
   await page.locator('input[type="file"]').setInputFiles(arquivo);
   await page.getByPlaceholder('Senha do backup (ou PIN antigo)').fill(PIN_V2);
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click();
+  await page.getByLabel('Nome do síndico').fill('Porteiro Teste');
+  await page.getByPlaceholder('Usuário do síndico').fill('porteiro.teste');
+  await page.getByPlaceholder('Nova senha do síndico', { exact: true }).fill(PIN);
+  await page.getByPlaceholder('Repita a nova senha').fill(PIN);
   await page.getByRole('button', { name: 'Restaurar', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 60_000 });
-  await informarOperador(page);
+  await expect(page.getByRole('button', { name: 'Ajustes', exact: true })).toBeVisible({ timeout: 60_000 });
 }

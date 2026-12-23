@@ -84,6 +84,7 @@ details.card[open] summary { margin-bottom: 8px; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 h2[tabindex='-1']:focus:not(:focus-visible) { outline: none; }
 .error { color: var(--danger); font-weight: 600; }
+.info { border: 1px solid var(--border); padding: 10px 12px; border-radius: var(--radius); }
 .warning { background: var(--warn-bg); color: var(--warn-text); padding: 10px 12px; border-radius: var(--radius); }
 
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); }

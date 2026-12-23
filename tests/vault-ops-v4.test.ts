@@ -574,32 +574,32 @@ describe('restauração com cofre v4 (R3)', () => {
     expect(() => parseBackup(JSON.stringify({ ...file, version: 4 }))).toThrow(InvalidBackupError);
   });
 
-  it('backup v3 com senha alfanumérica (qualquer formato bem formado) restaura em aparelho vazio com { v4: true }, sem regra de senha fácil', async () => {
+  it('backup v3 com senha alfanumérica (qualquer formato bem formado) restaura em aparelho vazio, sem regra de senha fácil no backup', async () => {
     for (const senha of ['girassol azul 42', 'portaria1', 'abc']) {
       const { text } = await backupText('ZZ998', senha);
       const db = await openDatabase(`ops-${++n}`);
-      await restoreBackup(db, parseBackup(text), senha, C, { v4: true });
-      await assertHealthy(db, 0, senha, 0, 0);
+      await restoreBackup(db, parseBackup(text), senha, C, { v4: { username: 'ana.sindica', password: ADMIN_PIN, newStaffName: 'Ana Sindica' } });
+      await assertHealthy(db, 1, ADMIN_PIN, 0, 0);
     }
     const { text } = await backupText('ZZ997', 'ok');
-    await expect(restoreBackup(await openDatabase(`ops-${++n}`), parseBackup(text), 'ok\uD800', C, { v4: true })).rejects.toThrow();
+    await expect(restoreBackup(await openDatabase(`ops-${++n}`), parseBackup(text), 'ok\uD800', C, { v4: { username: 'ana.sindica', password: ADMIN_PIN, newStaffName: 'Ana Sindica' } })).rejects.toThrow();
   });
 
-  it('em aparelho vazio cria v4 com a fechadura 0 e o PIN do backup; com cofre gravado recusa', async () => {
+  it('em aparelho vazio cria v4 só com a fechadura do síndico (sem a 0); com cofre gravado recusa', async () => {
     const { text, pin: bpin } = await backupText();
     const db = await openDatabase(`ops-${++n}`);
-    const keys = await restoreBackup(db, parseBackup(text), bpin, C, { v4: true });
+    const keys = await restoreBackup(db, parseBackup(text), bpin, C, { v4: { username: 'ana.sindica', password: ADMIN_PIN, newStaffName: 'Ana Sindica' } });
     const header = (await readStoredHeader(db)) as VaultHeaderV4;
     expect(header.version).toBe(4);
-    expect(header.locks.map((l) => l.number)).toEqual([0]);
+    expect(header.locks.map((l) => l.number)).toEqual([1]);
     expect(header.locks[0]!.wrappedSigning).toBeDefined();
-    await assertHealthy(db, 0, bpin, 0, 0);
+    await assertHealthy(db, 1, ADMIN_PIN, 0, 0);
     const s = await Session.open(db, keys, C);
     expect(s.vaultVersion).toBe(4);
     expect(s.list().map((p) => p.code)).toEqual(['ZZ999']);
 
     // Já há cofre (v4): o caminho de aparelho vazio não grava por cima.
-    await expect(restoreBackup(db, parseBackup(text), bpin, C, { v4: true })).rejects.toBeInstanceOf(UserError);
+    await expect(restoreBackup(db, parseBackup(text), bpin, C, { v4: { username: 'ana.sindica', password: ADMIN_PIN, newStaffName: 'Ana Sindica' } })).rejects.toBeInstanceOf(UserError);
     // A restauração comum (v2) continua recusando cofre v4.
     await expect(restoreBackup(db, parseBackup(text), bpin, C)).rejects.toBeInstanceOf(UserError);
   });
@@ -825,17 +825,17 @@ describe('revisão do 057b: restauração', () => {
     }
   });
 
-  it('restoreBackup v4 em aparelho vazio aceita PIN já existente (121212) e abre com ele', async () => {
+  it('restoreBackup v4 em aparelho vazio aceita backup com PIN fraco (121212) e abre só com a senha do síndico', async () => {
     useMarkerStorage(undefined);
     const src = await openDatabase(`ops-${++n}`);
     await initializeVaultV2(src, '121212', C);
     const text = await (await exportV3(src, '121212')).text();
     installMarker();
     const db = await openDatabase(`ops-${++n}`);
-    const keys = await restoreBackup(db, parseBackup(text), '121212', C, { v4: true });
-    expect(((await readStoredHeader(db)) as VaultHeaderV4).locks.map((l) => l.number)).toEqual([0]);
+    const keys = await restoreBackup(db, parseBackup(text), '121212', C, { v4: { username: 'ana.sindica', password: ADMIN_PIN, newStaffName: 'Ana Sindica' } });
+    expect(((await readStoredHeader(db)) as VaultHeaderV4).locks.map((l) => l.number)).toEqual([1]);
     await expect(Session.open(db, keys, C)).resolves.toBeDefined();
-    await assertHealthy(db, 0, '121212', 0, 0);
+    await assertHealthy(db, 1, ADMIN_PIN, 0, 0);
   });
 });
 

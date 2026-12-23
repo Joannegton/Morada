@@ -1,5 +1,5 @@
 import { UserError, VaultChangedError, VaultTamperedError, WrongBackupPinError } from '../errors';
-import { createSharedLockVault, rewrapAllLocks, type VaultHeaderV4 } from '../crypto/locks';
+import { createLockedVault, rewrapAllLocks, type VaultHeaderV4 } from '../crypto/locks';
 import { UUID_RE } from '../domain/uuid';
 import { openBackupKey, WRAPPED_BACKUP_KEY_BYTES, type BackupKeyHeader } from '../crypto/backup-key';
 import {
@@ -23,14 +23,16 @@ import { parseContactRecord, pickLatestPerUnit } from '../domain/contacts';
 import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
 import type { ContactRecord } from '../domain/contacts';
-import { assertStaffList, normalizeUsername, parseStaffRecord, type StaffRecord } from '../domain/staff';
+import { assertStaffList, normalizeUsername, parseStaffRecord, parseUsername, type StaffRecord } from '../domain/staff';
+import { lockKindForRole, planAdminPerson } from '../domain/lock-roster';
+import { samePassword, validateNewPassword } from '../domain/password';
 import type { PackageRecord } from '../domain/types';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
 import { atomicWrite, type StoreName, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, LoginIndex, StoredRecord } from './database';
 import { markVaultV4, newVaultBaseEpoch, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, vaultV4MarkerEpoch, type StoredVaultHeader } from './vault-header';
-import { bindSharedLock } from './pin';
+import { bindNewLock } from './pin';
 import { buildLoginIndex, indexPeople, writeLoginIndex } from './login-index';
 import { assertCanChangeMaster, withAdmin } from './vault-admin';
 import { decryptStaffLenient, type UnreadableRecord } from './rekey';
@@ -682,44 +684,92 @@ async function verifyBackupWithPin(backup: ParsedBackup, backupPin: string): Pro
   }
 }
 
+/** Síndico do aparelho vazio (ID-058c): quem entra depois de restaurar. Só a fechadura dele é criada (nada de fechadura 0). */
+export interface V4Restore {
+  /** Usuário de entrada (normalizado aqui). Backup antigo sem usuário: é o síndico quem o define. */
+  username: string;
+  /** Senha do síndico: 12 ou mais caracteres e diferente da senha do backup. */
+  password: string;
+  /** Pessoa ativa do backup com papel síndico ou subsíndico. Sem ela nem `newStaffName`, procura pelo usuário. */
+  staffId?: string;
+  /** Cria a pessoa (papel síndico, número livre) na mesma transação. */
+  newStaffName?: string;
+}
+
+/**
+ * Síndicos e subsíndicos ativos da equipe do backup (confere a senha do backup; não grava nada). Para a tela escolher quem entra.
+ * Custa uma derivação PBKDF2 do backup aqui e outra em `restoreBackup`: duas esperas, uma por passo da tela.
+ */
+export async function backupAdmins(backup: ParsedBackup, backupPin: string): Promise<StaffRecord[]> {
+  const verified = await verifyBackupWithPin(backup, backupPin);
+  return verified.staff
+    .map((r) => parseStaffRecord(JSON.parse(decoder.decode(r.plain))))
+    .filter((p) => p.active && lockKindForRole(p.role) === 'admin');
+}
+
 /**
  * Restaura substituindo todos os dados do aparelho.
  * Antes de apagar qualquer coisa, confere o PIN e decifra todos os registros:
  * se algo estiver corrompido, o aparelho continua intacto.
- * Sempre cria um cofre v2 com M novo e recifra tudo com ele (o M do aparelho de origem nunca é reaproveitado).
+ * Sempre cria um cofre com M novo e recifra tudo com ele (o M do aparelho de origem nunca é reaproveitado).
  * Limpa também a sincronização (`sync` e `sync-config`), na mesma transação.
  * Assinaturas que nenhuma encomenda referencia não são gravadas.
  *
- * `opts.v4` (aparelho VAZIO, ID-057b; ainda não ligado na interface): cria um cofre v4 com a fechadura nº 0 (administração
- * provisória) com o PIN do backup (`existingPin`: o PIN já abriu o aparelho de origem, então não passa pelas regras de PIN novo,
- * só 6+ dígitos), o canário `vault-epoch` na mesma transação, e devolve as chaves já amarradas à fechadura 0. Recusa se já existe
- * cofre (de qualquer versão): aparelho com cofre v4 restaura por `restoreIntoLocked`.
+ * `opts.v4` (aparelho VAZIO, ID-058c): cria um cofre v4 só com a fechadura do síndico (administração, senha de 12+ caracteres,
+ * diferente da senha do backup), sem fechadura 0. A pessoa é síndico/subsíndico ativo da equipe do backup, ou criada com papel
+ * síndico (e usuário) na mesma transação; o usuário vai para a equipe, que passa por `rosterProblems` antes de gravar. O índice de
+ * entrada e o canário `vault-epoch` saem na mesma transação. Devolve as chaves já amarradas à fechadura do síndico. Recusa se já
+ * existe cofre (de qualquer versão): aparelho com cofre v4 restaura por `restoreIntoLocked`.
  */
 export async function restoreBackup(
   db: Db,
   backup: ParsedBackup,
   pin: string,
   coord: TabCoordinator = browserCoordinator(),
-  opts: { v4?: boolean } = {},
+  opts: { v4?: V4Restore } = {},
 ): Promise<VaultKeys> {
   // Restaurar apagaria M′ (e o código novo anotado) de uma troca de chave em andamento: recusa antes de qualquer trabalho.
   if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
   // R3: um aparelho que já foi v4 (marcador local) nunca volta a v2, nem por restauração.
   if (!opts.v4 && vaultV4MarkerEpoch() !== null) throw new VaultTamperedError();
+  // Senha do síndico: confere antes de qualquer derivação lenta (não conta tentativa nenhuma).
+  let sindicoUser = '';
+  if (opts.v4) {
+    sindicoUser = parseUsername(opts.v4.username);
+    const invalid = validateNewPassword(opts.v4.password, { admin: true, username: sindicoUser });
+    if (invalid) throw new UserError(invalid);
+    if (samePassword(opts.v4.password, pin)) throw new UserError('A senha do síndico precisa ser diferente da senha do backup.');
+  }
   const h = backup.header;
   const verified =
     h.version === 3
       ? await verifyRecords(await openBackupKey(pin, h), backup, v3Context)
       : await verifyRecords((await openVault(pin, h)).data, backup, sameContext);
 
-  const next = opts.v4 ? await createSharedLockVault(pin, { existingPin: true, baseEpoch: newVaultBaseEpoch() }) : await createVault(pin);
+  let loginIndex: LoginIndex | null = null;
+  let next: Awaited<ReturnType<typeof createVault>> | Awaited<ReturnType<typeof createLockedVault>>;
+  if (opts.v4) {
+    const people = verified.staff.map((r) => parseStaffRecord(JSON.parse(decoder.decode(r.plain))));
+    const plan = planAdminPerson(
+      people,
+      { ...(opts.v4.newStaffName !== undefined ? { name: opts.v4.newStaffName } : { staffId: opts.v4.staffId }), username: sindicoUser },
+      { roles: ['sindico', 'subsindico'], now: new Date().toISOString(), newId: () => crypto.randomUUID() },
+    );
+    const vault = await createLockedVault(plan.record.number, opts.v4.password, { baseEpoch: newVaultBaseEpoch() });
+    next = vault;
+    // A pessoa nova (ou com usuário definido agora) entra na lista que será recifrada, junto com o cofre.
+    verified.staff = [...verified.staff.filter((r) => r.id !== plan.record.id), { id: plan.record.id, plain: new TextEncoder().encode(JSON.stringify(plan.record)) }];
+    loginIndex = await buildLoginIndex(indexPeople(plan.staff, vault.header));
+  } else {
+    next = await createVault(pin);
+  }
   const epoch = next.header.version === 4 ? await sealVaultEpoch(next.keys.data, next.header) : null;
   const sealed = await sealVerified(verified, next.keys.data);
 
   // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
   await coord.withWriteLock(async () => {
     if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT); // outra janela preparou no meio
-    await atomicWrite(db, RESTORE_STORES, (tx, add) => clearAndPut(tx, add, { header: next.header, epoch }, sealed, false), {
+    await atomicWrite(db, RESTORE_STORES, (tx, add) => clearAndPut(tx, add, { header: next.header, epoch }, sealed, false, loginIndex), {
       // Fail-closed: o caminho v2 grava um cofre v2 e, com cofre v4 gravado, nunca rebaixa (R3). O v4 só entra em aparelho vazio.
       accept: opts.v4 ? (cur) => !cur : (cur) => !cur || cur.version !== 4,
       reject: () => new UserError(V4_RESTORE_TEXT),
@@ -736,7 +786,7 @@ export async function restoreBackup(
   });
   if (next.header.version === 4) markVaultV4(next.header.epoch);
   coord.announce('restored');
-  return next.header.version === 4 ? bindSharedLock(next.keys) : next.keys;
+  return next.header.version === 4 ? bindNewLock(next.keys, next.header) : next.keys;
 }
 
 /**

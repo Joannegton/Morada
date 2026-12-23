@@ -1,5 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
-import { informarOperador, PIN_V2 } from './helpers';
+import { PIN } from './helpers';
 import { semearPorBackup, encomendaSintetica } from './seed-backup';
 
 test.setTimeout(120_000);
@@ -67,10 +67,11 @@ test('ID-047: encomenda baixada em outra aba é recusada com a mensagem dentro d
   // Outra aba devolve a BP0202 pelo Histórico enquanto o diálogo está aberto.
   const p2 = await context.newPage();
   await p2.goto('/');
-  await p2.getByPlaceholder('Senha da portaria').fill(PIN_V2);
+  // O aparelho foi semeado com o acesso do síndico (usuário e senha): a outra aba entra do mesmo jeito.
+  await p2.getByPlaceholder('Usuário', { exact: true }).fill('porteiro.teste');
+  await p2.getByPlaceholder('Senha', { exact: true }).fill(PIN);
   await p2.getByRole('button', { name: 'Entrar' }).click();
-  await expect(p2.getByRole('heading', { name: 'Quem está no turno?' })).toBeVisible({ timeout: 30_000 });
-  await informarOperador(p2, 'Outro Porteiro');
+  await expect(p2.getByRole('button', { name: 'Ajustes', exact: true })).toBeVisible({ timeout: 120_000 });
   await p2.getByRole('button', { name: /Histórico/ }).click();
   await p2.getByRole('button', { name: /BP0202/ }).click();
   await p2.getByRole('button', { name: 'Devolvida à transportadora' }).click();
