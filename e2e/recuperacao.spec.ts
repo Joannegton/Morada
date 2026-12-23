@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createFakeSyncServer, type FakeSyncServer } from '../tests/helpers/fake-sync-server';
-import { criarContaEAjustes, ligaServidor, novoAparelho, ORIGIN, PIN, receber } from './sync-helpers';
+import { criarContaEAjustes, ligaServidor, novoAparelho, ORIGIN, PIN, receber, sincronizarAte } from './sync-helpers';
 
 /**
  * Código de recuperação, aparelhos e tela de restauração (ID-039), de ponta a ponta. Dois contextos de navegador falam
@@ -181,8 +181,7 @@ test('servidor restaurado: tela de recadastro, nunca "pareie de novo"', async ({
   await ligaServidor(page.context(), server);
   const card = await prepararA(page, server, 'RES111222', '3303');
   server.restore({ records: [], head: 0, jseq: 0 });
-  await card.getByRole('button', { name: 'Sincronizar agora' }).click();
-  await expect(card.getByTestId('sync-status')).toHaveText('Servidor restaurado. Peça o código de recadastro ao administrador.', { timeout: 30_000 });
+  await sincronizarAte(card, 'Servidor restaurado. Peça o código de recadastro ao administrador.');
   await expect(card.getByTestId('restore-form')).toBeVisible();
   await expect(card).not.toContainText(/parear|pareie/i);
   await expect(card.getByRole('button', { name: 'Adicionar aparelho' })).toHaveCount(0);

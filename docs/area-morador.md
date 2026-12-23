@@ -32,7 +32,7 @@ Referências como "3.5" ou "2.6" apontam para `docs/arquitetura-sync.md`.
 Portaria
   M ──HKDF "pe:unit-wrap:v1"──> Kw (AES-GCM, não extraível)                         [novo em deriveUseKeys]
   Kw embrulha:
-   • o cartão do apto (no servidor, texto claro com enchimento fixo de 8 KiB):
+   • o cartão do apto (no servidor, texto claro com enchimento fixo de 16 KiB):
        card = AES-GCM(Kw, {v, label:"BLOCO|APTO", tag, gen, ku, names:bool,
                            members:[{id, pkh, since, by}], revoked:[{pkh, on}]},
                       AAD "unit-card:v1:<condoId>:<keyId hex>:<tag hex>")
@@ -54,8 +54,12 @@ Morador (aparelho)
 - **Por que o cartão fica no servidor:** a troca de geração precisa de um árbitro atômico (`FOR UPDATE`, `baseGen`, `card_rev`). O cartão é opaco para o servidor.
 - **`members`** é a lista **autenticada** (por M) de quem foi confirmado. `pkh` são os 16 primeiros bytes do SHA-256 da chave pública, e `by` é o aparelho que confirmou. A portaria só entrega K_u a quem está em `members` e **não** está em `revoked` (2.3).
 - **`names`:** o síndico pode desligar os nomes de um apto (canal de correção da LGPD, seção 7).
-- **Enchimento fixo** (B5): o cartão sempre tem 8 KiB de texto claro, e o envelope (2.4) sempre 512 B. O servidor não aprende o número de membros nem o de revogados pelo tamanho.
+- **Enchimento fixo** (B5): o cartão sempre tem 16 KiB de texto claro (16412 B cifrado), e o envelope (2.4) sempre 512 B. O servidor não aprende o número de membros nem o de revogados pelo tamanho.
 - **Ks** é criada quando o primeiro apto é habilitado e vale enquanto M valer. A troca de M a apaga junto com os aptos (3.6).
+
+**Tetos do cartão:** até **16 membros** (6 ativos mais os pendentes). No pior caso exato (400 revogados, 16 membros, rótulo de 21 caracteres e `gen` máxima) o cartão ainda cabe nos 16 KiB, e há teste para isso. Passar de 16 membros dá `UnitFormatError`. `sign` fica com a AAD `unit-sign:v1:<condoId>:<keyId hex>`, como acima.
+
+**Formato do `revoked` no cartão e constantes de tamanho (ID-068, para o ID-069).** No cartão cifrado, `revoked` é um único campo base64url com 20 B por entrada: `pkh` (16 B) + `on` (u32 BE, minutos desde o epoch); teto de 400 entradas (~10,7 KB). `members` segue em JSON. A comparação de `pkh` e o `unit-gen` usam os mesmos 16 B. Tamanhos fixos: cartão 16412 B (16384 + 28); caixa 2076, 4124, 8220 ou 16412 B; envelope 605 B (65 + 512 + 28); assinatura 64 B; ctx 193 B; mensagem da caixa 79 B; mensagem da entrega 225 B; `sign` até 512 B.
 
 ### 2.2 Projeção mínima (o que entra na caixa)
 
@@ -117,12 +121,12 @@ O risco é um servidor (ou uma corrida entre aparelhos) devolver um cartão **an
 
 Defesas:
 1. **`revoked: [{pkh, on}]` no cartão, só cresce.** Toda geração nova copia a lista anterior e acrescenta. A portaria **nunca** entrega K_u a um `pkh` dessa lista, mesmo que ele esteja em `members`.
-2. **Registro sincronizado `unit-gen`** (novo `kind`, cifrado com M como os demais, id = `tag` em hex): `{gen, revoked:[{pkh, on}], names:{on:bool, n:u32}}`. O merge:
+2. **Registro sincronizado `unit-gen`** (novo `kind`, cifrado com M como os demais, id = `tag` em hex): `{gen, revoked:[{pkh, on}], prunedBefore, names:{on:bool, n:u32}}`. `on` e `prunedBefore` são u32, em minutos. O merge:
    - pega o maior `gen`;
    - faz a união de `revoked`;
    - em `names`, fica o de maior `n`; no empate, vence `on:false`, o lado da privacidade (N2c).
 
-   O merge é comutativo, associativo, idempotente e monotônico (seção 5). Só um aparelho com `units_admin` incrementa `names.n`, porque a tela só aparece para ele. O servidor não vê o registro, então essa é uma regra do cliente. A troca automática e a publicação copiam `names` do `unit-gen` para o cartão e para a caixa. Teto de 400 entradas em `revoked`; acima disso, saem as de `on` mais antigo, com mais de 2 anos (limite documentado).
+   O merge é comutativo, associativo, idempotente e monotônico (seção 5). Só um aparelho com `units_admin` incrementa `names.n`, porque a tela só aparece para ele. O servidor não vê o registro, então essa é uma regra do cliente. A troca automática e a publicação copiam `names` do `unit-gen` para o cartão e para a caixa. **Teto e poda dentro do estado:** `revoked` do `unit-gen` tem no máximo **800** entradas, todas com `on >= prunedBefore`; o cartão, no máximo **400**. `prunedBefore` (u32, minutos) só sobe (merge pelo máximo), e o merge descarta o que está abaixo dele. No mesmo `pkh`, o merge fica com o `on` mais recente. Quando a união passa de 400, o merge sobe `prunedBefore` até `min(401ª mais nova + 1, maior on − 2 anos)`: **nunca esquece revogação com menos de 2 anos** em relação à mais recente, então a união pode ficar entre 401 e 800. Só se passar de 800 (mais de 800 revogações em menos de 2 anos) o corte sobe até caber em 800, de forma determinística, para o merge continuar fechado (o parse aceita até 800). `prunedBefore` pode subir mesmo sem apagar nada (é só o limite). Ao **revogar** (`addRevoked`, troca de geração), o teto é 400 e só se esquecem entradas com mais de 2 anos; com 400 revogações em menos de 2 anos o aparelho lança `UnitRevokedLimitError` ("Limite de celulares removidos deste apto atingido. Chame o síndico.") e não gira. `cardIsCurrent` compara só as entradas com `on >= prunedBefore`. Limite documentado: se revogações concorrentes deixarem o `unit-gen` com mais de 400 recentes, o cartão (400) não cobre o registro e nenhuma geração nova sai até o síndico intervir; acima de 800 recentes o merge esquece as mais antigas.
 3. **O aparelho só gira ou publica depois de um ciclo com pull completo** e só se o cartão do servidor tiver `gen` maior ou igual ao `unit-gen` sincronizado **e** `revoked` contiver o `revoked` sincronizado. Se não, o apto fica "Cartão desatualizado no servidor" e nada sai. Ao girar, o aparelho grava `unit-gen` novo na mesma transação local e o envia.
 4. A maior `gen` vista também fica em memória local cifrada. O aparelho recusa publicar numa `gen` menor.
 5. O servidor recusa caixa com `gen` diferente de `units.gen` (M6).
@@ -134,13 +138,14 @@ Defesas:
 O par ECDH P-256 do membro é gerado no celular (B3). A privada é gerada **extraível só para ser embrulhada**: `exportKey('pkcs8')`, embrulho com a chave do cofre local, reimportação imediata como **não extraível** e `fill(0)` no pkcs8.
 
 ```
-ctx  = "unit-env:v1" (11 B ASCII) ‖ condoId (16 B) ‖ tag (16 B) ‖ memberId (16 B) ‖ gen (u32 BE)
-       ‖ ephPub (65 B raw) ‖ memberPub (65 B raw)                                   (B1, N7: tamanho fixo, 195 B)
+ctx  = prefixo (11 B ASCII: "unit-en1:v1" na 1ª entrega, "unit-enN:v1" nas trocas) ‖ condoId (16 B) ‖ tag (16 B) ‖ memberId (16 B) ‖ gen (u32 BE)
+       ‖ ephPub (65 B raw) ‖ memberPub (65 B raw)                                   (B1, N7: tamanho fixo, 193 B)
 k    = HKDF(ECDH(eph, memberPub) ‖ extra, info = ctx)
 env  = ephPub ‖ AES-GCM(k, pad512({label, tag, gen, ku, condoId, apiOrigin, ksPub?}), AAD = ctx)
 sig  = ECDSA(Ks, ctx ‖ SHA-256(env))                                                (M2; ausente só na 1ª entrega)
 ```
 
+- **Destinatário (ID-068):** a portaria só sela para um `UnitMember` do cartão autenticado: o `memberId` bate, o `pkh` da chave pública (`memberPub`) é igual ao `pkh` do cartão e o `pkh` não está em `revoked`. Isso fecha a troca da `pubKey` de um membro ativo pela de um ex-membro pelo servidor. `apiOrigin` do envelope só aceita `https:` (e `http://localhost`/`127.0.0.1`, para desenvolvimento).
 - **Primeira entrega (no convite):** `extra = HKDF(S, "pe:invite-bind:v1")`. S é o segredo do convite e o servidor não o tem, então o servidor não forja a entrega. Ela leva **`ksPub`**, que o morador **fixa** a partir daí. Assim a chave de assinatura chega por um canal autenticado por S.
 - **Trocas de geração:** `extra` vazio, e a entrega vai **assinada por Ks**. O morador recusa entrega sem assinatura válida da `Ks_pub` fixada. Isso fecha a brecha da rev. 1 (ex-membro + servidor comprometido forjando a geração seguinte): o ex-membro não tem Ks.
 - **Codificação fixa (N7):** todas as mensagens assinadas e o `ctx` usam só campos de tamanho fixo na ordem acima: UUIDs em 16 B, `tag` em 16 B, `gen` em u32 big-endian, chaves públicas P-256 em formato raw não comprimido de 65 B e hashes de 32 B. Não há separador nem texto variável. O ID-068 traz um vetor de teste fixo para cada mensagem.
@@ -354,7 +359,7 @@ CREATE TABLE units (
   condo_id uuid NOT NULL REFERENCES condos ON DELETE CASCADE,
   tag bytea NOT NULL CHECK (length(tag) = 16),
   gen int NOT NULL CHECK (gen >= 1),
-  card bytea NOT NULL CHECK (length(card) = 8220),           -- 8 KiB + 28, enchimento fixo (B5)
+  card bytea NOT NULL CHECK (length(card) = 16412),          -- 16 KiB + 28, enchimento fixo (B5)
   card_rev bigint NOT NULL DEFAULT 1,
   needs_rotation boolean NOT NULL DEFAULT false,
   created_on date NOT NULL DEFAULT current_date,
@@ -525,7 +530,7 @@ Sai do texto atual: "substitui a ideia de só consulta por link — fora do esco
   4. e2e copiando a situação.
 - **ID-068 Cripto da área do morador** — M. Depende de: ID-067.
   Aceite:
-  1. `crypto/unit-keys.ts`: Kw; cartão com `revoked` e enchimento fixo de 8 KiB (A1, B5); caixa com faixas, AAD e **assinatura Ks** (M2); envelope ECDH de 512 B fixos com contexto completo (B1), primeira entrega amarrada a S e levando `ksPub`, as seguintes assinadas por Ks; K_u **sorteada** a cada geração (A3);
+  1. `crypto/unit-keys.ts`: Kw; cartão com `revoked` e enchimento fixo de 16 KiB (A1, B5); caixa com faixas, AAD e **assinatura Ks** (M2); envelope ECDH de 512 B fixos com contexto completo (B1), primeira entrega amarrada a S e levando `ksPub`, as seguintes assinadas por Ks; K_u **sorteada** a cada geração (A3);
   2. privada ECDH extraível só para o embrulho, reimportada como não extraível, pkcs8 zerado (B3);
   3. merge puro de `unit-gen` (maior `gen`, união de `revoked`, teto de 400) com propriedades comutativa, associativa, idempotente e monotônica (A1);
   4. testes: vetores; trocar `ephPub`, `memberPub`, `condoId`, `tag`, `gen` ou `memberId` faz falhar; entrega sem assinatura ou com outra Ks é recusada; caixa assinada por outra chave é recusada; código de 6 dígitos muda com a `pubKey`;
@@ -558,6 +563,7 @@ Sai do texto atual: "substitui a ideia de só consulta por link — fora do esco
   6. sem `VITE_SYNC_ORIGIN` nada aparece.
 - **ID-071 App do morador (só consulta)** — M. Depende de: ID-070. **Primeiro valor para o morador.**
   Aceite:
+  0. o morador aceita a primeira entrega **uma única vez** e apaga S e `bind` em seguida;
   1. `#convite=` com **`history.replaceState` imediato**, conferência do host, claim, código e espera (M1);
   2. banco `portaria-morador`, sem nunca abrir `portaria-encomendas` (B6), PIN 6+ e pedido de `storage.persist()`;
   3. **parse estrito** de caixa, envelope e respostas, com `asOf` monotônico (B2);
@@ -599,7 +605,7 @@ Sai do texto atual: "substitui a ideia de só consulta por link — fora do esco
   - privada não extraível depois da reimportação;
   - pkcs8 zerado;
   - N1: `unit_sign_pub` trocado no servidor, privada de outra chave ou `sign` com AAD trocada fazem o convite falhar com o alerta;
-  - N7: vetores fixos do `ctx` (195 B), da mensagem da caixa e da mensagem da entrega;
+  - N7: vetores fixos do `ctx` (193 B), da mensagem da caixa e da mensagem da entrega;
   - N2c: merge de `names` (maior `n`, empate `on:false`) com as 4 propriedades.
 - **ID-069:**
   - rotas de administração sem `units_admin` respondem 403;
@@ -678,7 +684,7 @@ Sai do texto atual: "substitui a ideia de só consulta por link — fora do esco
 | B2 parse estrito | `onlyKeys`, enums, tamanhos, datas, `cleanText`, `asOf` | 4.1 | 071 |
 | B3 privada ECDH | extraível só para embrulhar; reimportada não extraível; pkcs8 zerado | 2.4 | 068 |
 | B4 PIN e persistência | README | 2.6 | 071, 074 |
-| B5 enchimento | cartão de 8 KiB, envelope de 512 B | 2.1, 8.1 | 068 |
+| B5 enchimento | cartão de 16 KiB, envelope de 512 B | 2.1, 8.1 | 068 |
 | B6 isolamento do banco | modo morador nunca abre `portaria-encomendas` | 2.6 | 071 |
 | B7 rate limit | `'unit-claim'` próprio | 3.2, 8.1 | 069 |
 
