@@ -37,7 +37,7 @@ describe('usuário digitado no login', () => {
 
 describe('número inexistente', () => {
   it('faz uma derivação de PBKDF2, igual ao PIN errado, e só então recusa', async () => {
-    const pin = 'girassol azul 42';
+    const pin = 'Girassol azul 42!';
     const { header } = await createSharedLockVault(pin);
     const derive = vi.spyOn(crypto.subtle, 'deriveKey');
     try {

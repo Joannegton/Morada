@@ -7,13 +7,16 @@
 import { isGuessablePin } from './guessable-pin';
 
 export const PASSWORD_MIN_LENGTH = 8;
-/** Só dígitos (CPF, data, telefone): precisa de mais. */
-export const PASSWORD_MIN_LENGTH_DIGITS = 10;
 export const ADMIN_PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 64;
 
-/** Decisão de produto pendente: exigir ao menos uma letra e um dígito. Desligado por ora. */
-export const REQUIRE_LETTER_AND_DIGIT = false;
+/**
+ * Composição obrigatória da senha NOVA (decisão do usuário, 2026-12-23): ao menos um número, uma letra maiúscula e um
+ * caractere especial (nem letra, nem número, nem espaço). Roda sobre a forma NFKC. Dígito é só ASCII (os demais são recusados).
+ */
+const HAS_DIGIT = /[0-9]/;
+const HAS_UPPER = /\p{Lu}/u;
+const HAS_SPECIAL = /[^\p{L}\p{N}\s]/u;
 
 export const GUESSABLE_PASSWORD_MESSAGE = 'Senha fácil de adivinhar. Evite datas, sequências e nomes comuns.';
 export const INVALID_CHARACTER_MESSAGE = 'A senha tem um caractere que não pode ser usado. Troque por letras, números ou símbolos.';
@@ -28,8 +31,6 @@ export interface PasswordOptions {
   admin: boolean;
   /** Usuário já normalizado (ou não: é normalizado aqui). Usado só para recusar senha que o contém. */
   username?: string;
-  /** Para testes e para ligar a regra de composição; o padrão é `REQUIRE_LETTER_AND_DIGIT`. */
-  requireLetterAndDigit?: boolean;
 }
 
 /** Forma que o PBKDF2 recebe. */
@@ -37,6 +38,30 @@ export const nfkc = (s: string): string => s.normalize('NFKC');
 
 /** Mesma senha depois do NFKC (comparações nova≠atual etc.). */
 export const samePassword = (a: string, b: string): boolean => nfkc(a) === nfkc(b);
+
+/** Regra visível nas telas (texto único). */
+export const passwordRuleText = (admin: boolean): string =>
+  `${admin ? ADMIN_PASSWORD_MIN_LENGTH : PASSWORD_MIN_LENGTH} caracteres ou mais, com número, letra maiúscula e caractere especial.`;
+
+/** Partes da composição que faltam (ordem fixa). */
+function compositionMissing(s: string): string[] {
+  const out: string[] = [];
+  if (!HAS_DIGIT.test(s)) out.push('número');
+  if (!HAS_UPPER.test(s)) out.push('letra maiúscula');
+  if (!HAS_SPECIAL.test(s)) out.push('caractere especial');
+  return out;
+}
+
+/** O que ainda falta, ao vivo, para a senha digitada ("Falta: 3 caracteres, número."), ou '' se nada. */
+export function passwordShortfall(pw: string, admin: boolean): string {
+  if (!pw) return '';
+  const s = nfkc(pw);
+  const parts: string[] = [];
+  const missing = (admin ? ADMIN_PASSWORD_MIN_LENGTH : PASSWORD_MIN_LENGTH) - codePoints(s).length;
+  if (missing > 0) parts.push(missing === 1 ? '1 caractere' : `${missing} caracteres`);
+  parts.push(...compositionMissing(s));
+  return parts.length ? `Falta: ${parts.join(', ')}.` : '';
+}
 
 /** Sem caixa e sem acento, para comparar com a lista e com o usuário. */
 function fold(s: string): string {
@@ -141,9 +166,9 @@ export function isGuessablePassword(pw: string, username?: string): boolean {
 }
 
 /**
- * Regra da senha nova. Devolve a mensagem (pt-BR) ou null. Comum: 8 a 64 (10+ se só números); administração: 12 a 64.
- * Recusa controle, formatação invisível, uso privado, não atribuído, surrogate solto e espaço nas pontas. Sem regra de
- * composição (ver `REQUIRE_LETTER_AND_DIGIT`).
+ * Regra da senha nova. Devolve a mensagem (pt-BR) ou null. Comum: 8 a 64; administração: 12 a 64; em ambas, ao menos um
+ * número, uma letra maiúscula e um caractere especial. Recusa controle, formatação invisível, uso privado, não atribuído,
+ * surrogate solto e espaço nas pontas.
  */
 export function validateNewPassword(pw: string, opts: PasswordOptions): string | null {
   if (/\p{Cs}/u.test(pw)) return INVALID_CHARACTER_MESSAGE;
@@ -152,16 +177,14 @@ export function validateNewPassword(pw: string, opts: PasswordOptions): string |
   if (/[\p{Cc}\p{Cf}\p{Co}\p{Cn}]|(?![0-9])\p{Nd}/u.test(s)) return INVALID_CHARACTER_MESSAGE;
   if (s !== s.trim()) return 'A senha não pode começar nem terminar com espaço.';
   const n = codePoints(s).length;
-  const digitsOnly = /^[0-9]+$/.test(s);
   if (opts.admin) {
     if (n < ADMIN_PASSWORD_MIN_LENGTH) return `Para síndico e subsíndico, use pelo menos ${ADMIN_PASSWORD_MIN_LENGTH} caracteres.`;
-  } else if (n < (digitsOnly ? PASSWORD_MIN_LENGTH_DIGITS : PASSWORD_MIN_LENGTH)) {
-    return `Use pelo menos ${PASSWORD_MIN_LENGTH} caracteres (${PASSWORD_MIN_LENGTH_DIGITS} se for só números).`;
+  } else if (n < PASSWORD_MIN_LENGTH) {
+    return `Use pelo menos ${PASSWORD_MIN_LENGTH} caracteres.`;
   }
   if (n > PASSWORD_MAX_LENGTH) return `Use no máximo ${PASSWORD_MAX_LENGTH} caracteres.`;
-  if ((opts.requireLetterAndDigit ?? REQUIRE_LETTER_AND_DIGIT) && !(/\p{L}/u.test(s) && /\p{Nd}/u.test(s))) {
-    return 'A senha precisa ter ao menos uma letra e um número.';
-  }
+  const missing = compositionMissing(s);
+  if (missing.length) return `Falta: ${missing.join(', ')}.`;
   if (isGuessablePassword(s, opts.username)) return GUESSABLE_PASSWORD_MESSAGE;
   return null;
 }

@@ -8,7 +8,7 @@ import { readStoredHeader } from '../../db/vault-header';
 import { activeStaff, normalizeUsername, ROLE_LABEL, usernameProblem, type StaffRecord } from '../../domain/staff';
 import { buildSyncOrigin } from '../../db/sync-transport';
 import { WrongPinError, type VaultKeys } from '../../crypto/vault';
-import { ADMIN_PASSWORD_MIN_LENGTH, validateNewPassword } from '../../domain/password';
+import { passwordRuleText, validateNewPassword } from '../../domain/password';
 import { WIPE_CONFIRM_DELAY_MS } from '../../domain/countdown';
 import { LIMITS } from '../../domain/packages';
 import { OLD_BACKUP_WARNING, unsentChangesWarning } from '../../domain/restore-warning';
@@ -47,7 +47,7 @@ export function Setup({ db, onKey }: { db: Db; onKey: OnKey }) {
   return (
     <main class="auth">
       <h1>Portaria Encomendas</h1>
-      <p>Crie a senha da portaria: 8 caracteres ou mais (10 se for só números). Ela protege as encomendas e assinaturas guardadas neste aparelho.</p>
+      <p>Crie a senha da portaria: {passwordRuleText(false)} Ela protege as encomendas e assinaturas guardadas neste aparelho.</p>
       <p class="warning">
         Se a senha for esquecida, os dados <strong>não podem ser recuperados</strong>. Anote em local seguro e faça
         backups.
@@ -523,7 +523,7 @@ function Restore({ db, onKey, onCancel, device, withUsername = false }: { db: Db
                 </p>
               )}
               <p class="muted" id="restore-rule-hint">
-                {ADMIN_PASSWORD_MIN_LENGTH} caracteres ou mais. Não use a senha do backup. A senha vale só neste aparelho.
+                {passwordRuleText(true)} Não use a senha do backup. A senha vale só neste aparelho.
               </p>
               <PasswordField label="Nova senha do síndico" value={adminPw} onInput={setAdminPw} isNew describedBy="restore-rule-hint" enterKeyHint="next" />
               <PasswordField

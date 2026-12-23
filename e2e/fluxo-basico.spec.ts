@@ -20,8 +20,8 @@ test('cria PIN, recebe encomenda digitando o código e ela aparece na portaria',
 
 test('rejeita senha fraca', async ({ page }) => {
   await page.goto('/');
-  await page.getByPlaceholder('Senha da portaria').fill('1234567890');
-  await page.getByPlaceholder('Repita a senha').fill('1234567890');
+  await page.getByPlaceholder('Senha da portaria').fill('Portaria1!');
+  await page.getByPlaceholder('Repita a senha').fill('Portaria1!');
   await page.getByRole('button', { name: 'Começar' }).click();
   await expect(page.getByRole('alert')).toContainText('Senha fácil de adivinhar');
   await expect(page.getByRole('heading', { name: 'Quem está no turno?' })).toBeHidden();

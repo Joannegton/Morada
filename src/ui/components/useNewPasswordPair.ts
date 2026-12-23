@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { passwordLength, validateNewPassword } from '../../domain/password';
+import { passwordLength, passwordShortfall, validateNewPassword } from '../../domain/password';
 
 /**
  * Estado comum de "senha nova + repita" (Trocar minha senha e Tirar acesso de administrador): tamanho, mínimo por papel, "não conferem"
@@ -10,8 +10,8 @@ export function useNewPasswordPair(admin: boolean, username?: string) {
   const [pw2, setPw2] = useState('');
   const [repeatTouched, setRepeatTouched] = useState(false);
   const length = passwordLength(pw);
-  const min = admin ? 12 : /^\d+$/.test(pw) ? 10 : 8;
+  const shortfall = passwordShortfall(pw, admin);
   const mismatch = !!pw2 && (repeatTouched || pw2.length >= pw.length) && pw !== pw2;
   const problem = pw ? validateNewPassword(pw, { admin, username }) : null;
-  return { pw, setPw, pw2, setPw2, setRepeatTouched, length, min, mismatch, problem };
+  return { pw, setPw, pw2, setPw2, setRepeatTouched, length, shortfall, mismatch, problem };
 }

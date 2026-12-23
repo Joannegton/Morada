@@ -16,13 +16,13 @@ import { validSyncConfig } from './helpers/sync-config';
 
 const C = passthroughCoordinator;
 const NOW = () => 1_000_000;
-const ANA = 'ponte de vidro 4829';
-const CAIO = 'sol de inverno 7301';
-const LIA = 'campo aberto 8842 ok';
-const ANA_NEW = 'novo cais de pedra 17';
-const CAIO_NEW = 'velho rio de prata 22';
-const BETO_PW = 'lua cheia 7301';
-const SHARED = 'chuva fina 519374';
+const ANA = 'Ponte de vidro 4829!';
+const CAIO = 'Sol de inverno 7301!';
+const LIA = 'Campo aberto 8842 ok!';
+const ANA_NEW = 'Novo cais de pedra 17!';
+const CAIO_NEW = 'Velho rio de prata 22!';
+const BETO_PW = 'Lua cheia 7301!';
+const SHARED = 'Chuva fina 519374!';
 let n = 0;
 
 const originalDeriveKey = crypto.subtle.deriveKey.bind(crypto.subtle);
@@ -70,7 +70,7 @@ async function world(opts: { zero?: boolean; sync?: boolean; admins?: 'ana' } = 
     const base = await createSharedLockVault(SHARED);
     const a0 = await openAdminLock(base.header, 0, SHARED);
     try {
-      header = await promoteFromShared(base.header, a0, SHARED, { number: 1, pin: ANA }, { newPin: 'chuva 519374' });
+      header = await promoteFromShared(base.header, a0, SHARED, { number: 1, pin: ANA }, { newPin: 'Chuva 519374!' });
     } finally {
       closeAdmin(a0);
     }
@@ -276,7 +276,7 @@ describe('saída de administrador: resultado', () => {
     expect(Array.from(after.keyId)).not.toEqual(Array.from(before.keyId));
     const stored = (await w.db.getAll('packages'))[0]!;
     await expect(decryptBytes(w.keys.data, stored, pkgContext(stored.id))).rejects.toBeDefined();
-    expect((await attemptLogin(w.db, 'portaria', 'chuva 519374', NOW, C)).ok).toBe(false);
+    expect((await attemptLogin(w.db, 'portaria', 'Chuva 519374!', NOW, C)).ok).toBe(false);
   });
 
   it('fechadura comum sem pessoa ativa é recusada (não some da lista) sem derivar', async () => {
@@ -328,11 +328,11 @@ describe('saída de administrador: três administradores que ficam', () => {
   async function four() {
     const w = await world();
     const mia = await putPerson(w.db, w.keys.data, 'Mia Prado', 'subsindico', 6, 'mia');
-    await w.admin.createPersonPin(ANA, mia, 'trem azul de neve 6644');
+    await w.admin.createPersonPin(ANA, mia, 'Trem azul de neve 6644!');
     return { ...w, mia };
   }
-  const MIA = 'trem azul de neve 6644';
-  const LIA_NEW = 'rio fundo de areia 31';
+  const MIA = 'Trem azul de neve 6644!';
+  const LIA_NEW = 'Rio fundo de areia 31!';
   const trio = (w: Awaited<ReturnType<typeof four>>) => [
     { staffId: w.ids.ana, current: ANA, next: ANA_NEW },
     { staffId: w.ids.lia, current: LIA, next: LIA_NEW },

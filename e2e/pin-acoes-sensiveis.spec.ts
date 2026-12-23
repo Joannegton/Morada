@@ -4,7 +4,7 @@ import { criarPinEOperador, irParaAjustes, PIN } from './helpers';
 // Cada tentativa de PIN roda PBKDF2 (600k) em tempo real: dá folga ao teste.
 test.setTimeout(120_000);
 
-const NOVO_PIN = 'lua cheia 7301';
+const NOVO_PIN = 'Lua cheia 7301!';
 const PIN_ERRADO = '111222';
 
 const card = (page: Page, titulo: string) => page.locator('.card', { hasText: titulo });
