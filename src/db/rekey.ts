@@ -1,4 +1,4 @@
-import { UserError } from '../errors';
+import { UserError, VaultKeyMismatchError } from '../errors';
 import {
   decryptBytes,
   decryptJson,
@@ -17,7 +17,7 @@ import { DEFAULT_SETTINGS, SIGNATURE_LOST_DETAIL, type PackageRecord, type Setti
 import { atomicWrite, type WriteTx } from './atomic';
 import { contactContext, pkgContext, staffContext, SETTINGS_CONTEXT, sigContext } from './contexts';
 import type { Db, StoredRecord } from './database';
-import { sameStoredHeader, type StoredVaultHeader } from './vault-header';
+import { markVaultV4, sameStoredHeader, sealVaultEpoch, type StoredVaultHeader } from './vault-header';
 
 /**
  * Máquina de recifragem: lê tudo com a chave antiga, cifra com a chave nova e grava o cabeçalho novo
@@ -222,7 +222,11 @@ export interface RekeyArgs {
   /** Cabeçalho que o banco deve ter agora (conferido byte a byte dentro da transação). */
   expected: StoredVaultHeader;
   /**
-   * Cofre novo: recifra tudo com `next.keys` e grava `next.header`.
+   * Cofre novo: recifra tudo com `next.keys` e grava `next.header`. Cabeçalho v4 (só sobre v4): grava também o canário
+   * `vault-epoch` na MESMA transação, recifra `audit:*`, `sync-config` e `pending-activation` (o R8 estrito os confere; um que
+   * não autentica aborta com VaultKeyMismatchError, sem gravar) e, depois do commit, atualiza o marcador local (`markVaultV4`).
+   * Esses auxiliares entram no instantâneo da transação; um registro NOVO desses grupos gravado por outra aba depois da leitura só
+   * é excluído pela trava de escrita entre abas (`Session.exclusive`), de quem este código depende.
    * Ausente: modo "no lugar" (Reparar no cofre v2): mantém a chave e o cabeçalho e só apaga os ilegíveis.
    */
   next?: { header: VaultHeaderV2 | VaultHeaderV4; keys: VaultKeys };
@@ -265,6 +269,17 @@ export interface RekeyResult {
   droppedStaff: number;
   /** Encomendas, assinaturas e ajustes ilegíveis descartados (só com dropUnreadable). */
   dropped: UnreadableRecord[];
+}
+
+/** v4: recifra um registro auxiliar em bytes. Não autenticar com a chave atual é divergência de chave: VaultKeyMismatchError. */
+async function resealBytes(oldKey: CryptoKey, newKey: CryptoKey, rec: StoredRecord, context: string): Promise<StoredRecord> {
+  let plain: Bytes;
+  try {
+    plain = await decryptBytes(oldKey, rec, context);
+  } catch {
+    throw new VaultKeyMismatchError();
+  }
+  return { id: rec.id, ...(await encryptBytes(newKey, plain, context)) };
 }
 
 async function seal(key: CryptoKey, id: string, context: string, value: unknown): Promise<StoredRecord> {
@@ -310,12 +325,37 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
   // Quarentenas e versões anteriores da sincronização (`meta['quarantine:*'|'prev:*']`) sobrevivem à troca de M:
   // o contexto de cada uma é a própria chave. As ilegíveis são descartadas.
   const aux: { key: string; rec: StoredRecord }[] = [];
+  const nextV4 = a.next?.header.version === 4 ? a.next.header : null;
+  const epochRecord = nextV4 ? await sealVaultEpoch(newKey, nextV4) : null;
+  // Só no v4: os registros do meta que o R8 estrito confere (e que a recifragem leria). Entram no instantâneo da transação.
+  const auxSeen: StoredRecord[] = [];
+  const auxKeys: string[] = [];
+  if (nextV4) {
+    // Todo registro do meta que o R8 confere precisa autenticar com a chave nova: recifra em bytes. Um que já não autentica
+    // com a chave atual é divergência de chave (VaultKeyMismatchError): nada é gravado, nem apagado em silêncio.
+    for (const id of ['sync-config', 'pending-activation'] as const) {
+      const rec = (await a.db.get('meta', id)) as StoredRecord | undefined;
+      if (!rec) continue;
+      auxSeen.push(rec);
+      auxKeys.push(id);
+      aux.push({ key: id, rec: await resealBytes(a.oldKey, newKey, rec, id) });
+    }
+  }
   if (!inPlace && !a.dropAux) {
-    for (const p of a.auxPrefixes ?? ['quarantine', 'prev']) {
+    const prefixes = [...(a.auxPrefixes ?? ['quarantine', 'prev'])];
+    if (nextV4 && !prefixes.includes('audit')) prefixes.push('audit');
+    for (const p of prefixes) {
       const range = IDBKeyRange.bound(`${p}:`, `${p};`);
       const keys = (await a.db.getAllKeys('meta', range)) as string[];
       const vals = (await a.db.getAll('meta', range)) as StoredRecord[];
       for (const [i, k] of keys.entries()) {
+        if (nextV4) {
+          // Em bytes (o conteúdo não importa, só que continue autenticando); o que não autentica aborta (ver acima).
+          auxSeen.push(vals[i]!);
+          auxKeys.push(k);
+          aux.push({ key: k, rec: await resealBytes(a.oldKey, newKey, vals[i]!, k) });
+          continue;
+        }
         try {
           aux.push({ key: k, rec: await seal(newKey, vals[i]!.id, k, await decryptJson<unknown>(a.oldKey, vals[i]!, k)) });
         } catch {
@@ -339,7 +379,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     signatures: fingerprint(s.rawSignatures),
     contacts: fingerprint(s.rawContacts),
     staff: fingerprint(s.rawStaff),
-    meta: fingerprint(s.rawSettings ? [s.rawSettings] : []),
+    meta: fingerprint(s.rawSettings ? [s.rawSettings, ...auxSeen] : auxSeen),
   };
   let veto: Error | null = null;
   await atomicWrite(
@@ -348,6 +388,7 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
     (tx, add) => {
       const meta = tx.objectStore('meta');
       if (a.next) add(meta.put(a.next.header, 'vault'));
+      if (epochRecord) add(meta.put(epochRecord, 'vault-epoch'));
       if (sealedSettings) add(meta.put(sealedSettings, 'settings'));
       for (const x of aux) add(meta.put(x.rec, x.key as never));
       add(meta.delete('migrationBlocked'));
@@ -367,6 +408,8 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
         if (!h || !sameStoredHeader(h, a.expected)) return false;
         // Fail-closed: com cofre v4 gravado, só um cabeçalho v4 novo pode substituí-lo (nunca um v2, nunca "no lugar").
         if (h.version === 4 && (!a.next || a.next.header.version !== 4)) return false;
+        // E um v4 novo só substitui um v4 (a migração v2 para v4 tem caminho próprio, ID-057d).
+        if (a.next?.header.version === 4 && h.version !== 4) return false;
         try {
           a.beforeCommit?.();
         } catch (e) {
@@ -380,12 +423,13 @@ async function rekeyOnce(a: RekeyArgs): Promise<RekeyResult> {
       // `extra` assume o trinco de escrita (`Session.exclusive`, Web Locks entre abas), que mantém os outros escritores fora.
       snapshot: {
         stores: ['packages', 'signatures', 'contacts', 'staff'],
-        metaKeys: ['settings'],
+        metaKeys: ['settings', ...auxKeys],
         accept: (data) => Object.keys(seen).every((name) => fingerprint(data[name] ?? []) === seen[name]),
         reject: () => new ChangedWhileRekeying(),
       },
     },
   );
+  if (nextV4) markVaultV4(nextV4.epoch);
   return {
     packages,
     settings,

@@ -58,7 +58,7 @@ export async function attemptPin(
   const r = await attemptWith(
     db,
     pin,
-    async (p, h, lock) => (h.version === 4 ? bindOpenedLock(await openVaultLock(h, lock, p), lock) : openVault(p, h)),
+    async (p, h, lock, bind) => (h.version === 4 ? bind(await openVaultLock(h, lock, p)) : openVault(p, h)),
     now,
     coord,
     opts,
@@ -73,7 +73,7 @@ export async function attemptPin(
 export async function attemptWith<T>(
   db: Db,
   pin: string,
-  open: (pin: string, header: StoredVaultHeader, lock: number) => Promise<T>,
+  open: (pin: string, header: StoredVaultHeader, lock: number, bind: <K extends object>(keys: K) => K) => Promise<T>,
   now: () => number = Date.now,
   coord: TabCoordinator = browserCoordinator(),
   opts: AttemptOptions = {},
@@ -95,7 +95,9 @@ export async function attemptWith<T>(
   if (reserved.locked) return { ok: false, reason: 'locked', lockedUntil: reserved.lockedUntil };
 
   try {
-    const value = await open(pin, reserved.header, opts.lock ?? 0);
+    const lock = opts.lock ?? 0;
+    // `bind` amarra chaves à fechadura que este PIN abre; só quem recebe o resultado da abertura o usa (nunca um número solto).
+    const value = await open(pin, reserved.header, lock, (keys) => bindOpenedLock(keys, lock));
     await resetLockout(db, coord);
     return { ok: true, value };
   } catch (e) {
@@ -130,4 +132,9 @@ function releaseReservation(
 
 export async function lockedUntil(db: Db): Promise<number> {
   return (await readLockout(db)).lockedUntil;
+}
+
+/** Erro para mostrar quando `attemptWith`/`attemptPin` não abriu: PIN errado (já contado) ou bloqueio em andamento. */
+export function pinFailure(r: Exclude<PinAttempt, { ok: true }>): Error {
+  return r.reason === 'wrong' ? new WrongPinError() : new UserError('Muitas tentativas. Aguarde.');
 }

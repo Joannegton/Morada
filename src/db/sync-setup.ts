@@ -295,7 +295,8 @@ export async function applyPendingRenewal(session: Session, pin: string, opts: {
     syncing: (await readSyncConfig(h.db, h.dataKey)) !== null,
   }));
   if (!state.pending) return 'none';
-  if (state.syncing || session.vaultVersion === 4) return 'refused'; // v4: a troca do M local fica para o ID-057b
+  // v4: só uma fechadura de administração troca o M (ID-058 define quem espera um administrador).
+  if (state.syncing || !session.isAdminLock) return 'refused';
   try {
     await session.renewLocalMaster(pin, { dropUnreadable: opts.dropUnreadable === true });
   } catch (e) {

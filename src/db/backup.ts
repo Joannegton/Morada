@@ -1,4 +1,5 @@
-import { UserError, VaultChangedError } from '../errors';
+import { UserError, VaultChangedError, WrongBackupPinError } from '../errors';
+import { createSharedLockVault, rewrapAllLocks, type VaultHeaderV4 } from '../crypto/locks';
 import { UUID_RE } from '../domain/uuid';
 import { openBackupKey, WRAPPED_BACKUP_KEY_BYTES, type BackupKeyHeader } from '../crypto/backup-key';
 import {
@@ -7,10 +8,14 @@ import {
   decryptJson,
   encryptBytes,
   encryptJson,
+  MASTER_BYTES,
   openVault,
+  randomBytes,
+  WrongPinError,
   type Bytes,
   type EncryptedBlob,
   type VaultHeader,
+  type VaultHeaderV2,
   type VaultKeys,
 } from '../crypto/vault';
 import { parseContactRecord, pickLatestPerUnit } from '../domain/contacts';
@@ -20,10 +25,12 @@ import type { ContactRecord } from '../domain/contacts';
 import { assertStaffList, parseStaffRecord, type StaffRecord } from '../domain/staff';
 import type { PackageRecord } from '../domain/types';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
-import { atomicWrite } from './atomic';
+import { atomicWrite, type StoreName, type WriteTx } from './atomic';
 import { browserCoordinator, type TabCoordinator } from './coordination';
 import type { Db, StoredRecord } from './database';
-import { sameStoredHeader, type StoredVaultHeader } from './vault-header';
+import { markVaultV4, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
+import { bindSharedLock } from './pin';
+import { assertCanChangeMaster, withAdmin } from './vault-admin';
 import type { UnreadableRecord } from './rekey';
 import { hasPendingRotation } from './sync-store';
 
@@ -596,6 +603,78 @@ export async function countUnsentChanges(db: Db): Promise<number> {
   return n;
 }
 
+/** Registros do backup já recifrados com a chave do cofre novo, prontos para a transação. */
+interface SealedBackup {
+  packages: StoredRecord[];
+  signatures: StoredRecord[];
+  contacts: StoredRecord[];
+  staff: StoredRecord[];
+  settings: StoredRecord | null;
+}
+
+async function sealVerified(verified: VerifiedBackup, key: CryptoKey): Promise<SealedBackup> {
+  const seal = async (r: { id: string; plain: Bytes }, context: string): Promise<StoredRecord> => ({
+    id: r.id,
+    ...(await encryptBytes(key, r.plain, context)),
+  });
+  return {
+    packages: await Promise.all(verified.packages.map((r) => seal(r, pkgContext(r.id)))),
+    signatures: await Promise.all(verified.signatures.map((r) => seal(r, sigContext(r.id)))),
+    contacts: await Promise.all(verified.contacts.map((r) => seal(r, contactContext(r.id)))),
+    staff: await Promise.all(verified.staff.map((r) => seal(r, staffContext(r.id)))),
+    settings: verified.settings ? await seal({ id: SETTINGS_CONTEXT, plain: verified.settings }, SETTINGS_CONTEXT) : null,
+  };
+}
+
+/** As lojas que a restauração apaga e regrava, na mesma transação. */
+const RESTORE_STORES: StoreName[] = ['meta', 'packages', 'signatures', 'contacts', 'staff', 'sync'];
+
+/**
+ * Apaga tudo o que é do aparelho (inclusive a sincronização e a equipe de outro cofre) e grava o cofre novo com os dados do backup.
+ * `keepLockout`: restauração de aparelho com cofre v4 preserva o bloqueio progressivo (`lockout`). Sem isso, quem tem um arquivo
+ * de backup zeraria as tentativas de PIN erradas só restaurando. O cabeçalho e o canário são sempre regravados.
+ */
+function clearAndPut(
+  tx: WriteTx,
+  add: (op: Promise<unknown>) => void,
+  vault: { header: VaultHeader | VaultHeaderV4 | VaultHeaderV2; epoch: StoredRecord | null },
+  sealed: SealedBackup,
+  keepLockout: boolean,
+): void {
+  const meta = tx.objectStore('meta');
+  if (keepLockout) {
+    // Tudo do meta, menos o bloqueio; 'vault' e 'vault-epoch' caem na faixa e são regravados logo abaixo.
+    add(meta.delete(IDBKeyRange.upperBound('lockout', true)));
+    add(meta.delete(IDBKeyRange.lowerBound('lockout', true)));
+  } else {
+    add(meta.clear()); // inclui `sync-config`: a sincronização do aparelho é desligada
+  }
+  add(tx.objectStore('sync').clear());
+  add(tx.objectStore('staff').clear()); // equipe de outro cofre não pode sobrar
+  add(tx.objectStore('contacts').clear()); // telefones de outro cofre não podem sobrar (backup v1 não os traz)
+  add(tx.objectStore('packages').clear());
+  add(tx.objectStore('signatures').clear());
+  add(meta.put(vault.header, 'vault'));
+  if (vault.epoch) add(meta.put(vault.epoch, VAULT_EPOCH_KEY));
+  for (const r of sealed.packages) add(tx.objectStore('packages').put(r));
+  for (const r of sealed.signatures) add(tx.objectStore('signatures').put(r));
+  for (const r of sealed.contacts) add(tx.objectStore('contacts').put(r));
+  for (const r of sealed.staff) add(tx.objectStore('staff').put(r));
+  if (sealed.settings) add(meta.put(sealed.settings, 'settings'));
+}
+
+/** Abre e confere o backup (nada é gravado). O PIN do backup errado é um erro próprio, que não conta no bloqueio do aparelho. */
+async function verifyBackupWithPin(backup: ParsedBackup, backupPin: string): Promise<VerifiedBackup> {
+  const h = backup.header;
+  try {
+    return h.version === 3
+      ? await verifyRecords(await openBackupKey(backupPin, h), backup, v3Context)
+      : await verifyRecords((await openVault(backupPin, h)).data, backup, sameContext);
+  } catch (e) {
+    throw e instanceof WrongPinError ? new WrongBackupPinError() : e;
+  }
+}
+
 /**
  * Restaura substituindo todos os dados do aparelho.
  * Antes de apagar qualquer coisa, confere o PIN e decifra todos os registros:
@@ -603,12 +682,18 @@ export async function countUnsentChanges(db: Db): Promise<number> {
  * Sempre cria um cofre v2 com M novo e recifra tudo com ele (o M do aparelho de origem nunca é reaproveitado).
  * Limpa também a sincronização (`sync` e `sync-config`), na mesma transação.
  * Assinaturas que nenhuma encomenda referencia não são gravadas.
+ *
+ * `opts.v4` (aparelho VAZIO, ID-057b; ainda não ligado na interface): cria um cofre v4 com a fechadura nº 0 (administração
+ * provisória) com o PIN do backup (`existingPin`: o PIN já abriu o aparelho de origem, então não passa pelas regras de PIN novo,
+ * só 6+ dígitos), o canário `vault-epoch` na mesma transação, e devolve as chaves já amarradas à fechadura 0. Recusa se já existe
+ * cofre (de qualquer versão): aparelho com cofre v4 restaura por `restoreIntoLocked`.
  */
 export async function restoreBackup(
   db: Db,
   backup: ParsedBackup,
   pin: string,
   coord: TabCoordinator = browserCoordinator(),
+  opts: { v4?: boolean } = {},
 ): Promise<VaultKeys> {
   // Restaurar apagaria M′ (e o código novo anotado) de uma troca de chave em andamento: recusa antes de qualquer trabalho.
   if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
@@ -618,40 +703,81 @@ export async function restoreBackup(
       ? await verifyRecords(await openBackupKey(pin, h), backup, v3Context)
       : await verifyRecords((await openVault(pin, h)).data, backup, sameContext);
 
-  const next = await createVault(pin);
-  const seal = async (r: { id: string; plain: Bytes }, context: string): Promise<StoredRecord> => ({
-    id: r.id,
-    ...(await encryptBytes(next.keys.data, r.plain, context)),
-  });
-  const packages = await Promise.all(verified.packages.map((r) => seal(r, pkgContext(r.id))));
-  const signatures = await Promise.all(verified.signatures.map((r) => seal(r, sigContext(r.id))));
-  const contacts = await Promise.all(verified.contacts.map((r) => seal(r, contactContext(r.id))));
-  const staff = await Promise.all(verified.staff.map((r) => seal(r, staffContext(r.id))));
-  const settings = verified.settings ? await seal({ id: SETTINGS_CONTEXT, plain: verified.settings }, SETTINGS_CONTEXT) : null;
+  const next = opts.v4 ? await createSharedLockVault(pin, { existingPin: true }) : await createVault(pin);
+  const epoch = next.header.version === 4 ? await sealVaultEpoch(next.keys.data, next.header) : null;
+  const sealed = await sealVerified(verified, next.keys.data);
 
   // Derivação e verificação (lentas) ficaram fora; só a gravação fica na trava entre abas.
   await coord.withWriteLock(async () => {
     if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT); // outra janela preparou no meio
-    await atomicWrite(db, ['meta', 'packages', 'signatures', 'contacts', 'staff', 'sync'], (tx, add) => {
-      const meta = tx.objectStore('meta');
-      add(meta.clear()); // inclui `sync-config`: a sincronização do aparelho é desligada
-      add(tx.objectStore('sync').clear());
-      add(tx.objectStore('staff').clear()); // equipe de outro cofre não pode sobrar
-      add(tx.objectStore('contacts').clear()); // telefones de outro cofre não podem sobrar (backup v1 não os traz)
-      add(tx.objectStore('packages').clear());
-      add(tx.objectStore('signatures').clear());
-      add(meta.put(next.header, 'vault'));
-      for (const r of packages) add(tx.objectStore('packages').put(r));
-      for (const r of signatures) add(tx.objectStore('signatures').put(r));
-      for (const r of contacts) add(tx.objectStore('contacts').put(r));
-      for (const r of staff) add(tx.objectStore('staff').put(r));
-      if (settings) add(meta.put(settings, 'settings'));
-    }, {
-      // Fail-closed: este caminho grava um cofre v2. Com cofre v4 gravado, nunca rebaixa (R3).
-      accept: (h) => !h || h.version !== 4,
+    await atomicWrite(db, RESTORE_STORES, (tx, add) => clearAndPut(tx, add, { header: next.header, epoch }, sealed, false), {
+      // Fail-closed: o caminho v2 grava um cofre v2 e, com cofre v4 gravado, nunca rebaixa (R3). O v4 só entra em aparelho vazio.
+      accept: opts.v4 ? (cur) => !cur : (cur) => !cur || cur.version !== 4,
       reject: () => new UserError(V4_RESTORE_TEXT),
     });
   });
+  if (next.header.version === 4) markVaultV4(next.header.epoch);
   coord.announce('restored');
-  return next.keys;
+  return next.header.version === 4 ? bindSharedLock(next.keys) : next.keys;
+}
+
+/**
+ * Restaura num aparelho que JÁ tem cofre v4 (R3). Só quem tem fechadura de administração restaura: `number` e `pin` são os do
+ * aparelho. Ordem, parando no primeiro problema sem apagar nada:
+ * 1. confere o backup com o PIN dele (`WrongBackupPinError` se não abre; não conta no bloqueio do aparelho). Vem ANTES da
+ *    administração porque não depende do cofre do aparelho e, sendo trabalho de quem tem o arquivo, não deve gastar tentativa de PIN;
+ * 2. administração (`withAdmin`): PIN errado conta; cabeçalho reposto ou canário que não bate (`VaultKeyMismatchError`) recusam;
+ * 3. R10 (`assertCanChangeMaster`) e uma transação só, conferida contra o cabeçalho que autenticou.
+ * Sempre M NOVO: `rewrapAllLocks` mantendo TODAS as fechaduras (mesma lista, mesmos PINs), então o M do aparelho antigo, o de
+ * backups e o de cabeçalhos guardados deixam de abrir os dados novos. Os dados são recifrados com o M novo, e o canário
+ * `vault-epoch` é regravado junto. Apaga dados e marcas auxiliares (equipe, telefones, `sync`, `sync-config`...), preservando
+ * `lockout` (ver `clearAndPut`). Se o aparelho sincronizava, a configuração some: ele sai do condomínio já com M próprio, sem
+ * precisar de `master-renewal`. Devolve as chaves novas, amarradas à fechadura `number`.
+ */
+export async function restoreIntoLocked(
+  db: Db,
+  backup: ParsedBackup,
+  backupPin: string,
+  admin: { number: number; pin: string },
+  coord: TabCoordinator = browserCoordinator(),
+): Promise<VaultKeys> {
+  if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
+  const verified = await verifyBackupWithPin(backup, backupPin);
+  if (admin.number >= 1) {
+    // Fechadura de pessoa (1 a 99) só abre sessão se a equipe tiver essa pessoa ativa. Um backup sem ela deixaria quem restaura
+    // sem poder entrar depois de apagar tudo: recusa antes de apagar.
+    const people = verified.staff.map((r) => parseStaffRecord(JSON.parse(decoder.decode(r.plain))));
+    if (!people.some((m) => m.active && m.number === admin.number)) {
+      throw new UserError('Este backup não tem o seu número na equipe. Use um backup mais recente.');
+    }
+  }
+  const keys = await withAdmin(
+    db,
+    admin.number,
+    admin.pin,
+    async (access, header, bind) => {
+      assertCanChangeMaster(header);
+      const m = randomBytes(MASTER_BYTES);
+      let next: Awaited<ReturnType<typeof rewrapAllLocks>>;
+      try {
+        next = await rewrapAllLocks(header, access, m, { keep: header.locks.map((l) => l.number) });
+      } finally {
+        m.fill(0);
+      }
+      const sealed = await sealVerified(verified, next.keys.data);
+      const epoch = await sealVaultEpoch(next.keys.data, next.header);
+      await coord.withWriteLock(async () => {
+        if (await hasPendingRotation(db)) throw new UserError(ROTATION_PENDING_RESTORE_TEXT);
+        await atomicWrite(db, RESTORE_STORES, (tx, add) => clearAndPut(tx, add, { header: next.header, epoch }, sealed, true), {
+          accept: (cur) => !!cur && sameStoredHeader(cur, header),
+          reject: () => new VaultChangedError(),
+        });
+      });
+      markVaultV4(next.header.epoch);
+      return bind(next.keys);
+    },
+    coord,
+  );
+  coord.announce('restored');
+  return keys;
 }

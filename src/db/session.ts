@@ -9,6 +9,8 @@ import {
   encryptBytes,
   encryptJson,
   keyOpensHeader,
+  MASTER_BYTES,
+  randomBytes,
   rewrapMaster,
   unwrapMasterBytes,
   validateNewPin,
@@ -41,8 +43,9 @@ import { browserCoordinator, type TabCoordinator } from './coordination';
 import { createBackupKey } from '../crypto/backup-key';
 import { exportBackup, exportUnreadableCopy } from './backup';
 import { wipe, type Db, type MigrationBlocked, type StoredRecord } from './database';
-import type { VaultHeaderV4 } from '../crypto/locks';
-import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, readStoredHeader, sameStoredHeader, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
+import { closeAdmin, openAdminLock, rewrapAllLocks, rotateAdminKey, unwrapLockMasterBytes, type VaultHeaderV4 } from '../crypto/locks';
+import { assertEpochNotBehind, assertNotDowngraded, assertVaultEpoch, markVaultV4, readStoredHeader, sameStoredHeader, sealVaultEpoch, VAULT_EPOCH_KEY, type StoredVaultHeader } from './vault-header';
+import { assertCanChangeMaster, CHANGED_TEXT, withAdmin } from './vault-admin';
 import { decryptContactsLenient, decryptStaffLenient, rekeyAll, scan, scanUnreadable, type RekeyArgs, type RekeyResult, type UnreadableRecord } from './rekey';
 import { parsePackage } from '../domain/package-parse';
 import { auditContext, contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
@@ -54,7 +57,13 @@ import { condoFieldsChanged, normalizeCondoFields } from '../domain/sync-normali
 import { infoContext, auditKey, clearSyncAux, clearSyncData, clearSyncMarkers, hasPendingRotation, markDirty, pendingRotationState, readPendingSeen, samePendingSeen, type PendingSeen, openInfo, readMetaGroup, readPendingRotation, readSyncConfig, ridHexOf, sealInfo, sealSyncConfig, type SyncTouch, type TouchSpec } from './sync-store';
 import { JOIN_SETTINGS_AT, type SyncConfig } from '../domain/sync-config';
 import type { SyncHost } from './sync-host';
-import { attemptPin, attemptWith, lockedUntil, openedLockOf, type PinAttempt } from './pin';
+import { attemptPin, attemptWith, lockedUntil, openedLockOf, pinFailure, type PinAttempt } from './pin';
+
+const SYNC_FIRST_TEXT = 'Saia da sincronização antes. Chame o síndico.';
+const REPAIR_SYNC_TEXT = 'Para reparar, este aparelho precisa sair da sincronização. Chame o síndico.';
+
+/** Cofre novo para o `rekey`: v2 (PIN único) ou v4 (fechaduras, só sobre v4). */
+type NextVault = { header: VaultHeaderV2 | VaultHeaderV4; keys: VaultKeys };
 
 export type PinCheck = { ok: true } | Exclude<PinAttempt, { ok: true }>;
 
@@ -667,7 +676,7 @@ export class Session {
    *   PIN novo (nenhum registro é recifrado, IVs não mudam). As outras abas detectam pelo cabeçalho (M2).
    */
   async changePin(currentPin: string, newPin: string): Promise<{ droppedContacts: number; droppedStaff: number }> {
-    if (this.header.version === 4) throw new UserError('Trocar o PIN ainda não está disponível neste aparelho.'); // ID-057b
+    if (this.header.version === 4) return this.changePinV4(currentPin, newPin);
     const invalid = validateNewPin(newPin);
     if (invalid) throw new UserError(invalid);
     const syncing = await this.syncActive();
@@ -702,6 +711,134 @@ export class Session {
   }
 
   /**
+   * Troca de PIN no cofre v4 (só quando a fechadura desta sessão é a única do cofre, o caso do PIN compartilhado, nº 0).
+   * Sempre `rotateAdminKey` (âncora e par de assinatura novos, recusa PIN igual): a chave de assinatura antiga deixa de valer.
+   * - Com sincronização: só isso (M continua o mesmo para os outros aparelhos); PIN de 8 ou mais dígitos.
+   * - Sem: depois `rewrapAllLocks` com M novo e recifragem de tudo (o PIN e o backup antigos não leem dados novos).
+   * O PIN atual é conferido por `withAdmin` (conta no bloqueio). Cabeçalho e canário saem na mesma transação.
+   */
+  private async changePinV4(currentPin: string, newPin: string): Promise<{ droppedContacts: number; droppedStaff: number }> {
+    const base = this.header;
+    const number = this.lockNumber;
+    if (base.version !== 4 || base.locks.length !== 1 || base.locks[0]!.number !== number) {
+      throw new UserError('Para trocar o PIN, chame o síndico.');
+    }
+    if (!currentPin) throw new WrongPinError();
+    const invalid = validateNewPin(newPin);
+    if (invalid) throw new UserError(invalid);
+    if (newPin === currentPin) throw new UserError('O PIN novo precisa ser diferente do atual.');
+    const syncing = await this.syncActive();
+    const tooShort = syncing ? syncPinProblem(newPin) : null;
+    if (tooShort) throw new UserError(tooShort);
+    if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
+    if (!syncing) await this.assertV4Local(SYNC_FIRST_TEXT); // M novo: o que depende do M atual (sync) não pode existir
+    return withAdmin(
+      this.db,
+      number,
+      currentPin,
+      async (admin, h) => {
+        if (!sameStoredHeader(h, this.header)) throw new UserError(CHANGED_TEXT);
+        const h1 = await rotateAdminKey(h, admin, [{ number, currentPin, newPin }]);
+        if (syncing) {
+          await this.exclusiveFrom(h, async () => {
+            // Dentro da fila: o "tem sync?" pode ter mudado desde a primeira conferência.
+            if (!(await this.syncActive())) throw new UserError(CHANGED_TEXT);
+            await this.assertV4Idle();
+            await this.writeHeaderV4(h1);
+            this.coord.announce('pin-changed');
+            this.emit();
+          });
+          return { droppedContacts: 0, droppedStaff: 0 };
+        }
+        assertCanChangeMaster(h1);
+        const admin1 = await openAdminLock(h1, number, newPin);
+        let next: Awaited<ReturnType<typeof rewrapAllLocks>>;
+        const m = randomBytes(MASTER_BYTES);
+        try {
+          next = await rewrapAllLocks(h1, admin1, m, { keep: [number] });
+        } finally {
+          m.fill(0);
+          closeAdmin(admin1);
+        }
+        const done = await this.exclusiveFrom(h, async () => {
+          await this.assertV4Local(SYNC_FIRST_TEXT);
+          return this.rekey(next, false);
+        });
+        return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff };
+      },
+      this.coord,
+    );
+  }
+
+  /** Grava um cabeçalho v4 novo com o canário `vault-epoch` na MESMA transação e atualiza o marcador. Dentro da fila. */
+  private async writeHeaderV4(next: VaultHeaderV4): Promise<void> {
+    const canary = await sealVaultEpoch(this.key, next);
+    await this.write(['meta'], (tx, add) => {
+      add(tx.objectStore('meta').put(next, 'vault'));
+      add(tx.objectStore('meta').put(canary, 'vault-epoch'));
+    });
+    this.header = next;
+    markVaultV4(next.epoch);
+  }
+
+  /** Como `exclusive`, mas só roda se o cabeçalho da sessão ainda é `base` (o que o PIN conferido autenticou). */
+  private exclusiveFrom<T>(base: StoredVaultHeader, fn: () => Promise<T>): Promise<T> {
+    return this.exclusive(async () => {
+      if (!sameStoredHeader(base, this.header)) throw new UserError(CHANGED_TEXT);
+      return fn();
+    });
+  }
+
+  /**
+   * v4: pré-condições de uma troca de M que NÃO é a do condomínio (renovação, Reparar, troca de PIN sem sync): sem troca de chave
+   * pendente, sem sincronização (`sync-config` ou ativação em andamento) e sem entradas no store `sync` (o `info` delas está
+   * cifrado com o M atual e a recifragem não o reescreve: a sessão nova não abriria). Roda antes do PBKDF2, para falhar
+   * barato, e de novo DENTRO da fila, onde outra aba já não consegue mudar nada (fecha a corrida do "tem sync?").
+   */
+  private async assertV4Local(syncText: string): Promise<void> {
+    await this.assertV4Idle();
+    if ((await this.syncActive()) || (await this.db.getKey('meta', 'pending-activation')) !== undefined) throw new UserError(syncText);
+    if ((await this.db.count('sync')) > 0) throw new UserError(SYNC_FIRST_TEXT);
+  }
+
+  /**
+   * v4: abre a administração desta fechadura (PIN errado conta), troca M (o dado em `master`, ou um novo aleatório) em TODAS as
+   * fechaduras com `rewrapAllLocks` e entrega o cabeçalho novo e as chaves a `fn`, que grava (dentro da fila) com `rekey`.
+   * O M em bytes e o `AdminAccess` morrem aqui; `master`, se dado, quem chamou zera.
+   */
+  private withRewrap<T>(pin: string, master: Bytes | undefined, fn: (next: NextVault, base: VaultHeaderV4) => Promise<T>): Promise<T> {
+    return withAdmin(
+      this.db,
+      this.lockNumber,
+      pin,
+      async (admin, h) => {
+        if (!sameStoredHeader(h, this.header)) throw new UserError(CHANGED_TEXT);
+        assertCanChangeMaster(h); // R10
+        const m = master ?? randomBytes(MASTER_BYTES);
+        let next: NextVault;
+        try {
+          next = await rewrapAllLocks(h, admin, m, { keep: h.locks.map((l) => l.number) });
+        } finally {
+          if (!master) m.fill(0);
+        }
+        return fn(next, h);
+      },
+      this.coord,
+    );
+  }
+
+  /** O cofre v4 não aceita estas operações com troca de chave pendente (ela guarda um M′ que esta troca invalidaria). */
+  private async assertV4Idle(): Promise<void> {
+    if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
+  }
+
+  /** A fechadura que abriu esta sessão é de administração? (sempre sim no v1/v2: o PIN único manda no cofre.) */
+  get isAdminLock(): boolean {
+    const h = this.header;
+    return h.version !== 4 || h.locks.some((l) => l.number === this.lockNumber && l.wrappedSigning !== undefined);
+  }
+
+  /**
    * Sincronização ligada neste aparelho? Só se `meta['sync-config']` decifra com a chave de dados e passa na
    * validação. Na dúvida (ausente, ilegível, inválida) vale "não": a troca de PIN recifra e o cofre não fica
    * amarrado a uma configuração que ninguém consegue ler.
@@ -716,16 +853,22 @@ export class Session {
    */
   async masterForPairing(pin: string): Promise<Uint8Array<ArrayBuffer>> {
     if (!pin) throw new WrongPinError();
-    if (this.header.version !== 2 || !this.ridKey) throw new UserError('Atualize o cofre antes de adicionar um aparelho.');
+    if ((this.header.version !== 2 && this.header.version !== 4) || !this.ridKey) throw new UserError('Atualize o cofre antes de adicionar um aparelho.');
     // Com uma troca de chave pendente, o M atual vai deixar de valer: nada de entregá-lo a outro aparelho nem a um blob novo.
     if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
     // Uma derivação só: o desembrulho de M é a própria conferência do PIN, com o bloqueio progressivo de sempre.
     const r = await attemptWith(
       this.db,
       pin,
-      (p, h) => (h.version === 2 ? unwrapMasterBytes(h, p) : Promise.reject(new UserError('Atualize o cofre antes de adicionar um aparelho.'))),
+      (p, h, lock) =>
+        h.version === 2
+          ? unwrapMasterBytes(h, p)
+          : h.version === 4
+            ? unwrapLockMasterBytes(h, lock, p)
+            : Promise.reject(new UserError('Atualize o cofre antes de adicionar um aparelho.')),
       Date.now,
       this.coord,
+      { lock: this.lockNumber },
     );
     if (r.ok) {
       // De novo, já na fila: uma troca preparada durante a derivação do PIN não pode ver este M sair para outro aparelho.
@@ -735,8 +878,7 @@ export class Session {
       }
       return r.value;
     }
-    if (r.reason === 'wrong') throw new WrongPinError();
-    throw new UserError('Muitas tentativas. Aguarde.');
+    throw pinFailure(r);
   }
 
   /**
@@ -745,8 +887,17 @@ export class Session {
    * (UnreadableRecordsError) e nada é gravado. Telefones ilegíveis são sempre descartados e contados.
    */
   async renewLocalMaster(pin: string, opts: { dropUnreadable?: boolean } = {}): Promise<{ droppedContacts: number; droppedStaff: number; dropped: UnreadableRecord[] }> {
-    // Gravaria um cabeçalho v2 por cima do v4 e travaria o aparelho. Fica para o ID-057b.
-    if (this.header.version === 4) throw new UserError('Esta operação ainda não está disponível neste aparelho.');
+    if (this.header.version === 4) {
+      // M novo em todas as fechaduras (precisa de administração). Com sincronização o M é o do condomínio: não troca.
+      await this.assertV4Local(SYNC_FIRST_TEXT);
+      const done = await this.withRewrap(pin, undefined, (next, base) =>
+        this.exclusiveFrom(base, async () => {
+          await this.assertV4Local(SYNC_FIRST_TEXT);
+          return this.rekey(next, opts.dropUnreadable ?? false);
+        }),
+      );
+      return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff, dropped: done.dropped };
+    }
     await this.verifyPin(pin);
     const next = await createVault(pin); // PBKDF2 antes da trava
     const done = await this.exclusive(() => this.rekey(next, opts.dropUnreadable ?? false));
@@ -774,43 +925,52 @@ export class Session {
   ): Promise<void> {
     const problem = syncPinProblem(pin);
     if (problem) throw new UserError(`${problem} Troque o PIN em Ajustes e tente de novo.`);
-    if (this.header.version !== 2 || !this.canSync) throw new UserError('Atualize o cofre antes de entrar num condomínio.');
+    const v4 = this.header.version === 4;
+    if ((this.header.version !== 2 && !v4) || !this.canSync) throw new UserError('Atualize o cofre antes de entrar num condomínio.');
     if (this.unreadableCount > 0 || (await this.migrationBlock())) throw new UserError('Repare os registros corrompidos antes de entrar num condomínio.');
-    await this.verifyPin(pin);
+    // v4: a troca de chave pendente é conferida aqui (barato, antes do PBKDF2 e do backup) e DE NOVO dentro da fila, no commit:
+    // uma troca preparada por outra aba no meio da derivação não pode ver o M do condomínio gravado por cima do dela.
+    if (v4) await this.assertV4Idle();
+    else await this.verifyPin(pin);
     const expected = this.header;
     // PBKDF2 (lento) antes da trava.
     const backupKey = await createBackupKey(pin);
-    const next = await createVaultFromMaster(pin, master);
-    const sealedCfg = await sealSyncConfig(next.keys.data, cfg);
-    await this.exclusive(async () => {
-      const current = await readSyncConfig(this.db, this.key);
-      if (current && !current.suspension) {
-        throw new UserError('Este aparelho já sincroniza com um condomínio. Saia da sincronização antes de entrar de novo.');
-      }
-      const otherCondo = current !== null && current.condoId !== cfg.condoId;
-      const backup = await exportBackup(this.db, this.key, backupKey, { expected }); // recusa o que não restauraria
-      await opts.saveBackup(backup);
-      await this.rekey(
-        next,
-        false,
-        (tx, add) => {
-          clearSyncData(tx, add); // configuração e entradas do condomínio antigo, se houver
-          clearSyncMarkers(tx, add);
-          if (otherCondo) clearSyncAux(tx, add);
-          add(tx.objectStore('meta').put(sealedCfg, 'sync-config'));
-        },
-        {
-          mapSettings: (st) => {
-            const { condoDeviceId: _d, ...rest } = st;
-            void _d;
-            // O backup obrigatório já foi entregue (`saveBackup` terminou antes desta recifragem).
-            return { ...rest, condoUpdatedAt: JOIN_SETTINGS_AT, lastBackupAt: new Date().toISOString() };
+    // v4: M do condomínio em todas as fechaduras (administração, PIN errado conta); v2: cofre novo com o PIN.
+    const commit = async (next: NextVault, run: <R>(fn: () => Promise<R>) => Promise<R> = (fn) => this.exclusive(fn)) => {
+      const sealedCfg = await sealSyncConfig(next.keys.data, cfg);
+      await run(async () => {
+        if (v4) await this.assertV4Idle();
+        const current = await readSyncConfig(this.db, this.key);
+        if (current && !current.suspension) {
+          throw new UserError('Este aparelho já sincroniza com um condomínio. Saia da sincronização antes de entrar de novo.');
+        }
+        const otherCondo = current !== null && current.condoId !== cfg.condoId;
+        const backup = await exportBackup(this.db, this.key, backupKey, { expected }); // recusa o que não restauraria
+        await opts.saveBackup(backup);
+        await this.rekey(
+          next,
+          false,
+          (tx, add) => {
+            clearSyncData(tx, add); // configuração e entradas do condomínio antigo, se houver
+            clearSyncMarkers(tx, add);
+            if (otherCondo) clearSyncAux(tx, add);
+            add(tx.objectStore('meta').put(sealedCfg, 'sync-config'));
           },
-          dropAux: otherCondo,
-          ...(opts.beforeCommit && { beforeCommit: opts.beforeCommit }),
-        },
-      );
-    });
+          {
+            mapSettings: (st) => {
+              const { condoDeviceId: _d, ...rest } = st;
+              void _d;
+              // O backup obrigatório já foi entregue (`saveBackup` terminou antes desta recifragem).
+              return { ...rest, condoUpdatedAt: JOIN_SETTINGS_AT, lastBackupAt: new Date().toISOString() };
+            },
+            dropAux: otherCondo,
+            ...(opts.beforeCommit && { beforeCommit: opts.beforeCommit }),
+          },
+        );
+      });
+    };
+    if (v4) await this.withRewrap(pin, master, (next, base) => commit(next, (fn) => this.exclusiveFrom(base, fn)));
+    else await commit(await createVaultFromMaster(pin, master));
     this.syncOn = true;
   }
 
@@ -841,7 +1001,7 @@ export class Session {
    */
   async discardUnreadableRotation(pin: string, expected?: PendingSeen | null): Promise<void> {
     const check = await this.checkPin(pin);
-    if (!check.ok) throw check.reason === 'wrong' ? new WrongPinError() : new UserError('Muitas tentativas. Aguarde.');
+    if (!check.ok) throw pinFailure(check);
     await this.exclusive(async () => {
       const state = await pendingRotationState(this.db);
       if (state === 'none') return;
@@ -876,7 +1036,7 @@ export class Session {
     if (!record) return null;
     // Primeiro o cofre (PIN errado conta UMA falha no bloqueio); só com o PIN certo abre o pendente. Se ele não abre, está quebrado.
     const check = await this.checkPin(pin);
-    if (!check.ok) throw check.reason === 'wrong' ? new WrongPinError() : new UserError('Muitas tentativas. Aguarde.');
+    if (!check.ok) throw pinFailure(check);
     try {
       return { record, ...(await openPendingRotation(pin, record)) };
     } catch (e) {
@@ -909,10 +1069,24 @@ export class Session {
    * A tela oferece antes a cópia bruta (`exportUnreadableCopy`) e avisa que eles não entram no backup.
    */
   async repair(pin: string): Promise<{ droppedContacts: number; droppedStaff: number; dropped: UnreadableRecord[] }> {
-    if (this.header.version === 4) throw new UserError('Reparar ainda não está disponível neste aparelho.'); // ID-057b
+    if (this.header.version === 4) {
+      // Nunca "no lugar": exige administração e troca M (rekey com M novo), descartando os ilegíveis. Com sincronização o M
+      // é o do condomínio e a troca o deixaria fora dele.
+      // Decisão de segurança: reparar com sincronização ligada ficaria "no lugar" (M do condomínio), e o v4 nunca repara assim.
+      await this.assertV4Local(REPAIR_SYNC_TEXT);
+      const done = await this.withRewrap(pin, undefined, (next, base) => this.repairWith(next, base));
+      return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff, dropped: done.dropped };
+    }
     await this.verifyPin(pin);
     const next = this.header.version === 1 ? await createVault(pin) : undefined;
-    const done = await this.exclusive(async () => {
+    const done = await this.repairWith(next);
+    return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff, dropped: done.dropped };
+  }
+
+  private repairWith(next: NextVault | undefined, base?: VaultHeaderV4): Promise<RekeyResult> {
+    const run = (fn: () => Promise<RekeyResult>) => (base ? this.exclusiveFrom(base, fn) : this.exclusive(fn));
+    return run(async () => {
+      if (base) await this.assertV4Local(REPAIR_SYNC_TEXT);
       const before = this.syncOn ? new Map([...this.packages].map(([id, p]) => [id, canonicalJson(p)])) : null;
       const r = await this.rekey(next, true);
       // Reparar mexeu em encomendas (referência de assinatura perdida): sobem como qualquer mudança local.
@@ -923,7 +1097,6 @@ export class Session {
       }
       return r;
     });
-    return { droppedContacts: done.droppedContacts, droppedStaff: done.droppedStaff, dropped: done.dropped };
   }
 
   /** Registros ilegíveis como estão no banco (cifrados). */
@@ -952,13 +1125,12 @@ export class Session {
     if (!pin) throw new WrongPinError();
     const r = await this.checkPin(pin);
     if (r.ok) return;
-    if (r.reason === 'wrong') throw new WrongPinError();
-    throw new UserError('Muitas tentativas. Aguarde.');
+    throw pinFailure(r);
   }
 
   /** Dentro da fila: recifra tudo com o cofre `next` e troca a chave desta sessão só depois do commit. */
   private async rekey(
-    next: Awaited<ReturnType<typeof createVault>> | undefined,
+    next: NextVault | undefined,
     dropUnreadable: boolean,
     extra?: RekeyArgs['extra'],
     more: Pick<RekeyArgs, 'mapSettings' | 'dropAux' | 'beforeCommit' | 'auxPrefixes'> = {},
