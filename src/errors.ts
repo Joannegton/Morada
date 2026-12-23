@@ -165,3 +165,51 @@ export class VaultKeyMismatchError extends UserError {
     this.name = 'VaultKeyMismatchError';
   }
 }
+
+/** `ksPub` do servidor não bate com a que está cifrada em `sign` (ou `sign` não abre): o convite é recusado. */
+export class SigningKeyMismatchError extends UserError {
+  constructor() {
+    super('Chave de assinatura do condomínio adulterada no servidor. Avise o administrador.');
+    this.name = 'SigningKeyMismatchError';
+  }
+}
+
+/** Projeção maior que a maior faixa da caixa (16 KiB): quem publica decide (dividir, recusar, avisar). */
+export class UnitBoxTooLargeError extends UserError {
+  constructor() {
+    super('Apto com encomendas demais para publicar.');
+    this.name = 'UnitBoxTooLargeError';
+  }
+}
+
+/** O cartão do apto (com `members` e `revoked`) passou de 16 KiB. */
+export class UnitCardTooLargeError extends UserError {
+  constructor() {
+    super('Cartão do apto cheio. Remova celulares antigos.');
+    this.name = 'UnitCardTooLargeError';
+  }
+}
+
+/** Cartão, caixa ou envelope fora do formato (campo inválido, id mal formado ou conteúdo grande demais). */
+export class UnitFormatError extends UserError {
+  constructor(message = 'Dados do apto fora do formato.') {
+    super(message);
+    this.name = 'UnitFormatError';
+  }
+}
+
+/** A entrega de K_u foi recusada: o membro não bate com o cartão, ou está revogado. */
+export class UnitDeliveryRefusedError extends UserError {
+  constructor() {
+    super('Entrega recusada: o celular não confere com o cartão do apto.');
+    this.name = 'UnitDeliveryRefusedError';
+  }
+}
+
+/** Há 400 celulares removidos deste apto em menos de 2 anos: não cabe mais um. */
+export class UnitRevokedLimitError extends UserError {
+  constructor() {
+    super('Limite de celulares removidos deste apto atingido. Chame o síndico.');
+    this.name = 'UnitRevokedLimitError';
+  }
+}
