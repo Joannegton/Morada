@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Session } from '../../db/session';
-import { passwordLength, samePassword, validateNewPassword } from '../../domain/password';
+import { samePassword, validateNewPassword } from '../../domain/password';
 import { syncPinProblem } from '../../domain/sync-pin';
 import { UserError } from '../../errors';
 import { useNotify } from '../common';
@@ -9,6 +9,7 @@ import { ConfirmWithPin } from './ConfirmWithPin';
 import { HandoverDialog } from './HandoverDialog';
 import { ProgressStatus } from './KeyChangeOption';
 import { PasswordField, SAVE_PASSWORD_HINT, UsernameField } from './LoginFields';
+import { useNewPasswordPair } from './useNewPasswordPair';
 
 export const PASSWORD_CHANGED_TEXT = 'Senha trocada. Entre com a senha nova.';
 export const PASSWORD_CHANGED_BY_APPROVER_TEXT = 'Senha trocada. Devolva o celular ao porteiro, que entra com a senha nova.';
@@ -27,10 +28,8 @@ export function ChangeOwnPasswordCard({ session, onLock }: { session: Session; o
   const syncing = session.syncEnabled;
   const only = session.isOnlyLock;
   const canChangeKey = admin && only && !syncing;
-  const [pw, setPw] = useState('');
-  const [pw2, setPw2] = useState('');
-  const [repeatTouched, setRepeatTouched] = useState(false);
   const [username, setUsername] = useState<string | undefined>(undefined);
+  const { pw, setPw, pw2, setPw2, setRepeatTouched, length, min, mismatch } = useNewPasswordPair(admin, username);
   const [changeKey, setChangeKey] = useState(false);
   const [current, setCurrent] = useState<string | null>(null);
   const [progress, setProgress] = useState('');
@@ -51,10 +50,7 @@ export function ChangeOwnPasswordCard({ session, onLock }: { session: Session; o
       alive.current = false;
     };
   }, [session]);
-  const min = admin ? 12 : /^\d+$/.test(pw) ? 10 : 8;
   const rule = admin ? 'Mínimo de 12 caracteres para administrador. Frase longa também vale.' : 'Mínimo de 8 caracteres (10 se for só números). Frase longa também vale.';
-  const length = passwordLength(pw);
-  const mismatch = !!pw2 && (repeatTouched || pw2.length >= pw.length) && pw !== pw2;
 
   const finish = (text: string) => {
     setEntryNotice(text);
@@ -115,7 +111,7 @@ export function ChangeOwnPasswordCard({ session, onLock }: { session: Session; o
       )}
       {admin && !only && (
         <p class="warning">
-          A chave dos dados continua a mesma. Quem viu a senha antiga e copiou o aparelho ainda abre essa cópia. Se a senha vazou, avise o outro administrador; a saída de administrador ainda não está disponível.
+          A chave dos dados continua a mesma. Quem viu a senha antiga e copiou o aparelho ainda abre essa cópia. Se a senha vazou, peça a outro administrador para tirar o seu acesso em Equipe.
         </p>
       )}
       {admin && only && syncing && (
