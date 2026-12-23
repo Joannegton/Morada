@@ -69,6 +69,7 @@ export function PasswordField(props: {
   isNew?: boolean;
   /** Enter no campo: avança (o `enterKeyHint="next"` sozinho não faz nada). */
   onEnter?: () => void;
+  onBlur?: () => void;
 }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -101,6 +102,7 @@ export function PasswordField(props: {
           aria-describedby={props.describedBy}
           value={props.value}
           onInput={(e) => props.onInput(e.currentTarget.value)}
+          onBlur={props.onBlur}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && props.onEnter) {
               e.preventDefault();

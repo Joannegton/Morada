@@ -24,7 +24,7 @@ import { parsePackage } from '../domain/package-parse';
 import { parseSettings } from '../domain/settings';
 import type { ContactRecord } from '../domain/contacts';
 import { assertStaffList, normalizeUsername, parseStaffRecord, parseUsername, type StaffRecord } from '../domain/staff';
-import { lockKindForRole, planAdminPerson } from '../domain/lock-roster';
+import { lockInfoOf, lockKindForRole, planAdminPerson, rosterProblems } from '../domain/lock-roster';
 import { samePassword, validateNewPassword } from '../domain/password';
 import type { PackageRecord } from '../domain/types';
 import { contactContext, pkgContext, SETTINGS_CONTEXT, sigContext, staffContext } from './contexts';
@@ -841,6 +841,28 @@ export async function restoreIntoLocked(
         if (owner?.username !== undefined && owner.username !== incoming?.username) throw new UserError(RESTORE_USERS_TEXT);
       }
       assertCanChangeMaster(header);
+      // D10 (ID-058d): quem tem fechadura neste aparelho mantém o registro ATUAL (nome, papel, usuário); a pessoa do backup no mesmo
+      // número é descartada. A equipe que sobra precisa casar com as fechaduras (papel x administração) ANTES de apagar qualquer coisa.
+      // Sem registro atual legível (ou sem usuário nele), vale o do backup (já conferido acima); nunca os dois.
+      const owners: StaffRecord[] = [];
+      for (const n of kept) {
+        const owner = current.find((p) => p.active && p.number === n);
+        const incoming = people.find((p) => p.active && p.number === n);
+        if (owner) owners.push(owner.username === undefined && incoming?.username !== undefined ? { ...owner, username: incoming.username } : owner);
+        else if (incoming) owners.push(incoming);
+        else throw new UserError(RESTORE_USERS_TEXT);
+      }
+      const ownerIds = new Set(owners.map((o) => o.id));
+      const merged = [...people.filter((p) => !ownerIds.has(p.id) && !(p.active && kept.includes(p.number))), ...owners];
+      try {
+        assertStaffList(merged);
+      } catch {
+        throw new UserError(RESTORE_USERS_TEXT);
+      }
+      const roster = rosterProblems(merged, lockInfoOf(header));
+      if (roster.length > 0) throw new UserError(roster[0]!);
+      const original = new Map(verified.staff.map((r, i) => [people[i]!, r.plain] as const));
+      const sealedStaff = merged.map((p) => ({ id: p.id, plain: original.get(p) ?? new TextEncoder().encode(JSON.stringify(p)) }));
       const m = randomBytes(MASTER_BYTES);
       let next: Awaited<ReturnType<typeof rewrapAllLocks>>;
       try {
@@ -848,10 +870,10 @@ export async function restoreIntoLocked(
       } finally {
         m.fill(0);
       }
-      const sealed = await sealVerified(verified, next.keys.data);
+      const sealed = await sealVerified({ ...verified, staff: sealedStaff }, next.keys.data);
       const epoch = await sealVaultEpoch(next.keys.data, next.header);
       // Só quem tem fechadura e usuário entra no índice (backup sem usuário: sem índice, vale o modo degradado).
-      const entries = indexPeople(people, next.header);
+      const entries = indexPeople(merged, next.header);
       let loginIndex: LoginIndex | null = null;
       try {
         loginIndex = entries.length > 0 ? await buildLoginIndex(entries) : null;

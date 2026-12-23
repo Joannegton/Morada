@@ -261,3 +261,6 @@ dialog.sheet-modal p { margin: 0; }
 }
 .staff-pick { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 56px; }
 .staff-pick small { font-weight: 400; opacity: 0.85; }
+dialog.handover { position: fixed; inset: 0; margin: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; background: var(--bg); color: var(--text); overflow-y: auto; padding: 16px 16px calc(50dvh + env(safe-area-inset-bottom)); }
+dialog.handover[open] { display: flex; flex-direction: column; gap: 12px; }
+dialog.handover::backdrop { background: var(--bg); }
