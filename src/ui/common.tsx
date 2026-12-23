@@ -2,6 +2,7 @@ import { createContext, type ComponentChildren } from 'preact';
 import { UnreadableContactsError, UserError } from '../errors';
 import type { ContactRecord } from '../domain/contacts';
 import { remainingSeconds } from '../domain/countdown';
+import { PIN_WAIT_FAILURES } from '../domain/unlock';
 import { useCallback, useContext, useEffect, useReducer, useRef, useState } from 'preact/hooks';
 import type { Session } from '../db/session';
 import { tamperedInfo, type TamperedInfo } from './tampered';
@@ -102,7 +103,7 @@ export function useCountdown(until: number): number {
 }
 
 export function pinErrorText(r: { failures: number }): string {
-  return r.failures >= 5 ? 'PIN incorreto. Aguarde para tentar de novo.' : 'PIN incorreto.';
+  return r.failures >= PIN_WAIT_FAILURES ? 'PIN incorreto. Aguarde para tentar de novo.' : 'PIN incorreto.';
 }
 
 // ---------- utilidades ----------

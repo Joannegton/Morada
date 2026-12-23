@@ -109,12 +109,20 @@ export function Settings({ session, db, sync, onLock, onWiped, onChangeOperator 
     <section class="screen">
       <div class="card stack">
         <h3>Turno</h3>
-        <p>
-          Porteiro(a) atual: <strong>{session.operator}</strong>
-        </p>
-        <button type="button" class="btn" onClick={onChangeOperator}>
-          Trocar de turno
-        </button>
+        {session.staffId !== undefined ? (
+          <p>
+            Você entrou como <strong>{session.operator}</strong>
+          </p>
+        ) : (
+          <>
+            <p>
+              Porteiro(a) atual: <strong>{session.operator}</strong>
+            </p>
+            <button type="button" class="btn" onClick={onChangeOperator}>
+              Trocar de turno
+            </button>
+          </>
+        )}
         <button type="button" class="btn" onClick={onLock}>
           Bloquear agora
         </button>

@@ -15,6 +15,7 @@ import type { VaultKeys } from '../crypto/vault';
 import { VaultChangedError } from '../errors';
 import { tamperedInfo, type TamperedInfo } from './tampered';
 import { handleError, setTamperedHandler, ToastProvider, useNotify } from './common';
+import { changeOperatorAction, phaseAfterUnlock } from '../domain/unlock';
 import { Operator, Setup, Unlock } from './screens/Auth';
 import { History } from './screens/History';
 import { Pending } from './screens/Pending';
@@ -127,7 +128,14 @@ function Root({ db }: { db: Db }) {
         notify(handleError(e), 'error');
       }
     }
-    setPhase({ name: 'operator', session });
+    continueAfterNotice(session);
+  };
+
+  // Fechadura pessoal (1 a 99): a sessão já sabe quem é o operador e pula "Quem está no turno?". A 0 pergunta, como sempre.
+  const continueAfterNotice = (session: Session) => {
+    if (phaseAfterUnlock(session.staffId) === 'operator') return setPhase({ name: 'operator', session });
+    setShift({ operator: session.operator, start: Date.now() });
+    setPhase({ name: 'ready', session });
   };
 
   // Ao bloquear, a sessão (chave + dados decifrados) é descartada.
@@ -222,9 +230,9 @@ function Root({ db }: { db: Db }) {
     case 'tampered':
       return <Unlock key="tampered" db={db} onKey={onKey} onWiped={lock} tampered={{ kind: phase.kind, message: phase.message }} />;
     case 'rotation':
-      return <RotationPending run={phase.run} onContinue={() => setPhase({ name: 'operator', session: phase.session })} />;
+      return <RotationPending run={phase.run} onContinue={() => continueAfterNotice(phase.session)} />;
     case 'rotation-unreadable':
-      return <RotationUnreadable session={phase.session} sync={phase.sync} onContinue={() => setPhase({ name: 'operator', session: phase.session })} />;
+      return <RotationUnreadable session={phase.session} sync={phase.sync} onContinue={() => continueAfterNotice(phase.session)} />;
     case 'operator':
       return (
         <Operator
@@ -250,7 +258,7 @@ function Root({ db }: { db: Db }) {
           session={phase.session}
           shiftStart={shift.operator === phase.session.operator ? shift.start : Date.now()}
           onLock={lock}
-          onChangeOperator={() => setPhase({ name: 'operator', session: phase.session })}
+          onChangeOperator={() => (changeOperatorAction(phase.session.staffId) === 'lock' ? lock() : setPhase({ name: 'operator', session: phase.session }))}
         />
       );
   }

@@ -7,10 +7,18 @@ export function PinField(props: {
   ariaLabel?: string;
   /** Sobrescreve o autocomplete (ex.: 'off' para PIN que não deve ser sugerido nem salvo). */
   autoComplete?: string;
+  enterKeyHint?: 'next' | 'go' | 'done';
+  invalid?: boolean;
+  describedBy?: string;
+  inputRef?: { current: HTMLInputElement | null };
 }) {
   return (
     <input
       class="pin"
+      ref={props.inputRef}
+      enterKeyHint={props.enterKeyHint}
+      aria-invalid={props.invalid ? true : undefined}
+      aria-describedby={props.describedBy}
       autoFocus={props.autoFocus}
       type="password"
       inputMode="numeric"
