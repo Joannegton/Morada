@@ -1,4 +1,9 @@
-import { openVault, type VaultHeaderV2 } from '../../src/crypto/vault';
+import { createSharedLockVault } from '../../src/crypto/locks';
+import { sha256 } from '../../src/crypto/keys';
+import { openVault, randomBytes, type VaultHeaderV2 } from '../../src/crypto/vault';
+import { toBase64Url } from '../../src/domain/base64url';
+import { bindSharedLock } from '../../src/db/pin';
+import { sealVaultEpoch, VAULT_EPOCH_KEY } from '../../src/db/vault-header';
 import { passthroughCoordinator } from '../../src/db/coordination';
 import { openDatabase, type Db } from '../../src/db/database';
 import { readVaultHeader } from './header';
@@ -66,10 +71,39 @@ export async function newDevice(server: FakeSyncServer): Promise<TestDevice> {
   return wire(db, session, server);
 }
 
+/** Aparelho novo com cofre v4 (fechadura 0 com o PIN de 8 dígitos), ainda sem sincronização. O app ainda não cria v4: o cofre vai direto ao banco. */
+export async function newDeviceV4(server: FakeSyncServer): Promise<TestDevice> {
+  const db = await openDatabase(`sync-${++dbCount}`);
+  const { header, keys } = await createSharedLockVault(SYNC_PIN);
+  await db.put('meta', header, 'vault');
+  await db.put('meta', await sealVaultEpoch(keys.data, header), VAULT_EPOCH_KEY);
+  const session = await Session.open(db, bindSharedLock(keys), C);
+  await session.setOperator('Porteiro');
+  return wire(db, session, server);
+}
+
 /** Liga a sincronização pelo caminho real (código da CLI, PIN, M local novo). */
 export async function activate(dev: TestDevice, code = 'ENROLL-1'): Promise<void> {
   dev.server.addEnrollCode(code);
   await activateSync(dev.session, dev.deps, { code, pin: SYNC_PIN });
+}
+
+/**
+ * Liga a sincronização num aparelho v4 (a ativação do app ainda recusa v4: 057d). Mesmo pedido de `activateSync`, sem o M local
+ * novo: cria o condomínio com o keyId do cofre e grava a configuração.
+ */
+export async function activateV4(dev: TestDevice, code = 'ENROLL-1'): Promise<void> {
+  dev.server.addEnrollCode(code);
+  const raw = randomBytes(32);
+  const res = await dev.transport.request({
+    method: 'POST',
+    path: '/v1/condos',
+    body: { enrollCode: code, keyId: toBase64Url(dev.session.syncKeys().keyId), tokenHash: toBase64Url(await sha256(raw)) },
+    accept: [201],
+  });
+  const body = res.body as { condoId: string; deviceId: string; epoch: string };
+  const cfg = validSyncConfig({ condoId: body.condoId, deviceId: body.deviceId, token: toBase64Url(raw), epoch: body.epoch, apiOrigin: dev.server.origin });
+  await dev.session.runSync((h) => activateLocal(h, cfg, dev.clock.now));
 }
 
 /** Segundo aparelho do mesmo condomínio: mesmo M (cabeçalho copiado, mesmo PIN) e já cadastrado no servidor. */

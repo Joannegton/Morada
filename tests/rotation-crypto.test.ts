@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
-import { openPendingRotation, parsePendingRotation, pendingRotationAad, sealPendingRotation } from '../src/crypto/rotation';
+import { createSharedLockVault, rewrapAllLocks, openAdminLock, closeAdmin } from '../src/crypto/locks';
+import { openPendingRotation, parsePendingRotation, pendingRotationAad, sealPendingRotation, sealPendingRotationV4 } from '../src/crypto/rotation';
 import { createVault, openVault, openVaultWithExtra, randomBytes, sealMasterWithPin, WrongPinError, keyIdOfMaster } from '../src/crypto/vault';
 
 const PIN = '48291573';
@@ -12,7 +13,7 @@ describe('pending-rotation (cripto)', () => {
   it('sela e abre com o mesmo PIN; as chaves abrem o mesmo M′ que o cofre v2 normal', async () => {
     const m = randomBytes(32);
     const { record, keys } = await sealPendingRotation(PIN, m, UUID, body);
-    const opened = await openPendingRotation(PIN, record);
+    const opened = await openPendingRotation(PIN, record, 0);
     expect(opened.body).toEqual(body);
     expect(Array.from(opened.keys.keyId)).toEqual(Array.from(keys.keyId));
     expect(Array.from(keys.keyId)).toEqual(Array.from(await keyIdOfMaster(m)));
@@ -23,8 +24,8 @@ describe('pending-rotation (cripto)', () => {
 
   it('PIN errado ou rotationId trocado: WrongPinError', async () => {
     const { record } = await sealPendingRotation(PIN, randomBytes(32), UUID, body);
-    await expect(openPendingRotation('11223344', record)).rejects.toBeInstanceOf(WrongPinError);
-    await expect(openPendingRotation(PIN, { ...record, rotationId: OTHER })).rejects.toBeInstanceOf(WrongPinError);
+    await expect(openPendingRotation('11223344', record, 0)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(openPendingRotation(PIN, { ...record, rotationId: OTHER }, 0)).rejects.toBeInstanceOf(WrongPinError);
   });
 
   it('o corpo selado não abre com o AAD de outro contexto', async () => {
@@ -53,5 +54,33 @@ describe('pending-rotation (cripto)', () => {
     expect(parsePendingRotation({ ...record, next: { ...record.next, version: 1 } })).toBeNull();
     expect(parsePendingRotation(null)).toBeNull();
     expect(parsePendingRotation('x')).toBeNull();
+  });
+
+  it('v:2 (cofre v4): sela com a chave de M′, abre com o mesmo PIN, recusa PIN errado, id trocado e fechadura inexistente', async () => {
+    const { header } = await createSharedLockVault(PIN);
+    const admin = await openAdminLock(header, 0, PIN);
+    let next;
+    try {
+      const m = randomBytes(32);
+      try {
+        next = await rewrapAllLocks(header, admin, m, { keep: [0] });
+      } finally {
+        m.fill(0);
+      }
+    } finally {
+      closeAdmin(admin);
+    }
+    const record = await sealPendingRotationV4(next, UUID, body);
+    expect(record.v).toBe(2);
+    expect(record.next.epoch).toBe(header.epoch + 1);
+    const opened = await openPendingRotation(PIN, record, 0);
+    expect(opened.body).toEqual(body);
+    await expect(openPendingRotation('11223344', record, 0)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(openPendingRotation(PIN, { ...record, rotationId: OTHER }, 0)).rejects.toBeInstanceOf(WrongPinError);
+    await expect(openPendingRotation(PIN, record, 5)).rejects.toBeInstanceOf(WrongPinError);
+    expect(parsePendingRotation(record)).toEqual(record);
+    expect(parsePendingRotation({ ...record, next: { ...record.next, locks: [] } })).toBeNull();
+    expect(parsePendingRotation({ ...record, next: { ...record.next, extra: 1 } })).toBeNull();
+    expect(parsePendingRotation({ ...record, v: 1 })).toBeNull(); // v1 exige cabeçalho v2
   });
 });

@@ -1,5 +1,5 @@
 import { isPostedAt, isRotationId } from '../domain/rotation';
-import { parsePendingRotation, type PendingRotation } from '../crypto/rotation';
+import { parsePendingRotation, sameLockAnchors, type PendingRotation } from '../crypto/rotation';
 import { decryptJson, encryptJson, type EncryptedBlob } from '../crypto/vault';
 import { hmacRid, toHex } from '../crypto/keys';
 import { canonicalJson } from '../domain/canonical';
@@ -7,6 +7,8 @@ import { parseRemovedNotice, parseSyncConfig, type RemovedNotice, type SyncConfi
 import type { SyncKind } from '../domain/sync-rules';
 import type { Db, StoredRecord, SyncEntry } from './database';
 import type { WriteTx } from './atomic';
+import { UserError } from '../errors';
+import { readStoredHeader } from './vault-header';
 
 /**
  * Armazenamento da sincronização: configuração cifrada, entradas por rid e chaves auxiliares do `meta`.
@@ -95,7 +97,20 @@ export async function readRemovedNotice(db: Db): Promise<RemovedNotice | null> {
 
 /** Troca de chave preparada e ainda não concluída (ID-040), ou null. Registro com formato inválido conta como ausente. */
 export async function readPendingRotation(db: Db): Promise<PendingRotation | null> {
-  return parsePendingRotation(await db.get('meta', 'pending-rotation'));
+  const rec = parsePendingRotation(await db.get('meta', 'pending-rotation'));
+  if (!rec) return null;
+  // ID-057c: o registro precisa ser da geração do cofre gravado. `v:1` (cabeçalho v2) sobre cofre v4 é ilegível e nunca é adotado
+  // (adotá-lo gravaria um cabeçalho v2 por cima do v4); `v:2` sobre v1/v2 também. Cabeçalho ilegível: o registro não vale.
+  let stored;
+  try {
+    stored = await readStoredHeader(db);
+  } catch (e) {
+    if (e instanceof UserError) return null; // cabeçalho adulterado (VaultTamperedError) ou versão desconhecida; o resto sobe
+    throw e;
+  }
+  if ((rec.v === 2) !== (stored?.version === 4)) return null;
+  // `next` v4 amarrado à âncora atual (fechaduras iguais); senão o registro não vale.
+  return rec.v === 2 && stored?.version === 4 && !sameLockAnchors(rec.next, stored) ? null : rec;
 }
 
 /** Existe `pending-rotation` (mesmo ilegível)? Decide o que fica bloqueado, então não depende de o registro validar. */

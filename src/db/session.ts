@@ -1,5 +1,5 @@
-import { RotationUnreadableError, SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError, VaultKeyMismatchError } from '../errors';
-import { openPendingRotation, type PendingRotation } from '../crypto/rotation';
+import { RotationUnreadableError, SyncAbortedError, UnreadableContactsError, UserError, VaultChangedError, VaultKeyMismatchError, VaultTamperedError } from '../errors';
+import { openPendingRotation, sameLockAnchors, type PendingRotation } from '../crypto/rotation';
 import { ROTATION_BLOCKS_TEXT } from '../domain/rotation';
 import {
   createVault,
@@ -827,6 +827,27 @@ export class Session {
     );
   }
 
+  /**
+   * Troca de chave do condomínio no cofre v4 (ID-057c, preparação): abre a administração desta fechadura (PIN errado conta), confere
+   * R10 e embrulha o M′ dado em TODAS as fechaduras (`rewrapAllLocks`, mesmos PINs). Devolve o cabeçalho v4 já assinado (epoch + 1)
+   * e as chaves de M′, mais o cabeçalho de que partiu (a gravação do pendente confere que ele não mudou). Não grava nada; `m` é de quem chamou.
+   */
+  rewrapForRotation(pin: string, m: Bytes): Promise<{ base: VaultHeaderV4; next: { header: VaultHeaderV4; keys: Required<VaultKeys> } }> {
+    if (this.header.version !== 4) throw new UserError('Atualize o cofre antes de trocar a chave.');
+    return withAdmin(
+      this.db,
+      this.lockNumber,
+      pin,
+      async (admin, h) => {
+        if (!sameStoredHeader(h, this.header)) throw new UserError(CHANGED_TEXT);
+        assertCanChangeMaster(h); // R10
+        const next = await rewrapAllLocks(h, admin, m, { keep: h.locks.map((l) => l.number) });
+        return { base: h, next };
+      },
+      this.coord,
+    );
+  }
+
   /** O cofre v4 não aceita estas operações com troca de chave pendente (ela guarda um M′ que esta troca invalidaria). */
   private async assertV4Idle(): Promise<void> {
     if (await hasPendingRotation(this.db)) throw new UserError(ROTATION_BLOCKS_TEXT);
@@ -1013,9 +1034,10 @@ export class Session {
         const record = (await readPendingRotation(this.db))!;
         let opens = true;
         try {
-          await openPendingRotation(pin, record);
+          await openPendingRotation(pin, record, this.lockNumber);
         } catch (e) {
-          if (!(e instanceof WrongPinError)) throw e;
+          // `next` v4 que não abre (PIN, assinatura, selado) é um pendente quebrado: sai pelo descarte.
+          if (!(e instanceof WrongPinError) && !(e instanceof VaultTamperedError)) throw e;
           opens = false;
         }
         if (opens) throw new UserError('A troca pendente abre normalmente. Cancele pela tela da troca.');
@@ -1038,9 +1060,11 @@ export class Session {
     const check = await this.checkPin(pin);
     if (!check.ok) throw pinFailure(check);
     try {
-      return { record, ...(await openPendingRotation(pin, record)) };
+      return { record, ...(await openPendingRotation(pin, record, this.lockNumber)) };
     } catch (e) {
-      throw e instanceof WrongPinError ? new RotationUnreadableError() : e;
+      // `next` v4 adulterado (assinatura, wrappedM, verificador): pendente quebrado, não PIN errado (não conta tentativa).
+      if (e instanceof WrongPinError || (record.v === 2 && e instanceof VaultTamperedError)) throw new RotationUnreadableError();
+      throw e;
     }
   }
 
@@ -1051,11 +1075,17 @@ export class Session {
    * o pendente fica e o Reparar conclui.
    */
   async adoptRotatedMaster(
-    next: { header: VaultHeaderV2; keys: Required<VaultKeys> },
+    next: { header: VaultHeaderV2 | VaultHeaderV4; keys: Required<VaultKeys> },
     build: (ctx: { db: Db; oldKey: CryptoKey }) => Promise<NonNullable<RekeyArgs['extra']>>,
   ): Promise<void> {
     await this.exclusive(async () => {
-      if (this.header.version !== 2 || !this.ridKey) throw new UserError('Atualize o cofre antes de trocar a chave.');
+      const cur = this.header;
+      if (!this.ridKey || cur.version === 1 || cur.version !== next.header.version) throw new UserError('Atualize o cofre antes de trocar a chave.');
+      if (cur.version === 4 && next.header.version === 4) {
+        // R10 também na adoção; e o `next` preparado tem de ser a sucessão DIRETA do cabeçalho de hoje (epoch + 1).
+        assertCanChangeMaster(cur);
+        if (next.header.epoch !== cur.epoch + 1 || !sameLockAnchors(next.header, cur)) throw new UserError(CHANGED_TEXT);
+      }
       const extra = await build({ db: this.db, oldKey: this.key });
       await this.rekey(next, false, extra, { auxPrefixes: ['quarantine', 'prev', 'audit'] });
       this.syncOn = true;

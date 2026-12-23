@@ -1,4 +1,5 @@
-import { sealPendingRotation, type PendingRotation } from '../crypto/rotation';
+import { sealPendingRotation, sealPendingRotationV4, type PendingRotation } from '../crypto/rotation';
+import type { VaultHeaderV4 } from '../crypto/locks';
 import { randomBytes, type VaultKeys } from '../crypto/vault';
 import {
   SyncApiError,
@@ -465,8 +466,15 @@ export async function prepareRotation(
   if (session.unreadableCount > 0 || (await session.migrationBlock())) throw new UserError('Repare os registros corrompidos antes de trocar a chave.');
   if (await session.hasPendingRotation()) throw new UserError(ROTATION_ALREADY_TEXT);
   const header0 = session.vaultHeader; // o cofre contra o qual o PIN é conferido; se mudar até a gravação, recusa
-  const check = await session.checkPin(args.pin);
-  if (!check.ok) throw new UserError(check.reason === 'wrong' ? 'PIN incorreto.' : 'Muitas tentativas. Aguarde.');
+  // v4: o PIN só é conferido em `rewrapForRotation` (withAdmin), DEPOIS da rede (syncNow e consultas ao servidor). Assim M não fica
+  // em memória durante o tráfego, a tentativa errada continua contando no bloqueio progressivo e são 1 PBKDF2, não 2. Antes da rede,
+  // só a pré-checagem barata do bloqueio (sem PBKDF2): se o aparelho já está bloqueado, recusa logo.
+  if (header0.version === 4) {
+    if ((await session.lockedUntil()) > (deps.now ?? (() => new Date()))().getTime()) throw new UserError('Muitas tentativas. Aguarde.');
+  } else {
+    const check = await session.checkPin(args.pin);
+    if (!check.ok) throw new UserError(check.reason === 'wrong' ? 'PIN incorreto.' : 'Muitas tentativas. Aguarde.');
+  }
 
   // Os outros aparelhos vão voltar levando o que têm: antes, este precisa estar em dia com o servidor.
   const out = await args.engine.syncNow({ manual: true });
@@ -483,20 +491,30 @@ export async function prepareRotation(
   const proof = await proofOf(proofKind(hadRecovery), args.currentCode);
 
   const m = randomBytes(32);
-  let prepared;
+  let prepared: { record: PendingRotation; keys: Required<VaultKeys>; body: SealedRotation };
+  let base: VaultHeaderV4 | null = null; // v4: o cabeçalho de que o M′ embrulhado partiu
   try {
     const sealed = await sealNewCode(m, cfg.condoId, cfg.apiOrigin);
     const body: SealedRotation = { condoId: cfg.condoId, code: sealed.code, authHash: sealed.authHash, blob: sealed.blob, hadRecovery };
-    prepared = { ...(await sealPendingRotation(args.pin, m, crypto.randomUUID(), body)), body };
+    const rotationId = crypto.randomUUID();
+    if (header0.version === 4) {
+      // v4: administração (PIN errado conta, R10), cabeçalho assinado com epoch + 1 e M′ em todas as fechaduras; o mesmo PIN retoma.
+      const r = await session.rewrapForRotation(args.pin, m);
+      base = r.base;
+      prepared = { record: await sealPendingRotationV4(r.next, rotationId, body), keys: r.next.keys, body };
+    } else {
+      prepared = { ...(await sealPendingRotation(args.pin, m, rotationId, body)), body };
+    }
   } finally {
     m.fill(0);
   }
 
+  const expected = base ?? header0; // o que o PIN autenticou
   await session.runSync(async (h) => {
     if (await hasPendingRotation(h.db)) throw new UserError(ROTATION_ALREADY_TEXT);
     // O PIN pode ter mudado (outra aba, ou a troca de PIN desta) entre a conferência e agora: a KEK′ seria a do PIN velho.
     const now = await readStoredHeader(h.db);
-    if (!now || !sameStoredHeader(header0, now)) throw new UserError('Os dados mudaram durante a troca de chave. Tente de novo.');
+    if (!now || !sameStoredHeader(expected, now)) throw new UserError('Os dados mudaram durante a troca de chave. Tente de novo.');
     await h.write(['meta'], (tx, add) => {
       add(tx.objectStore('meta').put(prepared.record, 'pending-rotation'));
     });
