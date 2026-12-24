@@ -6,11 +6,10 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts && npm cache clean --force
 COPY tsconfig.json tsconfig.node.json vite.config.ts index.html ./
-COPY scripts/sync-origin.ts ./scripts/sync-origin.ts
 COPY public ./public
 COPY src ./src
 COPY shared ./shared
-# Sem VITE_SYNC_ORIGIN: o app não fala com ninguém além da própria origem (connect-src 'self').
+# O app só fala com a própria origem (connect-src 'self').
 RUN npx vite build && rm -f dist/_headers
 
 # Estágio 2: Caddy como usuário comum (uid 1001), imagem base fixada por digest. /data e /config (certificados) pertencem ao

@@ -2,7 +2,7 @@
   "name": "portaria-encomendas",
   "version": "1.0.0",
   "private": true,
-  "description": "Registro de encomendas da portaria: leitura de código, retirada com assinatura e exportação. Dados ficam criptografados no próprio aparelho.",
+  "description": "Registro de encomendas da portaria: leitura de código, retirada com assinatura e exportação. Cliente do servidor central: os dados ficam no servidor.",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,7 +17,6 @@
   "dependencies": {
     "@zxing/browser": "0.2.1",
     "@zxing/library": "0.23.0",
-    "idb": "8.0.4",
     "preact": "11.2.0"
   },
   "devDependencies": {
@@ -26,7 +25,6 @@
     "@preact/preset-vite": "2.10.6",
     "@types/node": "^26.6.12",
     "@vitejs/plugin-basic-ssl": "2.3.0",
-    "fake-indexeddb": "6.2.8",
     "tsx": "^4.23.16",
     "typescript": "7.0.2",
     "vite": "8.4.0",

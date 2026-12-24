@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { UserError } from '../src/errors';
+import { UserError } from '../shared/errors.ts';
 import {
   normalizeContactEntries,
   parseContactRecord,
   pickLatestPerUnit,
   type ContactRecord,
-} from '../src/domain/contacts';
+} from '../shared/domain/contacts.ts';
 
 const A = '11987654321';
 const B = '1134567890';

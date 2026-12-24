@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { parseSettings } from '../src/domain/settings';
-import { isOutsideList, isUnitInList, MAX_UNIT_LIST_TEXT, MAX_UNITS, parseUnitList } from '../src/domain/unit-list';
-import { UserError } from '../src/errors';
+import { parseSettings } from '../shared/domain/settings.ts';
+import { isOutsideList, isUnitInList, MAX_UNIT_LIST_TEXT, MAX_UNITS, parseUnitList } from '../shared/domain/unit-list.ts';
+import { UserError } from '../shared/errors.ts';
 
 describe('parseUnitList', () => {
   it('aceita bloco com hífen, espaço, barra e sem bloco', () => {

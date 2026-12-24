@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { UserError } from '../src/errors';
-import { formatPhoneBR, noticeText, normalizePhoneBR, unitKey, whatsappUrl } from '../src/domain/phone';
+import { UserError } from '../shared/errors.ts';
+import { formatPhoneBR, noticeText, normalizePhoneBR, unitKey, whatsappUrl } from '../shared/domain/phone.ts';
 
 describe('normalizePhoneBR', () => {
   it.each([

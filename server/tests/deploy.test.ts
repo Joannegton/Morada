@@ -171,7 +171,7 @@ test('imagem do app (Caddy, S22): build do dist/ em estágio à parte; a imagem 
   assert.equal(stages.length, 2);
   assert.match(stages[0]!, /^node:24-alpine@sha256:[0-9a-f]{64} AS build/);
   assert.match(stages[0]!, /npx vite build/);
-  assert.doesNotMatch(stages[0]!, /VITE_SYNC_ORIGIN=|vite (dev|preview)|\bnpm run (dev|preview)\b/);
+  assert.doesNotMatch(stages[0]!, /VITE_|vite (dev|preview)|\bnpm run (dev|preview)\b/);
   assert.match(stages[1]!, /^caddy:2-alpine@sha256:[0-9a-f]{64}/);
   assert.match(stages[1]!, /COPY --from=build \/app\/dist \/srv/);
   assert.match(stages[1]!, /^USER 1001:1001$/m);

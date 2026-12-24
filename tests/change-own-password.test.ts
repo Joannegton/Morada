@@ -10,7 +10,7 @@ import { Session } from '../src/db/session';
 import { APPROVER_WRONG_TEXT } from '../src/db/staff-locks';
 import { sealSyncConfig } from '../src/db/sync-store';
 import { readStoredHeader, sealVaultEpoch, useMarkerStorage, VAULT_EPOCH_KEY } from '../src/db/vault-header';
-import { UserError, VaultChangedError } from '../src/errors';
+import { UserError, VaultChangedError } from '../shared/errors.ts';
 import { validSyncConfig } from './helpers/sync-config';
 
 const C = passthroughCoordinator;

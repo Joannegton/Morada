@@ -24,7 +24,7 @@ export const INVALID_CHARACTER_MESSAGE = 'A senha tem um caractere que não pode
 /**
  * Limite de versão do Unicode: \p{Cn} (não atribuído) e a normalização NFKC dependem da versão do Unicode do motor JS do
  * aparelho. Um caractere recente pode ser aceito num aparelho e recusado em outro; a derivação da chave usa o mesmo NFKC
- * de cada motor, então só vale para senhas com caracteres muito novos (documentado em docs/cofre-fechaduras.md).
+ * de cada motor, então só vale para senhas com caracteres muito novos (documentado em docs/historico/cofre-fechaduras.md).
  */
 
 export interface PasswordOptions {

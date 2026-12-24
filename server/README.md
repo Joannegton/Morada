@@ -1,8 +1,8 @@
 # Servidor
 
-> **Migração em andamento (PR 2b, servidor central).** O sync E2E antigo (`/v1/*`, `ADMIN_PORT`, diário, pareamento, recuperação, rotação, CLI de códigos e `restore.sh`/`restore-journal`) foi removido do código e as tabelas caem na migration 0009. O servidor agora expõe `GET /healthz` e `/api/v1/auth/*` (login, logout, me, password, activity); variáveis novas: `APP_ORIGIN` (obrigatória), `ACCESS_LOG`, `TRUST_PROXY` obrigatório com origem https. O restante deste README descreve o sync antigo e é reescrito no PR 9; o backup e o `deploy/restore.sh` foram reescritos no PR 3 (dump cifrado com age; guia em `../docs/deploy-vps.md`). Desenho em `../docs/arquitetura-servidor-central.md`.
+> O servidor central está completo (login, equipe, encomendas, condomínio, CLI de suporte). O guia de rotina é `../docs/operacao.md`.
 
-API do servidor central: login, sessão e permissões aplicados no servidor, dados em Postgres com RLS por condomínio. Desenho em `../docs/arquitetura-servidor-central.md`; guia de deploy em `../docs/deploy-vps.md`. O sync E2E antigo (`/v1/*`, diário, pareamento, recuperação, rotação, `ADMIN_PORT`, `admin-server`, `cli.ts enroll`, `restore-journal`) foi removido e não existe mais; o `docs/arquitetura-sync.md` é histórico.
+API do servidor central: login, sessão e permissões aplicados no servidor, dados em Postgres com RLS por condomínio. Desenho em `../docs/arquitetura-servidor-central.md`; guia de deploy em `../docs/deploy-vps.md`. O sync E2E antigo (`/v1/*`, diário, pareamento, recuperação, rotação, `ADMIN_PORT`, `admin-server`, `cli.ts enroll`, `restore-journal`) foi removido e não existe mais; o desenho antigo está em `docs/historico/`.
 
 ## Requisitos e execução
 

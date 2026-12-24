@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { parseSettings } from '../src/domain/settings';
-import { DEFAULT_SETTINGS } from '../src/domain/types';
-import { UserError } from '../src/errors';
+import { parseSettings } from '../shared/domain/settings.ts';
+import { DEFAULT_SETTINGS } from '../shared/domain/types.ts';
+import { UserError } from '../shared/errors.ts';
 
 describe('parseSettings', () => {
   it('aceita ajustes válidos e normaliza textos', () => {
