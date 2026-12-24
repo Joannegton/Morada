@@ -38,6 +38,22 @@ describe('messageFor', () => {
 });
 
 describe('request', () => {
+  it('401 de pedido em voo durante a troca de senha não derruba a sessão nova; depois da troca, 401 vale', async () => {
+    const unauthorized = vi.fn();
+    setSessionHandlers({ unauthorized });
+    let release!: (r: Response) => void;
+    const slowActivity = new Promise<Response>((r) => (release = r));
+    fakeFetch(async (url) => (url.endsWith('/auth/activity') ? slowActivity : json(200, { ok: true })));
+    const act = request('POST', '/auth/activity').catch((e: unknown) => e);
+    await request('POST', '/auth/password', { body: { current: 'a', next: 'b' } });
+    release(json(401, { error: 'nao_autenticado' }));
+    expect(await act).toBeInstanceOf(ApiError);
+    expect(unauthorized).not.toHaveBeenCalled();
+    fakeFetch(async () => json(401, { error: 'nao_autenticado' }));
+    await request('GET', '/packages/pending').catch(() => {});
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
   it('200: JSON, mesma origem, credenciais e sem cache; corpo e ETag', async () => {
     fakeFetch(async () => json(200, { items: [] }, { ETag: '"a"' }));
     const r = await request<{ items: unknown[] }>('POST', '/x', { body: { a: 1 } });
@@ -99,6 +115,20 @@ describe('request', () => {
     fakeFetch(async () => json(403, { error: 'troque_a_senha' }));
     await expect(request('GET', '/x')).rejects.toMatchObject({ code: 'troque_a_senha' });
     expect(mustChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('403 troque_a_senha de pedido que saiu antes da troca de senha não volta para "Crie sua senha"', async () => {
+    const mustChange = vi.fn();
+    setSessionHandlers({ mustChangePassword: mustChange });
+    let release: (r: Response) => void = () => {};
+    fakeFetch(async (path) =>
+      path.includes('/packages/pending') ? new Promise<Response>((r) => { release = r; }) : new Response(null, { status: 204 }),
+    );
+    const stale = request('GET', '/packages/pending');
+    await request('POST', '/auth/password', { body: {} });
+    release(json(403, { error: 'troque_a_senha' }));
+    await expect(stale).rejects.toMatchObject({ code: 'troque_a_senha' });
+    expect(mustChange).not.toHaveBeenCalled();
   });
 
   it('429 traz o Retry-After; corpo que não é JSON não derruba', async () => {
