@@ -190,7 +190,7 @@ const front = http.createServer((req, res) => {
   if (path === '/__e2e/age-hidden' && req.method === 'POST') {
     // Faz a marca de tela oculta de todas as sessões do condomínio ficar 61 s mais antiga (sem esperar 1 minuto de verdade).
     readBody(req)
-      .then((b) => withCondo(pg.env.admin, String(b.condoId), (q) => q.query("UPDATE sessions SET hidden_at = now() - interval '61 seconds' WHERE hidden_at IS NOT NULL")))
+      .then((b) => withCondo(pg.env.admin, String(b.condoId), (q) => q.query("UPDATE sessions SET hidden_at = now() - interval '61 seconds' WHERE hidden_at IS NOT NULL AND condo_id = $1", [String(b.condoId)])))
       .then(() => json(res, 200, { ok: true }), fail);
     return;
   }
