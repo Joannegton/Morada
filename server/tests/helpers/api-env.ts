@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { apiRoutes, createApi } from '../../src/api.ts';
+import type { CondoLimits } from '../../src/condo-routes.ts';
 import { readJson, send, type Logger, type RouteDef } from '../../src/app.ts';
 import { createCentral, withCondo, type Central } from '../../src/db-central.ts';
 import { createPasswordService, scryptDerive, type Derive, type PasswordService, type ScryptParams } from '../../src/password.ts';
@@ -36,6 +37,7 @@ export interface ApiEnvOptions {
   createPerCondoHour?: number;
   resetPerCondoHour?: number;
   extraRoutes?: readonly RouteDef[];
+  condoLimits?: CondoLimits;
 }
 
 export interface Res {
@@ -138,6 +140,7 @@ export async function makeApi(opts: ApiEnvOptions = {}) {
     ...(opts.createPerCondoHour !== undefined ? { createPerCondoHour: opts.createPerCondoHour } : {}),
     ...(opts.resetPerCondoHour !== undefined ? { resetPerCondoHour: opts.resetPerCondoHour } : {}),
     extraRoutes: [...routeDefs, ...(opts.extraRoutes ?? [])],
+    ...(opts.condoLimits ? { condoLimits: opts.condoLimits } : {}),
   };
   const routes = apiRoutes(apiOpts);
   const server = createApi(apiOpts);

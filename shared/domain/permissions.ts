@@ -37,6 +37,7 @@ export type Action =
   | 'minhas-encomendas'
   // Administração (síndico e subsíndico).
   | 'devolver-lote'
+  | 'corrigir-retirada'
   | 'relatorios'
   | 'exportar-csv'
   | 'ajustes'
@@ -63,6 +64,7 @@ export const ACTIONS: readonly Action[] = [
   'trocar-minha-senha',
   'minhas-encomendas',
   'devolver-lote',
+  'corrigir-retirada',
   'relatorios',
   'exportar-csv',
   'ajustes',
@@ -142,6 +144,7 @@ export function can(role: Role, action: Action): boolean {
       return role === 'morador';
     // Administração (síndico e subsíndico).
     case 'devolver-lote':
+    case 'corrigir-retirada':
     case 'relatorios':
     case 'exportar-csv':
     case 'ajustes':

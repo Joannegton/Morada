@@ -7,7 +7,7 @@ const EQUIPE: Role[] = ['sindico', 'subsindico', 'porteiro'];
 const DIA_A_DIA: Action[] = ['receber', 'retirar', 'desfazer', 'corrigir-apto', 'cancelar', 'devolver', 'historico', 'copiar-listas', 'resumo-turno', 'avisar', 'bloquear', 'trocar-pessoa'];
 const QUALQUER_CONTA: Action[] = ['trocar-minha-senha'];
 const SO_MORADOR: Action[] = ['minhas-encomendas'];
-const ADMINISTRACAO: Action[] = ['devolver-lote', 'relatorios', 'exportar-csv', 'ajustes', 'lista-aptos', 'telefones', 'gerenciar-usuarios', 'redefinir-senha', 'convites-morador', 'auditoria'];
+const ADMINISTRACAO: Action[] = ['devolver-lote', 'corrigir-retirada', 'relatorios', 'exportar-csv', 'ajustes', 'lista-aptos', 'telefones', 'gerenciar-usuarios', 'redefinir-senha', 'convites-morador', 'auditoria'];
 
 const p = (id: string, role: Role): Principal => ({ id, role });
 
@@ -39,13 +39,12 @@ describe('matriz de permissões', () => {
     expect(can('morador', a)).toBe(false);
   });
 
-  it('contagem exata de "sim" por papel', () => {
-    const yes = (r: Role) => ACTIONS.filter((a) => can(r, a)).length;
-    expect(ACTIONS.length).toBe(24);
-    expect(yes('sindico')).toBe(23);
-    expect(yes('subsindico')).toBe(23);
-    expect(yes('porteiro')).toBe(13);
-    expect(yes('morador')).toBe(2);
+  it('o conjunto de ações de cada papel é exatamente o esperado (lista, não contagem)', () => {
+    const of = (r: Role) => ACTIONS.filter((x) => can(r, x)).sort();
+    expect(of('sindico')).toEqual([...DIA_A_DIA, ...QUALQUER_CONTA, ...ADMINISTRACAO].sort());
+    expect(of('subsindico')).toEqual([...DIA_A_DIA, ...QUALQUER_CONTA, ...ADMINISTRACAO].sort());
+    expect(of('porteiro')).toEqual([...DIA_A_DIA, ...QUALQUER_CONTA].sort());
+    expect(of('morador')).toEqual([...QUALQUER_CONTA, ...SO_MORADOR].sort());
   });
 
   it('subsíndico faz tudo o que o síndico faz (a diferença está só na hierarquia)', () => {

@@ -48,9 +48,11 @@ function closedAt(p: PackageRecord): number {
  * - aguardando no fim do mês: recebidas até o último instante do mês (ou `agora`) e ainda não baixadas nele.
  * `mes` vai de 1 a 12.
  */
-export function monthlyReport(packages: PackageRecord[], ano: number, mes: number, agora: number): MonthlyReport {
-  const start = new Date(ano, mes - 1, 1).getTime();
-  const monthEnd = new Date(ano, mes, 1).getTime(); // exclusivo
+export function monthlyReport(packages: PackageRecord[], ano: number, mes: number, agora: number, utcOffsetMinutes?: number): MonthlyReport {
+  // Com `utcOffsetMinutes` (ex.: -180 no Brasil) o mês é o do calendário nesse fuso fixo, não o do processo (servidor em UTC).
+  const at0 = (m: number): number => (utcOffsetMinutes === undefined ? new Date(ano, m, 1).getTime() : Date.UTC(ano, m, 1) - utcOffsetMinutes * 60_000);
+  const start = at0(mes - 1);
+  const monthEnd = at0(mes); // exclusivo
   const limit = Math.min(monthEnd, agora);
   const inMonth = (t: number) => t >= start && t < monthEnd;
   const r: MonthlyReport = {

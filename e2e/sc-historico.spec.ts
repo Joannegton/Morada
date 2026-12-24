@@ -78,6 +78,8 @@ test('detalhe: corrigir apto, devolver e cancelar com motivo; trilha registra tu
   await expect(page.getByText('Alteração registrada.')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Bl. B · Apto 911' })).toBeVisible();
   await expect(page.locator('.timeline li').filter({ hasText: 'Apto corrigido' })).toContainText('→');
+  // O aviso dura 3 s: espera sumir para o do próximo passo não se somar a ele.
+  await expect(page.getByText('Alteração registrada.')).toHaveCount(0);
   await page.getByRole('button', { name: '← Voltar' }).click();
 
   await page.locator('li').filter({ hasText: 'DET002' }).getByRole('button').click();

@@ -8,4 +8,5 @@ export const EVENT_LABEL: Record<EventAction, string> = {
   devolvido: 'Devolvida',
   cancelado: 'Cancelada',
   reparo: 'Reparo',
+  aviso: 'Aviso ao morador',
 };

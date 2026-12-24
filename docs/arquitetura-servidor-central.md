@@ -114,6 +114,33 @@ O corpo de erro é `{ "error": "<código>", "message"?: "<texto em pt-BR>" }`. C
 
 Respostas repetidas de `POST /packages` e `POST /deliveries` com o mesmo `clientOpId` e o mesmo conteúdo voltam com 200 (a primeira, 201). `GET /packages/pending` traz `ETag` e responde 304 a `If-None-Match` (`*` é ignorado). O Caddy comprime `/api/*` com zstd/gzip.
 
+## Condomínio (PR 7)
+
+Rotas (todas com `action` no registro): `GET/PUT /condo/settings` (`ajustes`), `GET /units` (`receber`: a equipe lê a lista para sugerir o apto) e `PUT /units` (`lista-aptos`), `GET/PUT/DELETE /contacts` (`telefones`, só administração), `POST /contacts/notice` (`avisar`), `GET /export/packages` (`exportar-csv`), `GET /reports/monthly` (`relatorios`) e `POST /packages/:id/picked-up-by` (`corrigir-retirada`). O porteiro nunca recebe a lista de telefones: só os links do WhatsApp de um apto por pedido. O fuso do condomínio é fixo, America/Sao_Paulo (-03:00, sem horário de verão): planilha, relatório mensal e texto do aviso usam esse fuso, não o do servidor.
+
+| Status | Código | Quando |
+|---|---|---|
+| 400 | `bad_request` | ajustes fora da faixa (retenção 30–3650 dias, bloqueio 2–30 min), `days` da planilha fora de 1–366, mês ou ano inválido no relatório, `kind` do aviso desconhecido |
+| 403 | `sem_permissao` | papel sem a ação (porteiro em ajustes, aptos, telefones, planilha, relatório e correção) |
+| 404 | `nao_encontrada` | telefone a apagar que não existe; encomenda de outro condomínio |
+| 404 | `sem_encomenda` | aviso sem encomenda aguardando (chegada) ou sem retirada recente (até 3 h) naquele apto |
+| 409 | `nao_entregue` | corrigir quem retirou numa encomenda que não está entregue |
+| 422 | `lista_invalida` | lista de aptos ilegível, com mais de 2000 aptos ou texto acima de 60 000 caracteres |
+| 422 | `telefone_invalido` | telefone fora do padrão (DDD + número), repetido, mais de 2 ou nenhum |
+| 422 | `informe_apto`, `fora_da_lista` | apto vazio; apto fora da lista (também ao cadastrar telefone) |
+| 422 | `informe_quem_retirou` | nome vazio na correção |
+| 422 | `prazo_correcao` | correção de quem retirou depois de 30 dias da retirada |
+| 422 | `periodo_grande` | planilha com mais de 20 000 linhas |
+| 429 | `muitas_tentativas` | aviso: mais de 30 por minuto ou 60 por hora por pessoa, ou 300 por hora por condomínio; planilha: mais de 10 por hora por pessoa (com `Retry-After`) |
+
+Regras que valem por trás dos códigos:
+- Cada aviso deixa um evento `aviso` em cada encomenda envolvida (quem e quando; nunca o telefone) e uma linha `aviso-consultado` na auditoria; receber, avisar e desfazer continua registrado. O aviso de retirada conta só a retirada mais recente (as encomendas da mesma assinatura).
+- `PUT /units` troca a lista inteira e, na mesma transação, apaga os telefones dos aptos que saíram; devolve `contactsRemoved` e a auditoria guarda só a contagem. Lista vazia desliga a exigência.
+- Corrigir quem retirou: só administração, só entregue, até 30 dias depois; grava evento `reparo` sem nomes e auditoria com o id da encomenda e o sha256 do nome anterior (nunca o nome). A administração vê o id da encomenda, não o hash.
+- Planilha: CSV com `;`, BOM, sem telefone, com `= + - @` (também depois de espaço, tab ou quebra de linha) neutralizados; cada download é auditado. O `days` é validado antes de gastar a cota.
+
+**Nota para migration futura (privilégios a reduzir).** Hoje `portaria_app` tem `UPDATE` em `condos(name, retention_days, auto_lock_minutes)`, `DELETE` em `units` e `contacts` e `UPDATE` em `packages(picked_up_by, ...)`. Vale restringir: tirar `name` do `UPDATE` de `condos` (nenhuma rota o altera) e trocar o `UPDATE` amplo de `packages` por funções que só aceitem as transições previstas (baixa, correção de apto e de retirada). Não entrou no PR 7.
+
 ## Equipe e auditoria (PR 6)
 
 Rotas (todas com `action` no registro): `GET/POST /users`, `PATCH /users/:id`, `POST /users/:id/{reset-password,deactivate,activate}` e `GET /audit`. Só equipe (morador é do PR 10: essas rotas respondem 404 para ele).

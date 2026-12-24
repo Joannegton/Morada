@@ -534,7 +534,14 @@ const takesBody = (m: { method: string; path: string }): boolean => env.routes.f
 test('matriz rotas x papéis das encomendas (derivada do registro) e morador sem acesso', async () => {
   const t = await team();
   const mine = routeMatrix(env.routes).filter((m) => m.path.startsWith(P) || m.path === '/api/v1/deliveries' || m.path === '/api/v1/summary');
-  assert.equal(mine.length, 12);
+  assert.deepEqual(
+    mine.map((m) => `${m.method} ${m.path}`).sort(),
+    [
+      `GET ${P}/:id`, `GET ${P}/:id/signature`, `GET ${P}/history`, `GET ${P}/pending`, 'GET /api/v1/summary',
+      `POST ${P}`, `POST ${P}/:id/cancel`, `POST ${P}/:id/picked-up-by`, `POST ${P}/:id/return`, `POST ${P}/:id/undo`, `POST ${P}/:id/unit`,
+      `POST ${P}/close-many`, 'POST /api/v1/deliveries',
+    ].sort(),
+  );
   const id = randomUUID();
   for (const m of mine) {
     for (const role of ROLES) {

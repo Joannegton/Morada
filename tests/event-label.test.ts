@@ -10,6 +10,7 @@ const ACTIONS: Record<EventAction, true> = {
   devolvido: true,
   cancelado: true,
   reparo: true,
+  aviso: true,
 };
 
 describe('EVENT_LABEL', () => {

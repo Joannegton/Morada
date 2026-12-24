@@ -187,6 +187,13 @@ export interface AuditPage {
 const PUBLIC_META: Record<string, readonly string[]> = {
   'usuario-criado': ['papel'],
   'papel-alterado': ['de', 'para'],
+  'ajustes-alterados': ['retentionDays', 'autoLockMinutes'],
+  'lista-aptos-alterada': ['count', 'added', 'removed', 'contactsRemoved'],
+  'planilha-exportada': ['days', 'rows'],
+  'telefone-alterado': ['block', 'unit'],
+  'telefone-apagado': ['block', 'unit'],
+  'retirada-corrigida': ['packageId'],
+  'aviso-consultado': ['packageId', 'count', 'kind'],
 };
 
 export function publicMeta(action: string, meta: Record<string, unknown>): Record<string, unknown> {

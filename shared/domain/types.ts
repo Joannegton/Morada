@@ -15,7 +15,7 @@ export const STATUS_LABEL: Record<PackageStatus, string> = {
   cancelado: 'Cancelado',
 };
 
-export type EventAction = 'recebido' | 'apto_alterado' | 'entregue' | 'devolvido' | 'cancelado' | 'reparo';
+export type EventAction = 'recebido' | 'apto_alterado' | 'entregue' | 'devolvido' | 'cancelado' | 'reparo' | 'aviso';
 
 /** Detalhe do evento gravado pelo Reparar quando a assinatura da entrega estava ilegível e foi apagada. */
 export const SIGNATURE_LOST_DETAIL = 'assinatura perdida (reparo)';

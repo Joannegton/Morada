@@ -58,9 +58,18 @@ function requirePhone(phone: string): string {
 }
 
 /** Chegada não precisa de horário; retirada exige o momento da retirada. */
-export type NoticeOpts = { kind: 'arrival' } | { kind: 'pickup'; when: Date } | { kind: 'text'; text: string };
+export type NoticeOpts = { kind: 'arrival' } | { kind: 'pickup'; when: Date; /** Fuso fixo (servidor em UTC); sem ele vale o do processo. */ timeZone?: string } | { kind: 'text'; text: string };
 
 const two = (n: number) => String(n).padStart(2, '0');
+
+function zonedAt(d: Date, timeZone: string): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('pt-BR', { timeZone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(d)
+      .map((p) => [p.type, p.value]),
+  );
+  return `${parts.day}/${parts.month} às ${parts.hour}:${parts.minute}`;
+}
 
 /**
  * Texto do aviso: sem nome (de quem retirou ou da etiqueta) e sem código de rastreio.
@@ -82,7 +91,7 @@ export function noticeText(
   if (opts.kind === 'arrival') return `Há ${what} na portaria para o ${where}.`;
   const done = count === 1 ? 'retirada' : 'retiradas';
   const w = opts.when;
-  const at = `${two(w.getDate())}/${two(w.getMonth() + 1)} às ${two(w.getHours())}:${two(w.getMinutes())}`;
+  const at = opts.timeZone ? zonedAt(w, opts.timeZone) : `${two(w.getDate())}/${two(w.getMonth() + 1)} às ${two(w.getHours())}:${two(w.getMinutes())}`;
   return `Portaria: ${what} do ${where} ${done} em ${at}.`;
 }
 

@@ -68,6 +68,11 @@ const MESSAGES: Record<string, string> = {
   informe_quem_retirou: 'Informe quem retirou.',
   aptos_diferentes: 'As encomendas são de apartamentos diferentes.',
   assinatura_invalida: 'Assinatura inválida.',
+  telefone_invalido: 'Telefone inválido. Use DDD + número.',
+  lista_invalida: 'Lista de apartamentos inválida.',
+  sem_encomenda: 'Nenhuma encomenda para avisar neste apartamento.',
+  nao_entregue: 'Só dá para corrigir uma encomenda entregue.',
+  periodo_grande: 'Período com registros demais. Escolha um período menor.',
   origem_invalida: 'Recarregue o app e tente de novo.',
 };
 
@@ -100,7 +105,9 @@ function retryAfterOf(res: Response): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-async function call(method: 'GET' | 'POST' | 'PATCH', path: string, opts: RequestOptions): Promise<Response> {
+export type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+
+async function call(method: Method, path: string, opts: RequestOptions): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
   if (opts.body !== undefined) {
@@ -141,7 +148,7 @@ async function fail(res: Response): Promise<never> {
   throw err;
 }
 
-export async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+export async function request<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
   const res = await call(method, path, opts);
   const etag = res.headers.get('ETag');
   if (res.status === 304 || res.status === 204) return { status: res.status, data: null, etag };
@@ -160,6 +167,14 @@ export async function requestBlob(path: string): Promise<Blob> {
   const res = await call('GET', path, {});
   if (!res.ok) return fail(res);
   if (res.headers.get('Content-Type') !== 'image/png') throw new ApiError(res.status, 'erro_servidor', 'Algo deu errado. Tente novamente.');
+  return res.blob();
+}
+
+/** GET de um arquivo CSV (a planilha). Só aceita `text/csv`; o corpo vai direto para o download e nunca é guardado. */
+export async function requestCsv(path: string): Promise<Blob> {
+  const res = await call('GET', path, {});
+  if (!res.ok) return fail(res);
+  if (!(res.headers.get('Content-Type') ?? '').startsWith('text/csv')) throw new ApiError(res.status, 'erro_servidor', 'Algo deu errado. Tente novamente.');
   return res.blob();
 }
 

@@ -46,7 +46,7 @@ function Main({ role }: { role: Role }) {
       <main class="content">
         <h1 class="sr-only">{TABS.find((t) => t.id === tab)?.label}</h1>
         {tab === 'receber' && <Receber role={role} />}
-        {tab === 'retirar' && <Retirar key={JSON.stringify(pickupTarget)} initial={pickupTarget} />}
+        {tab === 'retirar' && <Retirar key={JSON.stringify(pickupTarget)} role={role} initial={pickupTarget} />}
         {tab === 'portaria' && (
           <Portaria
             role={role}
