@@ -60,6 +60,20 @@ async function check(tx: Queryable, loaded: Loaded[]): Promise<Applied[]> {
 }
 
 /**
+ * Reaplica os privilégios canônicos (`portaria_apply_grants()`, migration 0011) quando o papel portaria_app existe. O
+ * migrate-cli chama ao fim de toda execução: um `up` depois de restauração manual ou de falha volta ao estado correto.
+ * Devolve se aplicou (sem o papel, ou sem a função, não faz nada).
+ */
+export async function applyGrants(db: Db): Promise<boolean> {
+  const r = await db.query<{ ok: boolean }>(
+    "SELECT (to_regprocedure('public.portaria_apply_grants()') IS NOT NULL AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'portaria_app')) AS ok",
+  );
+  if (!r.rows[0]?.ok) return false;
+  await db.query('SELECT public.portaria_apply_grants()');
+  return true;
+}
+
+/**
  * Aplica as migrations pendentes, em ordem. Cada uma roda numa transação própria,
  * junto com o registro em schema_migrations: se falhar, nada dela fica. Idempotente.
  * Devolve as versões aplicadas nesta chamada.

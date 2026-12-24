@@ -22,16 +22,17 @@ BEGIN
     RAISE EXCEPTION 'papel portaria_maint ausente: rode deploy/roles.sql (com maint_pw) antes';
   END IF;
 
-  -- Tabelas: começa de zero para a API e o suporte (tira o que os default privileges deram).
+  -- Começa NEGANDO TUDO no schema (inclusive o que não está na lista abaixo e o que os default privileges deram), depois concede.
+  REVOKE ALL ON ALL TABLES IN SCHEMA public FROM portaria_app, portaria_maint;
+  REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM portaria_app, portaria_maint;
+  -- Funções: nem PUBLIC nem a API por padrão (isto inclui esta própria função); os EXECUTE de cada uma vêm abaixo.
+  REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, portaria_app;
+
   FOREACH t IN ARRAY ARRAY['condos', 'units', 'users', 'sessions', 'login_failures', 'instance_settings', 'signatures', 'packages',
                            'package_events', 'contacts', 'resident_invites', 'audit_log', 'access_log'] LOOP
-    EXECUTE format('REVOKE ALL ON public.%I FROM portaria_app', t);
     -- Sem TRUNCATE e sem REFERENCES/TRIGGER: o expurgo só precisa de DML.
-    EXECUTE format('REVOKE ALL ON public.%I FROM portaria_maint', t);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO portaria_maint', t);
   END LOOP;
-  REVOKE ALL ON public.schema_migrations FROM portaria_app;
-  REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM portaria_app, portaria_maint;
   GRANT USAGE ON SEQUENCE public.package_events_id_seq, public.audit_log_id_seq, public.access_log_id_seq TO portaria_maint;
 
   -- Criar e apagar condomínio é com o suporte; a API só lê e ajusta retenção e bloqueio.
@@ -57,13 +58,7 @@ BEGIN
     GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO portaria_backup;
   END IF;
 
-  -- Funções: ninguém por padrão (PUBLIC e a API); depois os EXECUTE de cada uma.
-  FOR f IN SELECT p.oid::regprocedure FROM pg_proc p
-            WHERE p.pronamespace = 'public'::regnamespace
-              AND (p.proname LIKE 'auth\_%' OR p.proname LIKE 'audit\_%' OR p.proname LIKE 'maint\_%' OR p.proname = 'portaria_apply_grants') LOOP
-    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
-    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM portaria_app', f);
-  END LOOP;
+  -- Esta função só é do dono (nem o maint a executa).
   REVOKE ALL ON FUNCTION public.portaria_apply_grants() FROM portaria_maint;
 
   -- Dono das funções de autenticação, do gatilho da cadeia e do expurgo: portaria_maint (BYPASSRLS). Para ser dono, o maint

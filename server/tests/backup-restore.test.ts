@@ -177,13 +177,17 @@ test('teste de restauração (S19): backup.sh cifrado com age -> restauração n
     }
     // Donos e EXECUTE iguais aos da origem: as funções de autenticação são do maint (BYPASSRLS), só a API as executa.
     const funcs = (db: string): string =>
-      psql(admin!, "SELECT string_agg(proname || ':' || pg_get_userbyid(proowner) || ':' || coalesce(proacl::text, ''), ';' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname ~ '^(auth_|audit_|maint_)'", db);
+      psql(admin!, "SELECT string_agg(proname || ':' || pg_get_userbyid(proowner) || ':' || coalesce(proacl::text, ''), ';' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND 1 = 1", db);
     assert.equal(funcs(target), funcs(src), 'donos e ACL das funções iguais à origem');
     assert.match(funcs(target), /auth_login:portaria_maint:/);
     // Privilégios de tabela e coluna iguais aos da origem (a restauração termina sempre no estado canônico).
     const acl = (db: string): string =>
       psql(admin!, "SELECT string_agg(c.relname || ':' || coalesce(c.relacl::text, ''), ';' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'S')", db);
     assert.equal(acl(target), acl(src), 'ACL de tabelas e sequences igual à origem');
+    // roles.sql: função nova do dono não nasce executável por PUBLIC nem pela API.
+    psql(owner!, 'CREATE FUNCTION zz_sonda() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$', target);
+    assert.equal(psql(admin!, "SELECT has_function_privilege('portaria_app', 'zz_sonda()', 'EXECUTE') OR has_function_privilege('public', 'zz_sonda()', 'EXECUTE')", target), 'f');
+    psql(owner!, 'DROP FUNCTION zz_sonda()', target);
   }
 
   // Chave que não é destinatária não abre o dump, e a falha não deixa nada em claro.

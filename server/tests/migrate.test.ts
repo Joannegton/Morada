@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { listMigrations, runMigrations } from '../src/migrate.ts';
+import { applyGrants, listMigrations, runMigrations } from '../src/migrate.ts';
 import { createPgliteDb } from './helpers/pglite-db.ts';
 
 const REAL_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
@@ -159,5 +159,37 @@ test('migration aplicada cujo arquivo sumiu: erro', async () => {
   } finally {
     await db.close();
     await rm(dir, { recursive: true });
+  }
+});
+
+test('applyGrants (o que o migrate-cli chama): sem o papel não faz nada; com ele, desfaz um GRANT indevido e nega o resto', async () => {
+  const bare = createPgliteDb();
+  try {
+    await runMigrations(bare, REAL_DIR);
+    assert.equal(await applyGrants(bare), false, 'sem portaria_app: nada a aplicar');
+  } finally {
+    await bare.close();
+  }
+  const db = createPgliteDb();
+  try {
+    await db.exec('CREATE ROLE portaria_app NOSUPERUSER; CREATE ROLE portaria_maint NOSUPERUSER BYPASSRLS');
+    await runMigrations(db, REAL_DIR);
+    const can = async (sql: string): Promise<boolean> => (await db.query<{ v: boolean }>(sql)).rows[0]!.v;
+    const reads = "SELECT has_table_privilege('portaria_app', 'sessions', 'SELECT') AS v";
+    const execs = "SELECT has_function_privilege('portaria_app', 'portaria_apply_grants()', 'EXECUTE') AS v";
+    assert.equal(await can(reads), false);
+    // Estado "restaurado à mão": a API ganhou leitura de sessions, execução da função e UPDATE em audit_log; PUBLIC executa funções.
+    await db.exec('GRANT SELECT ON sessions TO portaria_app; GRANT UPDATE ON audit_log TO portaria_app; GRANT EXECUTE ON FUNCTION portaria_apply_grants() TO PUBLIC');
+    assert.equal(await can(reads), true);
+    assert.equal(await applyGrants(db), true);
+    assert.equal(await can(reads), false);
+    assert.equal(await can(execs), false);
+    assert.equal(await can("SELECT has_table_privilege('portaria_app', 'audit_log', 'UPDATE') AS v"), false);
+    assert.equal(await can("SELECT has_table_privilege('portaria_app', 'audit_log', 'INSERT') AS v"), true);
+    assert.equal(await can("SELECT has_function_privilege('portaria_app', 'auth_login(text, text)', 'EXECUTE') AS v"), true, 'auth_* segue executável pela API');
+    assert.equal(await can("SELECT has_function_privilege('public', 'portaria_apply_grants()', 'EXECUTE') AS v"), false);
+    assert.equal(await applyGrants(db), true, 'idempotente');
+  } finally {
+    await db.close();
   }
 });

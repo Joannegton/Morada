@@ -53,6 +53,9 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO portaria_backup;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO portaria_backup;
 
 -- Vale para as tabelas que o dono criar daqui em diante (migrations futuras).
+-- Função nova do dono não nasce executável por PUBLIC. (Sem `IN SCHEMA`: a forma por schema só ACRESCENTA ao padrão global,
+-- que dá EXECUTE a PUBLIC, e não o retira; para valer, o REVOKE é global do papel.) portaria_apply_grants() cobre o resto.
+ALTER DEFAULT PRIVILEGES FOR ROLE portaria_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE portaria_owner IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO portaria_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE portaria_owner IN SCHEMA public
