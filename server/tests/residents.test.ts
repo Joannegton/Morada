@@ -15,10 +15,10 @@ type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-ex
 const API = '/api/v1';
 const sha = (s: string): Buffer => createHash('sha256').update(s).digest();
 // Senhas de morador montadas por partes (o detector de segredos acusa literais).
-const RES_PASSWORD = ['Morador', 'novo', '58!'].join(' ');
+const RES_PASSWORD = ['Jacaranda', 'verde', '31#'].join(' ');
 
 let n = 0;
-const uname = (): string => `mor${Date.now().toString(36)}${++n}`;
+const uname = (): string => `res${Date.now().toString(36)}${++n}`;
 
 async function admin(role: 'sindico' | 'subsindico' = 'sindico', condo?: string) {
   const c = condo ?? (await env.seedCondo());
@@ -245,11 +245,13 @@ test('resgate: entrada validada; usuário existente dá mensagem genérica e o c
   const weak = await redeem(inv.code, { password: 'curta' });
   assert.equal(weak.status, 422);
   assert.equal(weak.json!.error, 'senha_invalida');
-  assert.equal((await redeem(inv.code, { username: 'ab' })).status, 422);
   assert.equal((await redeem(inv.code, { name: '   ' })).status, 422);
   assert.equal((await redeem(inv.code, { username: 'mariasouza', password: ['Mariasouza', '1!'].join('') })).status, 422);
   assert.equal((await redeem(inv.code, { code: undefined })).status, 400);
-  const taken = await redeem(inv.code, { username: a.username });
+  // Usuário só com letras: o hex do seedUser às vezes tem dígitos demais e cai na regra de "parece telefone" (422).
+  const letters = Array.from({ length: 8 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join('');
+  const staff = await env.seedUser(a.condo, { role: 'porteiro', username: `equipe.${letters}` });
+  const taken = await redeem(inv.code, { username: staff.username });
   assert.equal(taken.status, 409);
   assert.equal(taken.json!.error, 'usuario_indisponivel');
   assert.equal((await env.sql<Json>('SELECT used_at FROM resident_invites WHERE id = $1', [inv.id]))[0]!.used_at, null);
@@ -268,7 +270,7 @@ test('tetos por apto: 5 moradores ativos; a 6a pessoa recebe 409 e o convite fic
 });
 
 test('limites: convites por ator e por condomínio, resgate por IP e teto global (S22)', async () => {
-  const lim = await makeApi({ invitePerHour: 2, invitePerCondoHour: 4, redeemPerWindow: 2, redeemPerHour: 5 });
+  const lim = await makeApi({ invitePerHour: 2, invitePerCondoHour: 4, redeemPerWindow: 2, redeemPerHour: 2 });
   try {
     const condo = await lim.seedCondo();
     const s1 = await lim.seedUser(condo, { role: 'sindico' });
@@ -289,10 +291,16 @@ test('limites: convites por ator e por condomínio, resgate por IP e teto global
     assert.equal((await rd(ip)).status, 410);
     assert.equal((await rd(ip)).status, 410);
     assert.equal((await rd(ip)).status, 429);
-    assert.equal((await rd(freshIp())).status, 410);
-    assert.equal((await rd(freshIp())).status, 410);
-    assert.equal((await rd(freshIp())).status, 410);
-    assert.equal((await rd(freshIp())).status, 429);
+    // O teto global só conta tentativas com convite pendente: código inválido de IPs diferentes não o esgota.
+    for (let i = 0; i < 6; i++) assert.equal((await rd(freshIp())).status, 410);
+    const cond = await lim.seedCondo();
+    const adm = await lim.seedUser(cond, { role: 'sindico' });
+    const cookie = (await lim.login(adm.username)).cookie;
+    const inv = (await lim.call('POST', `${API}/residents/invites`, { cookie, body: { unit: '9' } })).json as Json;
+    const weak = (ip2: string) => lim.call('POST', `${API}/invites/redeem`, { body: { code: inv.code, username: 'abcd', name: 'X', password: 'x' }, ip: ip2 });
+    assert.equal((await weak(freshIp())).status, 422);
+    assert.equal((await weak(freshIp())).status, 422);
+    assert.equal((await weak(freshIp())).status, 429);
   } finally {
     await lim.close();
   }
@@ -441,4 +449,41 @@ test('logs: nem o código do convite nem a senha do morador aparecem', async () 
   const log = env.lines.join('\n');
   assert.ok(!log.includes(inv.code) && !log.includes(RES_PASSWORD) && !log.includes('Maria'));
   assert.match(log, /POST \/api\/v1\/invites\/redeem 410/);
+});
+
+test('cinco tentativas com erro (409 ou 422) no mesmo convite o revogam; depois é 410', async () => {
+  const a = await admin();
+  const inv = await makeInvite(a.cookie);
+  for (let i = 0; i < 5; i++) assert.equal((await redeem(inv.code, { password: 'curta' })).status, 422, String(i));
+  assert.equal((await redeem(inv.code)).status, 410);
+  const row = (await env.sql<Json>('SELECT revoked_at, used_at FROM resident_invites WHERE id = $1', [inv.id]))[0]!;
+  assert.ok(row.revoked_at);
+  assert.equal(row.used_at, null);
+  const audit = (await env.call('GET', `${API}/audit`, { cookie: a.cookie })).json!.items as Json[];
+  assert.ok(audit.some((i) => i.action === 'convite-revogado' && i.actorKind === 'sistema'));
+  // Convite novo do mesmo apto continua funcionando.
+  assert.equal((await redeem((await makeInvite(a.cookie)).code)).status, 200);
+});
+
+test('PUT /units: lista vazia só desliga a exigência (ninguém perde acesso); lista menor informa quantos moradores saíram', async () => {
+  const a = await admin();
+  await env.call('PUT', `${API}/units`, { cookie: a.cookie, body: { keys: ['|401', '|402'] } });
+  const m = await resident(a.cookie, '401');
+  const empty = await env.call('PUT', `${API}/units`, { cookie: a.cookie, body: { keys: [] } });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.json!.residentsDeactivated, 0);
+  assert.equal((await env.call('GET', `${API}/auth/me`, { cookie: m.cookie })).status, 200);
+  await env.call('PUT', `${API}/units`, { cookie: a.cookie, body: { keys: ['|401', '|402'] } });
+  const put = await env.call('PUT', `${API}/units`, { cookie: a.cookie, body: { keys: ['|402'] } });
+  assert.equal(put.json!.residentsDeactivated, 1);
+  assert.equal((await env.call('GET', `${API}/auth/me`, { cookie: m.cookie })).status, 401);
+});
+
+test('move-out: com lista de aptos, só apto da lista', async () => {
+  const a = await admin();
+  await env.call('PUT', `${API}/units`, { cookie: a.cookie, body: { keys: ['|501'] } });
+  const r = await env.call('POST', `${API}/units/move-out`, { cookie: a.cookie, body: { unit: '999' } });
+  assert.equal(r.status, 422);
+  assert.equal(r.json!.error, 'fora_da_lista');
+  assert.equal((await env.call('POST', `${API}/units/move-out`, { cookie: a.cookie, body: { unit: '501' } })).status, 200);
 });

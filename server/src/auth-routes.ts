@@ -31,6 +31,7 @@ function retryAfter(until: Date): HttpError {
   return tooMany('muitas_tentativas', (new Date(until).getTime() - Date.now()) / 1000);
 }
 
+/** `autoLockMinutes` é a inatividade do papel: a do condomínio para a equipe e 30 dias (43200) para o morador. */
 export function meBody(s: SessionRow, condo: string | null): Record<string, unknown> {
   return {
     user: { id: s.user_id, username: s.username, name: s.name, role: s.role, block: s.block, unit: s.unit },

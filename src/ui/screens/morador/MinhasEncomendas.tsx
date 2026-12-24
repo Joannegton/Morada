@@ -49,7 +49,7 @@ export function MinhasEncomendas({ me }: { me: Me }) {
       </div>
       {error && (
         <p class="error" role="alert">
-          {error}
+          {data ? `Não atualizou: ${error} Os dados abaixo podem estar desatualizados.` : error}
         </p>
       )}
       {data === null && !error && <p class="muted">Carregando…</p>}

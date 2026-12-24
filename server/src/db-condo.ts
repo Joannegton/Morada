@@ -73,7 +73,7 @@ export async function listUnits(q: Queryable, condoId: string): Promise<UnitItem
 }
 
 /** Troca a lista inteira (vazia = sem exigência). `keys` já normalizadas "BLOCO|APTO". Tudo ou nada. */
-export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, keys: readonly string[]): Promise<{ count: number; added: number; removed: number; contactsRemoved: number }> {
+export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, keys: readonly string[]): Promise<{ count: number; added: number; removed: number; contactsRemoved: number; residentsDeactivated: number }> {
   const items = keys.map((k) => {
     const bar = k.indexOf('|');
     return { block: normalizeBlock(k.slice(0, bar)), unit: normalizeUnit(k.slice(bar + 1)) };
@@ -99,12 +99,16 @@ export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, 
   // Apto que sai da lista = mudança do apto (D5): moradores, convites e sessões saem na mesma transação.
   const goneBlocks = del.rows[0]?.gone_blocks ?? [];
   const goneUnits = del.rows[0]?.gone_units ?? [];
-  for (let i = 0; i < goneUnits.length; i++) await moveOutUnit(q, condoId, actor.userId, goneBlocks[i]!, goneUnits[i]!, false);
+  // Lista vazia só desliga a exigência de lista: não é mudança de apto de ninguém.
+  let residentsDeactivated = 0;
+  if (items.length > 0) {
+    for (let i = 0; i < goneUnits.length; i++) residentsDeactivated += (await moveOutUnit(q, condoId, actor.userId, goneBlocks[i]!, goneUnits[i]!, false)).residents;
+  }
   const removed = del.rows[0]?.n ?? 0;
   const contactsRemoved = del.rows[0]?.c ?? 0;
   const added = ins.rows[0]?.n ?? 0;
   await appendAudit(q, condoId, { actorKind: 'usuario', actorUserId: actor.userId, action: 'lista-aptos-alterada', meta: { count: items.length, added, removed, contactsRemoved } });
-  return { count: items.length, added, removed, contactsRemoved };
+  return { count: items.length, added, removed, contactsRemoved, residentsDeactivated };
 }
 
 // ---------- telefones ----------

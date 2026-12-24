@@ -92,6 +92,7 @@ function MoradorLoader({ me }: { me: Me }) {
   return mod ? <mod.MinhasEncomendas me={me} /> : <main class="content">Carregando…</main>;
 }
 
+const INVITE_LOST = 'Abra o link do convite de novo.';
 const BACKGROUND_ENDED = 'Você saiu do app por mais de 1 minuto. Entre de novo.';
 const NOT_LEFT = 'Sem conexão. Você ainda não saiu.';
 
@@ -152,7 +153,11 @@ export function ClientApp() {
       // sem sessionStorage
     }
     const guard = await ensureCurrentServiceWorker(); // antes de QUALQUER chamada à API (S1)
-    if (guard.status === 'reload') return;
+    if (guard.status === 'reload') {
+      // A página vai recarregar sem o fragmento: o código não é guardado em lugar nenhum, então o convite se perde. Avisa.
+      if (inviteRef.current !== undefined) setPhase({ name: 'entry', notice: INVITE_LOST });
+      return;
+    }
     if (guard.status === 'stuck') return setPhase({ name: 'stuck' }); // SW antigo teimoso: nada de API
     shellCache = guard.cache;
     await cleanLegacyDevice(guard.cache);
@@ -163,7 +168,11 @@ export function ClientApp() {
       setPhase(inviteRef.current !== undefined ? { name: 'redeem' } : { name: 'entry', notice: '' });
       return;
     }
-    if (inviteRef.current !== undefined) return setPhase({ name: 'redeem' });
+    if (inviteRef.current !== undefined) {
+      // Link de convite com alguém já logado neste aparelho: encerra a sessão antes (o resgate abre outra, do morador).
+      await logout();
+      return setPhase({ name: 'redeem' });
+    }
     try {
       const me = await fetchMe();
       setPhase(me.mustChangePassword ? { name: 'new-password', me } : { name: 'ready', me });

@@ -3,14 +3,13 @@ import { unitLabel } from '../../../shared/domain/packages.ts';
 import { errorText } from '../../api/client';
 import { createInvite, deactivateResident, listResidents, moveOut, revokeInvite, type Invite, type NewInvite, type Resident } from '../../api/residents';
 import { inviteLink, inviteMessage } from '../../domain/invite-link';
-import { normalizeBlock, normalizeUnit } from '../../domain/packages';
-import { whatsappUrl } from '../../domain/phone';
+import { normalizeBlock, normalizeUnit, sameUnit } from '../../domain/packages';
 import { AsyncButton, useNotify } from '../kit';
 
 const INVITE_HOURS = 72;
 const when = (iso: string): string => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
-/** Link do convite: aparece uma vez (o código não fica guardado em lugar nenhum). Fechar descarta. */
+/** Link do convite: aparece uma vez. Sem link do WhatsApp (o código iria na URL de um terceiro): compartilha pelo menu do celular ou copia. */
 function InviteCard({ invite, onClose }: { invite: NewInvite; onClose: () => void }) {
   const notify = useNotify();
   const link = inviteLink(`${location.origin}${location.pathname}`, invite.code);
@@ -29,9 +28,11 @@ function InviteCard({ invite, onClose }: { invite: NewInvite; onClose: () => voi
         {link}
       </p>
       <p class="warning">Aparece só desta vez e vale {INVITE_HOURS} h, para uma pessoa. Mande só ao morador.</p>
-      <a class="btn btn--primary btn--block" href={whatsappUrl(text)} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
-        Enviar pelo WhatsApp
-      </a>
+      {typeof navigator.share === 'function' && (
+        <button type="button" class="btn btn--primary btn--block" onClick={() => void navigator.share({ text }).catch(() => {})}>
+          Compartilhar
+        </button>
+      )}
       <button type="button" class="btn btn--block" onClick={copy}>
         Copiar link
       </button>
@@ -51,6 +52,8 @@ export function Moradores({ onSecretOpen }: { onSecretOpen?: (open: boolean) => 
   const [error, setError] = useState('');
   const [block, setBlock] = useState('');
   const [unit, setUnit] = useState('');
+  const [moBlock, setMoBlock] = useState('');
+  const [moUnit, setMoUnit] = useState('');
   const [fresh, setFresh] = useState<NewInvite | null>(null);
 
   const reload = useCallback(async () => {
@@ -148,14 +151,30 @@ export function Moradores({ onSecretOpen }: { onSecretOpen?: (open: boolean) => 
 
       <div class="card stack">
         <h3>Mudança do apto</h3>
-        <p class="muted">Desativa todos os moradores do apto, revoga os convites e encerra as sessões. Use o bloco e o apto acima.</p>
+        <p class="muted">Desativa todos os moradores do apto, revoga os convites e encerra as sessões.</p>
+        <div class="row">
+          <label class="field">
+            Bloco da mudança
+            <input type="text" value={moBlock} maxLength={10} autoComplete="off" placeholder="Bloco" onInput={(e) => setMoBlock(e.currentTarget.value)} />
+          </label>
+          <label class="field">
+            Apto da mudança
+            <input type="text" value={moUnit} maxLength={10} autoComplete="off" placeholder="Apto" onInput={(e) => setMoUnit(e.currentTarget.value)} />
+          </label>
+        </div>
         <AsyncButton
           class="btn btn--danger"
-          disabled={!typedUnit}
+          disabled={!normalizeUnit(moUnit)}
           onClick={async () => {
-            const label = unitLabel({ block: normalizeBlock(block), unit: typedUnit });
-            if (!window.confirm(`Mudança do ${label}: os moradores perdem o acesso agora. Confirma?`)) return;
-            const r = await moveOut(normalizeBlock(block), typedUnit);
+            const b = normalizeBlock(moBlock);
+            const u = normalizeUnit(moUnit);
+            const label = unitLabel({ block: b, unit: u });
+            // Conta o que será afetado com a lista fresca do servidor (a tela pode estar velha).
+            const now = await listResidents();
+            const nRes = now.residents.filter((x) => sameUnit(x, { block: b, unit: u })).length;
+            const nInv = now.invites.filter((x) => sameUnit(x, { block: b, unit: u })).length;
+            if (!window.confirm(`Mudança do ${label}: ${nRes} morador(es) perdem o acesso agora e ${nInv} convite(s) são revogados. Confirma?`)) return;
+            const r = await moveOut(b, u);
             notify(`${r.residents} morador(es) desativado(s), ${r.invites} convite(s) revogado(s).`);
             await reload();
           }}

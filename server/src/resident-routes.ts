@@ -8,7 +8,7 @@ import { readJson, send, type Ctx, type RouteDef } from './app.ts';
 import { API, meBody } from './auth-routes.ts';
 import { condoName } from './db-auth.ts';
 import { assertInList } from './db-packages.ts';
-import { createInvite, deactivateResident, invalidInvite, listResidents, moveOutUnit, myPackages, redeemInvite, revokeInvite } from './db-residents.ts';
+import { createInvite, deactivateResident, invalidInvite, listResidents, moveOutUnit, myPackages, redeemInvite, revokeInvite, revokeInviteByHash } from './db-residents.ts';
 import { HttpError, tooMany } from './http-error.ts';
 import type { PasswordService } from './password.ts';
 import { newToken, RESIDENT_SESSION_MAX_MS, sessionCookie } from './session.ts';
@@ -27,6 +27,8 @@ export interface ResidentDeps {
 }
 
 const NAME_MAX = 60;
+/** Tentativas com erro (409 ou 422) por convite antes de revogá-lo. */
+const MAX_FAILS_PER_INVITE = 5;
 const MAX_TYPED_PASSWORD = 256;
 /** 16 bytes em base64url. */
 const CODE_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -86,16 +88,21 @@ export function residentRoutes({ passwords, invitePerHour = 20, invitePerCondoHo
     const s = c.session!;
     const body = await readJson(c);
     const { block, unit } = unitOf(body.block, body.unit);
-    const r = await c.central.withCondo(s.condo_id, (q) => moveOutUnit(q, s.condo_id, s.user_id, block, unit, true));
+    const r = await c.central.withCondo(s.condo_id, async (q) => {
+      // Com lista de aptos, só vale apto dela (um erro de digitação não registra mudança de ninguém).
+      await assertInList(q, s.condo_id, block, unit);
+      return moveOutUnit(q, s.condo_id, s.user_id, block, unit, true);
+    });
     send(c.res, 200, r);
   }
 
+  /** Erros por convite (em memória): depois de `MAX_FAILS_PER_INVITE` tentativas com 409 ou 422, o convite é revogado. */
+  const fails = new Map<string, number>();
+
   async function redeem(c: Ctx): Promise<void> {
-    // Limite por IP e teto global: contam toda tentativa, inclusive a de código inválido.
+    // Limite por IP: conta toda tentativa, inclusive a de código inválido.
     const ipWait = c.limiter.hit(`resgate:${c.ip}`, redeemPerWindow, 15 * 60_000);
     if (ipWait > 0) throw tooMany('muitas_tentativas', ipWait);
-    const globalWait = c.limiter.hit('resgate:global', redeemPerHour, 60 * 60_000);
-    if (globalWait > 0) throw tooMany('muitas_tentativas', globalWait);
     const body = await readJson(c);
     const { code, username: rawUser, password, name: rawName } = body;
     if (typeof code !== 'string' || typeof rawUser !== 'string' || typeof password !== 'string' || typeof rawName !== 'string') throw bad();
@@ -105,7 +112,31 @@ export function residentRoutes({ passwords, invitePerHour = 20, invitePerCondoHo
     const codeHash = sha256(code);
     const condoId = await c.central.auth.inviteCondo(codeHash);
     if (!condoId) throw invalidInvite();
+    // Teto global: só tentativas com convite pendente (quem chuta códigos não o esgota; o limite por IP cobre esse caso).
+    const globalWait = c.limiter.hit('resgate:global', redeemPerHour, 60 * 60_000);
+    if (globalWait > 0) throw tooMany('muitas_tentativas', globalWait);
 
+    try {
+      await finishRedeem(c, condoId, codeHash, { rawUser, password, rawName });
+    } catch (err) {
+      // Condomínio suspenso (ou convite que mudou) entre as etapas: a mesma resposta do convite inválido.
+      if ((err as { code?: unknown } | null)?.code === 'PA001') throw invalidInvite();
+      if (err instanceof HttpError && (err.status === 409 || err.status === 422)) {
+        const key = codeHash.toString('hex');
+        const n = (fails.get(key) ?? 0) + 1;
+        if (fails.size > 10_000) fails.clear();
+        fails.set(key, n);
+        if (n >= MAX_FAILS_PER_INVITE) {
+          fails.delete(key);
+          await c.central.withCondo(condoId, (q) => revokeInviteByHash(q, condoId, codeHash)).catch(() => {});
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function finishRedeem(c: Ctx, condoId: string, codeHash: Buffer, input: { rawUser: string; password: string; rawName: string }): Promise<void> {
+    const { rawUser, password, rawName } = input;
     const name = cleanText(rawName, NAME_MAX);
     if (!name) throw new HttpError(422, 'informe_o_nome', { message: 'Informe o nome.' });
     let username: string;

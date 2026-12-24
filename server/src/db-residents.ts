@@ -134,6 +134,16 @@ export async function moveOutUnit(q: Queryable, condoId: string, actorId: string
   return result;
 }
 
+/** Revoga o convite pelo hash do código (tentativas demais com erro). Só se ainda pendente; audita como ação do sistema. */
+export async function revokeInviteByHash(q: Queryable, condoId: string, codeHash: Buffer): Promise<void> {
+  const r = await q.query<{ block: string; unit: string }>(
+    'UPDATE resident_invites SET revoked_at = now() WHERE condo_id = $1 AND code_hash = $2 AND used_at IS NULL AND revoked_at IS NULL RETURNING block, unit',
+    [condoId, codeHash],
+  );
+  const row = r.rows[0];
+  if (row) await appendAudit(q, condoId, { actorKind: 'sistema', action: 'convite-revogado', meta: { block: row.block, unit: row.unit } });
+}
+
 export interface RedeemInput {
   codeHash: Buffer;
   username: string;

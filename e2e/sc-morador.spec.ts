@@ -18,7 +18,9 @@ async function gerarConvite(page: Page, apto: string): Promise<string> {
   const card = page.getByTestId('convite');
   await expect(card).toBeVisible();
   await expect(card).toContainText('só desta vez');
-  await expect(card.getByRole('link', { name: 'Enviar pelo WhatsApp' })).toBeVisible();
+  // Sem link do WhatsApp (o código iria na URL de um terceiro): só Copiar (e Compartilhar, onde o navegador oferece).
+  await expect(card.getByRole('link')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Copiar link' })).toBeVisible();
   const link = (await page.getByTestId('convite-link').innerText()).trim();
   expect(link).toContain('#convite=');
   await card.getByRole('button', { name: 'Já enviei' }).click();
@@ -114,7 +116,11 @@ test('mudança do apto derruba o morador, que volta à entrada', async ({ page, 
   const mor = await ctx.newPage();
   await resgatar(mor, link, unico('maria'));
 
-  page.once('dialog', (d) => void d.accept());
+  await page.getByLabel('Apto da mudança').fill('101');
+  page.once('dialog', (d) => {
+    expect(d.message()).toContain('1 morador(es)');
+    void d.accept();
+  });
   await page.getByRole('button', { name: 'Registrar mudança do apto' }).click();
   await expect(page.getByText(/1 morador\(es\) desativado\(s\)/)).toBeVisible();
 

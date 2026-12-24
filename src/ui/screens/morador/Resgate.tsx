@@ -1,7 +1,7 @@
 import { useRef, useState } from 'preact/hooks';
 import type { Me } from '../../../api/auth';
 import { redeemInvite } from '../../../api/residents';
-import { errorText } from '../../../api/client';
+import { ApiError, errorText } from '../../../api/client';
 import { passwordRuleText } from '../../../domain/password';
 import { usernameProblem } from '../../../domain/staff';
 import { PasswordField, SAVE_PASSWORD_HINT, UsernameField } from '../../components/LoginFields';
@@ -45,9 +45,8 @@ export function Resgate({ code, onDone, onEntry }: { code: string | null; onDone
       setPw2('');
       onDone(me);
     } catch (e) {
-      const text = errorText(e);
-      if (text.startsWith('Convite inválido')) setInvalid(true);
-      else setError(text);
+      if (e instanceof ApiError && e.code === 'convite_invalido') setInvalid(true);
+      else setError(errorText(e));
       setBusy(false);
     }
   };
