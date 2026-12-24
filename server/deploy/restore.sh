@@ -21,7 +21,7 @@
 #         --aceito-disco (aceita a chave em disco), --stdin (dump decifrado no stdin; exige --sim).
 # Ordem: confere a assinatura do .sha256 e o SHA-256 -> confere que a chave decifra tudo (sem gravar) -> confere que dá para gravar
 # a cópia prévia -> para a API -> copia o banco atual, TAMBÉM cifrado com age (se falhar e o banco não estiver vazio: religa a API
-# e aborta) -> pg_restore como portaria_owner, numa transação -> migrations -> sobe API e Caddy -> /healthz. Se qualquer passo
+# e aborta) -> pg_restore como portaria_owner, numa transação -> migrations -> privilégios canônicos (portaria_apply_grants) -> sobe API e Caddy -> /healthz. Se qualquer passo
 # depois do pg_restore falhar, o script avisa "NÃO suba a API".
 set -eu
 umask 077
@@ -255,15 +255,22 @@ echo "== Restaurando o dump =="
 agefail="$backups/.age-falhou-$$"
 rm -f "$agefail"
 # shellcheck disable=SC2016
-{ dump_stream || : >"$agefail"; } | $compose exec -T db sh -c 'PGPASSWORD=$(cat /run/secrets/owner_password) exec pg_restore -h 127.0.0.1 -U portaria_owner -d portaria --clean --if-exists --no-owner --exit-on-error --single-transaction'
+{ dump_stream || : >"$agefail"; } | $compose exec -T db sh -c 'PGPASSWORD=$(cat /run/secrets/owner_password) exec pg_restore -h 127.0.0.1 -U portaria_owner -d portaria --clean --if-exists --no-owner --no-acl --exit-on-error --single-transaction'
 [ ! -e "$agefail" ] || { rm -f "$agefail"; die "o age (ou o stdin) falhou no meio do dump."; }
 
 # 4. Migrations (o dump pode ser de um esquema mais antigo).
 echo "== Aplicando migrations =="
 $compose run --rm --no-deps -T api-migrate
+
+# 5. Privilégios canônicos. O pg_restore cria tudo como portaria_owner e (--no-acl) sem as ACLs do dump: os default privileges
+# dariam à API leitura de `sessions` e `users.password_hash`, e as funções auth_* ficariam sem o dono BYPASSRLS. A função
+# portaria_apply_grants() (migration 0011) refaz TODOS os REVOKE/GRANT e os donos. Com a API ainda parada: falhou, a API não sobe.
+echo "== Aplicando os privilégios =="
+# shellcheck disable=SC2016
+$compose exec -T db sh -c 'PGPASSWORD=$(cat /run/secrets/owner_password) exec psql -h 127.0.0.1 -U portaria_owner -d portaria -v ON_ERROR_STOP=1 -q -c "SELECT portaria_apply_grants()"'
 pending=0
 
-# 5. Sobe API e Caddy (o backup segue o próprio ritmo) e espera o /healthz.
+# 6. Sobe API e Caddy (o backup segue o próprio ritmo) e espera o /healthz.
 echo "== Subindo a API =="
 $compose up -d --wait api caddy
 if $compose exec -T api node -e "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"; then

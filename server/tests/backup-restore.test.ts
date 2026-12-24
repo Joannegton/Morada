@@ -130,10 +130,14 @@ test('teste de restauração (S19): backup.sh cifrado com age -> restauração n
     const target = i === 0 ? dst : `${dst}_b`;
     newDb(target);
     const r = sh(
-      `age -d -i "${key.file}" "${file}" | pg_restore -h "${o.host}" -p "${o.port}" -U portaria_owner -d "${target}" --clean --if-exists --no-owner --exit-on-error --single-transaction`,
+      `age -d -i "${key.file}" "${file}" | pg_restore -h "${o.host}" -p "${o.port}" -U portaria_owner -d "${target}" --clean --if-exists --no-owner --no-acl --exit-on-error --single-transaction`,
       { PGPASSWORD: o.password },
     );
     assert.equal(r.status, 0, r.stderr);
+    // Mesmo passo do restore.sh depois do pg_restore: privilégios canônicos (o pg_restore, como dono e sem ACLs, deixa a API com
+    // o que os default privileges dão). Idempotente: duas vezes dá o mesmo.
+    psql(owner!, 'SELECT portaria_apply_grants()', target);
+    psql(owner!, 'SELECT portaria_apply_grants()', target);
     assert.equal(psql(admin!, "SELECT count(*) || ':' || (SELECT count(*) FROM schema_migrations) FROM condos", target), before, `chave ${i === 0 ? 'A' : 'B'}`);
     assert.equal(psql(admin!, "SELECT name FROM condos WHERE name LIKE 'Condominio Rest%'", target), 'Condominio Restauracao Teste');
     // A restauração leva junto a segurança: políticas de RLS iguais às da origem, RLS forçado e o papel da API funcionando.
@@ -155,6 +159,31 @@ test('teste de restauração (S19): backup.sh cifrado com age -> restauração n
     const c = conn(appUrl);
     const denied = spawnSync('psql', ['-h', c.host, '-p', c.port, '-U', c.user, '-d', target, '-tA', '-c', 'SELECT count(*) FROM sessions'], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: c.password } });
     assert.notEqual(denied.status, 0, 'portaria_app não lê sessions');
+    // O que a API nunca pode: ler o hash da senha ou o access_log, e alterar/apagar a trilha de auditoria.
+    for (const sql of [
+      'SELECT password_hash FROM users',
+      'SELECT count(*) FROM access_log',
+      'UPDATE audit_log SET action = action',
+      'DELETE FROM audit_log',
+      'UPDATE package_events SET kind = kind',
+      'DELETE FROM package_events',
+      'SELECT * FROM users',
+      'SELECT count(*) FROM schema_migrations',
+      'SELECT portaria_apply_grants()',
+    ]) {
+      const d = spawnSync('psql', ['-h', c.host, '-p', c.port, '-U', c.user, '-d', target, '-tA', '-c', sql], { encoding: 'utf8', env: { ...process.env, PGPASSWORD: c.password } });
+      assert.notEqual(d.status, 0, `portaria_app não pode: ${sql}`);
+      assert.match(d.stderr, /permission denied|permissão negada|column .* does not exist/i, sql);
+    }
+    // Donos e EXECUTE iguais aos da origem: as funções de autenticação são do maint (BYPASSRLS), só a API as executa.
+    const funcs = (db: string): string =>
+      psql(admin!, "SELECT string_agg(proname || ':' || pg_get_userbyid(proowner) || ':' || coalesce(proacl::text, ''), ';' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname ~ '^(auth_|audit_|maint_)'", db);
+    assert.equal(funcs(target), funcs(src), 'donos e ACL das funções iguais à origem');
+    assert.match(funcs(target), /auth_login:portaria_maint:/);
+    // Privilégios de tabela e coluna iguais aos da origem (a restauração termina sempre no estado canônico).
+    const acl = (db: string): string =>
+      psql(admin!, "SELECT string_agg(c.relname || ':' || coalesce(c.relacl::text, ''), ';' ORDER BY c.relname) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'S')", db);
+    assert.equal(acl(target), acl(src), 'ACL de tabelas e sequences igual à origem');
   }
 
   // Chave que não é destinatária não abre o dump, e a falha não deixa nada em claro.

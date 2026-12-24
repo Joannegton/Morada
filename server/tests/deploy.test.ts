@@ -584,6 +584,7 @@ case "$*" in
     esac ;;
   *"exec -T db pg_dump"*) [ -z "$FAKE_PGDUMP_FAIL" ] || exit 1; printf 'DUMP-ATUAL-EM-CLARO' ;;
   *"exec -T db psql"*) echo "\${FAKE_TABLES:-5}" ;;
+  *"exec -T db sh -c"*portaria_apply_grants*) [ -z "$FAKE_GRANTS_FAIL" ] || exit 1 ;;
   *"exec -T db sh -c"*) cat > "$FAKE_DIR/restored" ;;
   *) exit 0 ;;
 esac
@@ -647,8 +648,10 @@ test('restore.sh (comportamento): caminho feliz; age sem log nem rede; pré-rest
   assert.equal(readFileSync(join(e.root, 'fake', 'restored'), 'utf8'), 'DADOS-DO-DUMP');
   const calls = e.calls();
   // Ordem: confere com a chave -> para a API -> restaura -> migrations -> sobe.
-  const order = [idx(calls, '-d -i - /entrada.age'), idx(calls, 'stop api'), idx(calls, 'exec -T db sh -c'), idx(calls, 'api-migrate'), idx(calls, 'up -d --wait api caddy')];
+  const order = [idx(calls, '-d -i - /entrada.age'), idx(calls, 'stop api'), idx(calls, 'exec -T db sh -c'), idx(calls, 'api-migrate'), idx(calls, 'portaria_apply_grants'), idx(calls, 'up -d --wait api caddy')];
   assert.ok(order.every((i) => i >= 0) && order.every((v, i) => i === 0 || v > order[i - 1]!), order.join(','));
+  // Privilégios canônicos: depois das migrations, antes de subir a API (pg_restore --no-acl).
+  assert.ok(calls.some((c) => c.includes('exec -T db sh -c') && c.includes('--no-acl')));
   // Todo `docker run` com age: sem log do Docker, sem rede, e nenhum `compose run` com age.
   const ageRuns = calls.filter((c) => c.includes('--entrypoint age'));
   assert.ok(ageRuns.length >= 3);
@@ -661,6 +664,14 @@ test('restore.sh (comportamento): caminho feliz; age sem log nem rede; pré-rest
   assert.ok(preText.startsWith('AGE-FAKE\n') && !preText.includes('DUMP-ATUAL'));
   assert.ok(existsSync(join(e.backups, `${pre[0]!}.sha256`)));
   assert.ok(!walk(e.backups).some((f) => /\.dump$/.test(f)), 'nenhum dump em claro em disco');
+});
+
+test('restore.sh (comportamento): se os privilégios canônicos falham, a API NÃO sobe e o script avisa', { skip: !hasSh }, () => {
+  const e = restoreEnv();
+  const r = e.run([e.dump, '--chave', e.key, '--assinantes', e.signers, '--aceito-disco', '--sim'], { FAKE_GRANTS_FAIL: '1' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /NÃO suba a API/);
+  assert.ok(e.calls().every((c) => !c.includes('up -d --wait api caddy')), 'a API não é religada');
 });
 
 test('restore.sh (comportamento): chave errada, SHA-256 trocado, assinatura inválida, dump sem .age e pasta sem escrita abortam ANTES de parar a API', { skip: !hasSh }, () => {
