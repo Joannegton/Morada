@@ -73,6 +73,11 @@ const MESSAGES: Record<string, string> = {
   sem_encomenda: 'Nenhuma encomenda para avisar neste apartamento.',
   nao_entregue: 'Só dá para corrigir uma encomenda entregue.',
   periodo_grande: 'Período com registros demais. Escolha um período menor.',
+  convite_invalido: 'Convite inválido ou vencido. Peça outro à administração.',
+  usuario_indisponivel: 'Esse usuário não está disponível. Escolha outro.',
+  convites_demais: 'Esse apartamento já tem convites pendentes. Revogue um antes.',
+  apto_cheio: 'Esse apartamento já tem moradores demais. Fale com a administração.',
+  convite_encerrado: 'Esse convite já foi usado, revogado ou venceu.',
   origem_invalida: 'Recarregue o app e tente de novo.',
 };
 
@@ -156,7 +161,7 @@ async function fail(res: Response, staleSession = false): Promise<never> {
  */
 let rotationsDone = 0;
 let rotationsInFlight = 0;
-const ROTATING = new Set(['/auth/login', '/auth/password']);
+const ROTATING = new Set(['/auth/login', '/auth/password', '/invites/redeem']);
 
 export async function request<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
   const rotating = method === 'POST' && ROTATING.has(path);

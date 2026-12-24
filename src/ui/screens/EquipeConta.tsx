@@ -4,18 +4,20 @@ import type { Me } from '../../api/auth';
 import { Ajustes } from './Ajustes';
 import { Aptos } from './Aptos';
 import { Equipe } from './Equipe';
+import { Moradores } from './Moradores';
 import { EquipeAuditoria } from './EquipeAuditoria';
 import { EquipeSenha } from './EquipeSenha';
 import { Relatorios } from './Relatorios';
 import { Telefones } from './Telefones';
 
-type Tab = 'equipe' | 'ajustes' | 'aptos' | 'telefones' | 'relatorios' | 'auditoria' | 'senha';
+type Tab = 'equipe' | 'moradores' | 'ajustes' | 'aptos' | 'telefones' | 'relatorios' | 'auditoria' | 'senha';
 
 /** "Conta": Equipe, Ajustes, Aptos, Telefones, Relatórios e Auditoria (só administração, conforme `can`) e Minha senha (todos). */
 export function EquipeConta({ me, onBack }: { me: Me; onBack: () => void }) {
   const role = me.user.role;
   const tabs: { id: Tab; label: string }[] = [];
   if (can(role, 'gerenciar-usuarios')) tabs.push({ id: 'equipe', label: 'Equipe' });
+  if (can(role, 'convites-morador')) tabs.push({ id: 'moradores', label: 'Moradores' });
   if (can(role, 'ajustes')) tabs.push({ id: 'ajustes', label: 'Ajustes' });
   if (can(role, 'lista-aptos')) tabs.push({ id: 'aptos', label: 'Aptos' });
   if (can(role, 'telefones')) tabs.push({ id: 'telefones', label: 'Telefones' });
@@ -26,7 +28,7 @@ export function EquipeConta({ me, onBack }: { me: Me; onBack: () => void }) {
   const provisionalOpen = useRef(false);
   /** Com a senha provisória na tela, sair dela a faz sumir: confirma antes. */
   const leaving = (go: () => void) => {
-    if (provisionalOpen.current && !window.confirm('A senha some. Já anotou?')) return;
+    if (provisionalOpen.current && !window.confirm('A senha ou o link some. Já anotou?')) return;
     go();
   };
 
@@ -46,6 +48,7 @@ export function EquipeConta({ me, onBack }: { me: Me; onBack: () => void }) {
         ))}
       </div>
       {tab === 'equipe' && can(role, 'gerenciar-usuarios') && <Equipe me={me} onProvisionalOpen={(open) => (provisionalOpen.current = open)} />}
+      {tab === 'moradores' && can(role, 'convites-morador') && <Moradores onSecretOpen={(open) => (provisionalOpen.current = open)} />}
       {tab === 'ajustes' && can(role, 'ajustes') && <Ajustes />}
       {tab === 'aptos' && can(role, 'lista-aptos') && <Aptos />}
       {tab === 'telefones' && can(role, 'telefones') && <Telefones />}

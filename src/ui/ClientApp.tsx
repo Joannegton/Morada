@@ -3,10 +3,12 @@ import { activity, hidden, logout, me as fetchMe, ROLE_LABEL, type Me } from '..
 import { ApiError, errorText, NO_CONNECTION, setSessionHandlers } from '../api/client';
 import { cleanLegacyDevice, purgeShellCaches } from '../api/device-cleanup';
 import { ensureCurrentServiceWorker } from '../api/sw-guard';
-import { BACKGROUND_GRACE_MS, shouldEndAfterBackground, shouldSendActivity, unauthorizedNotice } from '../domain/session-guard';
+import { readInviteFragment, withoutFragment } from '../domain/invite-link';
+import { BACKGROUND_GRACE_MS, shouldEndAfterBackground, shouldSendActivity, unauthorizedNotice, usesBackgroundGuard } from '../domain/session-guard';
 import { useAccount } from './AccountGate';
 import { CreatePassword } from './screens/CreatePassword';
 import { ToastProvider } from './kit';
+import { useLazy } from './lazy';
 import { Entry } from './screens/Entry';
 import { Historico } from './screens/Historico';
 import { Portaria } from './screens/Portaria';
@@ -19,6 +21,7 @@ type Phase =
   | { name: 'offline'; message: string }
   | { name: 'stuck' }
   | { name: 'entry'; notice: string }
+  | { name: 'redeem' }
   | { name: 'new-password'; me: Me }
   | { name: 'ready'; me: Me };
 
@@ -79,6 +82,16 @@ function Main({ role }: { role: Role }) {
   );
 }
 
+/** Telas do morador e do resgate: chunk à parte, só baixado por quem usa. */
+function ResgateLoader(props: { code: string | null; onDone: (me: Me) => void; onEntry: () => void }) {
+  const mod = useLazy(() => import('./screens/morador/Resgate'));
+  return mod ? <mod.Resgate {...props} /> : <main class="auth">Carregando…</main>;
+}
+function MoradorLoader({ me }: { me: Me }) {
+  const mod = useLazy(() => import('./screens/morador/MinhasEncomendas'));
+  return mod ? <mod.MinhasEncomendas me={me} /> : <main class="content">Carregando…</main>;
+}
+
 const BACKGROUND_ENDED = 'Você saiu do app por mais de 1 minuto. Entre de novo.';
 const NOT_LEFT = 'Sem conexão. Você ainda não saiu.';
 
@@ -105,6 +118,10 @@ export function ClientApp() {
   const [phase, setPhase] = useState<Phase>({ name: 'loading' });
   const [leaveError, setLeaveError] = useState('');
   const account = useAccount(phase.name === 'ready' ? phase.me : null);
+  // Código do convite do link (`#convite=`): só na memória; a barra de endereço é limpa assim que o app abre. `undefined` = sem convite;
+  // `null` = link malformado.
+  const inviteRef = useRef<string | null | undefined>(undefined);
+  const inviteRead = useRef(false);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   // Logout de bloqueio (60 s) que o servidor ainda não confirmou: tenta de novo quando a rede voltar.
@@ -120,6 +137,14 @@ export function ClientApp() {
 
   const boot = useCallback(async () => {
     setPhase({ name: 'loading' });
+    if (!inviteRead.current) {
+      inviteRead.current = true;
+      const frag = readInviteFragment(location.hash);
+      if (frag.found) {
+        inviteRef.current = frag.code;
+        history.replaceState(null, '', withoutFragment(location.pathname, location.search));
+      }
+    }
     let closed = false;
     try {
       closed = sessionStorage.getItem(CLOSED_FLAG) === '1';
@@ -135,9 +160,10 @@ export function ClientApp() {
       // Recarregou ou voltou depois de fechar: encerra de vez a sessão antiga e pede a senha. A marca (a limpeza acabou de
       // apagá-la) só sai quando o servidor CONFIRMAR o logout; sem rede, vale também para o próximo carregamento.
       await confirmLogout(true);
-      setPhase({ name: 'entry', notice: '' });
+      setPhase(inviteRef.current !== undefined ? { name: 'redeem' } : { name: 'entry', notice: '' });
       return;
     }
+    if (inviteRef.current !== undefined) return setPhase({ name: 'redeem' });
     try {
       const me = await fetchMe();
       setPhase(me.mustChangePassword ? { name: 'new-password', me } : { name: 'ready', me });
@@ -205,11 +231,27 @@ export function ClientApp() {
   }, [phase.name, confirmLogout]);
 
   const signedIn = phase.name === 'ready' || phase.name === 'new-password';
+  const resident = (phase.name === 'ready' || phase.name === 'new-password') && !usesBackgroundGuard(phase.me.user.role);
+
+  // Morador: a sessão dura 90 dias e não cai com a tela oculta nem ao fechar o app (D1). Só avisa o servidor da atividade (a inatividade
+  // é de 30 dias): ao abrir e a cada volta à tela. Sem logout no pagehide e sem o prazo de 60 s.
+  useEffect(() => {
+    if (!resident) return;
+    let last = Date.now();
+    void activity();
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 30_000) return;
+      last = Date.now();
+      void activity();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [resident]);
 
   // Interação renova a inatividade (no máximo 1 a cada 30 s, S3). Mais de 60 s em segundo plano pede a senha de novo (S21);
   // o bloqueio vive só na memória, então fechar ou recarregar a página também encerra a sessão (logout keepalive no pagehide).
   useEffect(() => {
-    if (!signedIn) return;
+    if (!signedIn || resident) return;
     let lastSent: number | null = null;
     // Pedido de 'tela oculta' em voo: a atividade que limpa a marca só sai depois dele (senão o hidden, atrasado, chegaria por último
     // e a marca sobreviveria à volta).
@@ -287,7 +329,7 @@ export function ClientApp() {
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [signedIn, endByBackground]);
+  }, [signedIn, resident, endByBackground]);
 
   switch (phase.name) {
     case 'loading':
@@ -313,6 +355,20 @@ export function ClientApp() {
       );
     case 'entry':
       return <Entry notice={phase.notice} onDone={(me) => setPhase(me.mustChangePassword ? { name: 'new-password', me } : { name: 'ready', me })} />;
+    case 'redeem':
+      return (
+        <ResgateLoader
+          code={inviteRef.current ?? null}
+          onDone={(me) => {
+            inviteRef.current = undefined;
+            setPhase({ name: 'ready', me });
+          }}
+          onEntry={() => {
+            inviteRef.current = undefined;
+            setPhase({ name: 'entry', notice: '' });
+          }}
+        />
+      );
     case 'new-password':
       return (
         <>
@@ -333,7 +389,7 @@ export function ClientApp() {
             </span>
             {account.button}
             <button type="button" class="btn btn--ghost btn--small" onClick={() => void leave()}>
-              Trocar de pessoa
+              {phase.me.user.role === 'morador' ? 'Sair' : 'Trocar de pessoa'}
             </button>
           </header>
           {leaveError && (
@@ -342,7 +398,7 @@ export function ClientApp() {
             </p>
           )}
           <ToastProvider>
-            {account.view ?? <Main role={phase.me.user.role} />}
+            {account.view ?? (phase.me.user.role === 'morador' ? <MoradorLoader me={phase.me} /> : <Main role={phase.me.user.role} />)}
           </ToastProvider>
         </div>
       );
