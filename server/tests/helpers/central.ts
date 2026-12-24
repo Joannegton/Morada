@@ -384,7 +384,8 @@ export const centralScenarios: Scenario[] = [
 
       const target = (await withCondo(env.app, a, (q) => lockStaff(q, a, made.user.id)))!;
       const promoted = await withCondo(env.app, a, (q) => editStaff(q, a, sa.id, target, { role: 'subsindico' }));
-      assert.deepEqual([promoted.role, promoted.mustChangePassword, promoted.tempPasswordExpiresAt], ['subsindico', true, null]);
+      // Ainda com a provisória: a promoção mantém o prazo de 72 h (S7).
+      assert.deepEqual([promoted.role, promoted.mustChangePassword, promoted.tempPasswordExpiresAt !== null], ['subsindico', true, true]);
       await withCondo(env.app, a, async (q) => {
         await resetStaffPassword(q, a, sa.id, (await lockStaff(q, a, made.user.id))!, 'hash-prov-2');
         await setStaffActive(q, a, sa.id, (await lockStaff(q, a, made.user.id))!, false);
