@@ -1,0 +1,65 @@
+# Modo Cloudflare Tunnel (opt-in): use JUNTO com o compose principal, nunca sozinho:
+#   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml up -d --build
+# Guia e regras de ingress: ../../docs/deploy-vps.md, "Alternativa: Cloudflare Tunnel".
+#
+# Diferenças para o modo direto (Caddy em 80/443):
+# - o Caddy NÃO publica porta e escuta só HTTP interno (SITE_ADDRESS=:80): quem termina o TLS é a Cloudflare;
+# - o cloudflared fica numa sub-rede própria (`tunnel`, 172.29.42.0/24, interna) com a api e o caddy, e sai para a
+#   internet só pela rede `edge`. A api continua sem saída: `backend`, `proxy` e `tunnel` são internas;
+# - a API confia no CF-Connecting-IP (TRUST_PROXY=cloudflare) SÓ de socket na sub-rede do túnel
+#   (TRUST_PROXY_FROM=172.29.42.0/24, nunca a sub-rede do Caddy): por isso o ingress manda /api/* e /healthz
+#   direto para http://api:8080, sem passar pelo Caddy (que remove o CF-Connecting-IP de propósito, S4).
+#   O resto (o app) vai para http://caddy:80.
+# - exige CLOUDFLARE_TUNNEL_TOKEN no .env (token do túnel criado no painel da Cloudflare; é credencial: nunca no git).
+services:
+  api:
+    networks: [backend, proxy, tunnel]
+    environment:
+      TRUST_PROXY: cloudflare
+      TRUST_PROXY_FROM: 172.29.42.0/24
+
+  caddy:
+    # Sem portas publicadas e sem a rede `edge`: só o cloudflared (rede `tunnel`) o alcança.
+    networks: !override [proxy, tunnel]
+    ports: !override []
+    environment:
+      # HTTP interno, sem certificado: o TLS público é o da Cloudflare. O domínio público vai no APP_ORIGIN
+      # e no hostname do túnel, não aqui.
+      SITE_ADDRESS: ":80"
+
+  cloudflared:
+    # Imagem fixada por digest, como as demais (atualize junto no checklist mensal do server/README.md).
+    image: cloudflare/cloudflared@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?defina CLOUDFLARE_TUNNEL_TOKEN no .env (token do túnel da Cloudflare)}
+    depends_on:
+      api:
+        condition: service_healthy
+      caddy:
+        condition: service_started
+    # tunnel: alcança api/caddy. edge: saída para a Cloudflare. Nenhuma porta publicada.
+    networks: [tunnel, edge]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    pids_limit: 100
+
+networks:
+  # Só cloudflared + api + caddy, sem saída. Sub-rede fixa: é o TRUST_PROXY_FROM da API neste modo
+  # (troque os dois juntos se colidir com a sua rede).
+  tunnel:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.42.0/24
