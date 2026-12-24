@@ -461,3 +461,14 @@ test('as rotas novas respondem sem cache e a recusa por permissão não vaza dad
   assert.equal((await create(t.cookies.sindico, 'porteiro')).r.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await env.call('GET', U, { cookie: t.cookies.porteiro })).json, { error: 'sem_permissao' });
 });
+
+test('promoção sem login antes: a provisória continua com o prazo de 72 h e vence normalmente', async () => {
+  const t = await team();
+  const p = await create(t.cookies.sindico, 'porteiro');
+  assert.equal((await env.call('PATCH', `${U}/${p.id}`, { cookie: t.cookies.sindico, body: { role: 'subsindico' } })).status, 200);
+  const row = (await env.sql<{ must: boolean; exp: Date | null }>('SELECT must_change_password AS must, temp_password_expires_at AS exp FROM users WHERE id = $1', [p.id]))[0]!;
+  assert.equal(row.must, true);
+  assert.ok(row.exp !== null, 'o prazo da provisória não some com a promoção');
+  await env.sql("UPDATE users SET temp_password_expires_at = now() - interval '1 minute' WHERE id = $1", [p.id]);
+  assert.equal((await env.call('POST', '/api/v1/auth/login', { body: { username: p.username, password: p.temp }, ip: freshIp() })).status, 401);
+});

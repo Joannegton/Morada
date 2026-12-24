@@ -112,7 +112,7 @@ export async function editStaff(
   const r = await q.query<UserRow>(
     `UPDATE users SET name = $3, role = $4,
             must_change_password = must_change_password OR $5::boolean,
-            temp_password_expires_at = CASE WHEN $5::boolean THEN NULL ELSE temp_password_expires_at END
+            temp_password_expires_at = CASE WHEN $5::boolean AND NOT must_change_password THEN NULL ELSE temp_password_expires_at END
       WHERE condo_id = $1 AND id = $2 RETURNING ${COLS}`,
     [condoId, target.id, name, role, promoted],
   );
