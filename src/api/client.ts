@@ -145,7 +145,8 @@ async function fail(res: Response, staleSession = false): Promise<never> {
   const err = new ApiError(res.status, code, messageFor(res.status, code, serverMessage, retryAfter), retryAfter);
   // 401 de pedido que saiu com o cookie ANTES de uma troca de token (login ou troca de senha) não é queda da sessão nova.
   if (res.status === 401 && code === 'nao_autenticado' && !staleSession) handlers.unauthorized?.();
-  if (res.status === 403 && code === 'troque_a_senha') handlers.mustChangePassword?.();
+  // Idem para 403 troque_a_senha: um pedido que saiu antes da troca de senha não pode voltar a tela para "Crie sua senha".
+  if (res.status === 403 && code === 'troque_a_senha' && !staleSession) handlers.mustChangePassword?.();
   throw err;
 }
 

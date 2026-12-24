@@ -117,6 +117,20 @@ describe('request', () => {
     expect(mustChange).toHaveBeenCalledTimes(1);
   });
 
+  it('403 troque_a_senha de pedido que saiu antes da troca de senha não volta para "Crie sua senha"', async () => {
+    const mustChange = vi.fn();
+    setSessionHandlers({ mustChangePassword: mustChange });
+    let release: (r: Response) => void = () => {};
+    fakeFetch(async (path) =>
+      path.includes('/packages/pending') ? new Promise<Response>((r) => { release = r; }) : new Response(null, { status: 204 }),
+    );
+    const stale = request('GET', '/packages/pending');
+    await request('POST', '/auth/password', { body: {} });
+    release(json(403, { error: 'troque_a_senha' }));
+    await expect(stale).rejects.toMatchObject({ code: 'troque_a_senha' });
+    expect(mustChange).not.toHaveBeenCalled();
+  });
+
   it('429 traz o Retry-After; corpo que não é JSON não derruba', async () => {
     fakeFetch(async () => json(429, { error: 'muitas_tentativas' }, { 'Retry-After': '45' }));
     await expect(request('POST', '/auth/login', { body: {} })).rejects.toMatchObject({ status: 429, retryAfter: 45, message: 'Muitas tentativas. Aguarde 45 s.' });
