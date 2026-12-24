@@ -184,3 +184,36 @@ test('auditoria lista as ações e a cabeça da cadeia; Trocar minha senha pede 
   await page.getByRole('tab', { name: 'Auditoria' }).click();
   await expect(page.getByTestId('auditoria-linha').first()).toContainText('trocou a própria senha');
 });
+
+test('a atividade do toque em "Salvar senha" que chega depois da troca não derruba a sessão nova', async ({ page, request }) => {
+  const s = await seed(request, { mustChange: true });
+  // Ordem forçada: o servidor troca a senha; ANTES de o navegador receber o cookie novo, o POST /auth/activity (disparado pelo
+  // pointerdown do "Salvar senha") chega ao servidor com o cookie antigo, já apagado, e leva 401. Só depois a resposta da troca
+  // chega ao navegador. É a corrida que só aparecia no CI, sob carga.
+  let trocada!: () => void;
+  const aposTroca = new Promise<void>((r) => (trocada = r));
+  let salvou!: () => void;
+  const aposSalvar = new Promise<void>((r) => (salvou = r));
+  let atividadeFeita!: () => void;
+  const aposAtividade = new Promise<void>((r) => (atividadeFeita = r));
+  await page.route('**/api/v1/auth/activity', async (route) => {
+    await aposTroca;
+    const resposta = await route.fetch();
+    atividadeFeita();
+    await aposSalvar; // a resposta 401 só chega ao app depois de ele já estar na portaria com o cookie novo
+    await route.fulfill({ response: resposta });
+  });
+  await page.route('**/api/v1/auth/password', async (route) => {
+    const resposta = await route.fetch();
+    trocada();
+    await aposAtividade;
+    await route.fulfill({ response: resposta });
+    salvou();
+  });
+  await entrar(page, s.username, s.password);
+  await novaSenha(page, s.password, NEW_PASSWORD);
+  await naPortaria(page);
+  await page.waitForTimeout(500);
+  await naPortaria(page);
+  await expect(page.getByText('Sua sessão acabou')).toHaveCount(0);
+});

@@ -131,7 +131,7 @@ async function call(method: Method, path: string, opts: RequestOptions): Promise
 }
 
 /** Resposta de erro (não 2xx) vira `ApiError`; 401 e 403 `troque_a_senha` avisam o App. */
-async function fail(res: Response): Promise<never> {
+async function fail(res: Response, staleSession = false): Promise<never> {
   let payload: unknown = null;
   try {
     payload = await res.json();
@@ -143,16 +143,39 @@ async function fail(res: Response): Promise<never> {
   const serverMessage = typeof body.message === 'string' ? body.message : null;
   const retryAfter = retryAfterOf(res);
   const err = new ApiError(res.status, code, messageFor(res.status, code, serverMessage, retryAfter), retryAfter);
-  if (res.status === 401 && code === 'nao_autenticado') handlers.unauthorized?.();
-  if (res.status === 403 && code === 'troque_a_senha') handlers.mustChangePassword?.();
+  // 401 de pedido que saiu com o cookie ANTES de uma troca de token (login ou troca de senha) não é queda da sessão nova.
+  if (res.status === 401 && code === 'nao_autenticado' && !staleSession) handlers.unauthorized?.();
+  // Idem para 403 troque_a_senha: um pedido que saiu antes da troca de senha não pode voltar a tela para "Crie sua senha".
+  if (res.status === 403 && code === 'troque_a_senha' && !staleSession) handlers.mustChangePassword?.();
   throw err;
 }
 
+/**
+ * Login e troca de senha trocam o token e apagam o antigo. Um pedido em voo (a atividade do toque em "Salvar senha", por exemplo)
+ * pode chegar ao servidor depois da troca, com o cookie velho, e levar 401; isso não pode mandar a tela para a entrada.
+ */
+let rotationsDone = 0;
+let rotationsInFlight = 0;
+const ROTATING = new Set(['/auth/login', '/auth/password']);
+
 export async function request<T>(method: Method, path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
-  const res = await call(method, path, opts);
+  const rotating = method === 'POST' && ROTATING.has(path);
+  const startedAt = rotationsDone;
+  const rotationOpen = rotationsInFlight; // trocas já em voo quando este pedido saiu (a própria troca não conta)
+  if (rotating) rotationsInFlight++;
+  let res: Response;
+  try {
+    res = await call(method, path, opts);
+  } finally {
+    if (rotating) {
+      rotationsInFlight--;
+      rotationsDone++;
+    }
+  }
+  const stale = rotating ? false : rotationsDone !== startedAt || rotationsInFlight > 0 || rotationOpen > 0;
   const etag = res.headers.get('ETag');
   if (res.status === 304 || res.status === 204) return { status: res.status, data: null, etag };
-  if (!res.ok) return fail(res);
+  if (!res.ok) return fail(res, stale);
   let payload: unknown = null;
   try {
     payload = await res.json();
