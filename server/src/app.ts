@@ -336,6 +336,11 @@ export function createApp({
     const now = Date.now();
     if (new Date(row.expires_at).getTime() <= now) return null;
     if (now - new Date(row.last_seen_at).getTime() > row.auto_lock_minutes * 60_000) return null;
+    // S21: ficou mais de 60 s com a tela oculta (inclusive app morto pelo sistema): a sessão é apagada, não só recusada.
+    if (row.hidden_expired) {
+      await central.auth.logout(tokenHash);
+      return null;
+    }
     return row;
   }
 

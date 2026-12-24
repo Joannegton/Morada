@@ -1,20 +1,18 @@
 /*
- * Service worker: permite abrir o app sem internet.
- * - Navegação (HTML): rede primeiro, cache como reserva -> atualizações chegam assim que houver rede.
- *   Só a navegação para o próprio app (escopo './' ou './index.html') grava o shell no cache, e só se ok e 'basic'.
- *   O index.html em cache é servido apenas se a rede falhar ou o servidor responder 5xx.
- *   3xx (opaqueredirect), 4xx e demais respostas passam como vieram e nunca são gravadas.
- * - Assets com hash (/assets/*): cache primeiro (são imutáveis); só grava resposta ok e da própria origem.
- * Nunca intercepta requisições de outra origem, métodos diferentes de GET, caminhos /v1/ (API de sincronização)
- * nem pedidos com cabeçalho Authorization.
- * Não armazena dados de encomendas: eles ficam só no IndexedDB, criptografados.
+ * Service worker: permite abrir o app (o shell) sem internet. Nada mais (S1).
+ * LISTA DO QUE PODE, dentro do escopo do app e na própria origem, só por GET:
+ *   './' e './index.html' (navegação), './manifest.webmanifest', './icon.svg' e './assets/*' (arquivos com hash do build).
+ * Todo o resto passa direto para a rede, sem respondWith e sem cache: em especial '/api/' (dados de encomendas, sessão),
+ * mas também qualquer outra rota. Nada de dado pessoal fica no cache.
+ * - Navegação: rede primeiro, cache como reserva. Só 200 'basic' da página do app grava o shell; o index.html em cache é
+ *   servido apenas se a rede falhar ou o servidor responder 5xx. 3xx, 4xx e demais respostas passam como vieram.
+ * - Assets com hash: cache primeiro (são imutáveis); só grava resposta ok e da própria origem.
  *
  * ATENÇÃO: o marcador de versão (BUILD_VERSION entre sublinhados duplos) e a linha de ASSETS vazia são substituídos no build (vite.config.ts).
  * Não os reformate nem renomeie, senão o build falha.
  *
- * Atualização: skipWaiting + clients.claim. O activate apaga os caches antigos, mas MANTÉM o imediatamente anterior:
- * uma aba aberta com a versão velha pode importar depois um chunk lazy (ex.: ZXing do leitor) que só existe lá,
- * e caches.match procura em todos os caches. O anterior some na atualização seguinte.
+ * Atualização: skipWaiting + clients.claim. O activate apaga TODOS os outros caches 'portaria-shell-' (inclusive o anterior:
+ * os caches das versões com cofre e o de uma versão antiga nunca sobrevivem).
  */
 const PREFIX = 'portaria-shell-';
 const CACHE = PREFIX + '__BUILD_VERSION__';
@@ -22,6 +20,11 @@ const CACHE = PREFIX + '__BUILD_VERSION__';
 // assumir o controle não estaria no cache e o app não abriria offline.
 const ASSETS = [];
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon.svg', ...ASSETS];
+
+// O app pergunta, antes da primeira chamada à API, se quem controla a página é este service worker (um antigo não responde).
+self.addEventListener('message', (event) => {
+  if (event.data === 'portaria-sw?' && event.ports && event.ports[0]) event.ports[0].postMessage({ cache: CACHE });
+});
 
 self.addEventListener('install', (event) => {
   // cache: 'reload' evita pré-cachear cópias velhas do cache HTTP do navegador.
@@ -33,35 +36,43 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => {
-        const outros = keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE);
-        // keys() vem na ordem de criação: o último dos outros é a versão imediatamente anterior.
-        const apagar = outros.slice(0, -1);
-        return Promise.all(apagar.map((k) => caches.delete(k)));
-      })
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
 
-function ehPaginaDoApp(url) {
-  const scope = new URL(self.registration.scope);
-  return url.pathname === new URL('./', scope).pathname || url.pathname === new URL('./index.html', scope).pathname;
+/** Caminho relativo ao escopo do app, ou null se a URL não é da própria origem e do escopo. */
+function relativo(url) {
+  if (url.origin !== self.location.origin) return null;
+  const base = new URL(self.registration.scope).pathname;
+  if (!url.pathname.startsWith(base)) return null;
+  return url.pathname.slice(base.length);
+}
+
+function ehPaginaDoApp(rel) {
+  return rel === '' || rel === 'index.html';
+}
+
+/** A lista do que pode. Tudo fora dela (inclusive /api/) não é interceptado. */
+function permitido(rel) {
+  if (rel === null) return false;
+  return ehPaginaDoApp(rel) || rel === 'manifest.webmanifest' || rel === 'icon.svg' || rel.startsWith('assets/');
 }
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-  // API de sincronização (pode estar na mesma origem do app): nunca intercepta nem grava em cache.
-  if (url.pathname.startsWith('/v1/')) return;
+  const rel = relativo(url);
+  if (!permitido(rel)) return;
   if (request.headers && request.headers.has('Authorization')) return;
 
   if (request.mode === 'navigate') {
+    if (!ehPaginaDoApp(rel)) return;
     event.respondWith(
       fetch(request)
         .then(async (response) => {
-          if (response.ok && response.type === 'basic' && ehPaginaDoApp(url)) {
+          if (response.ok && response.type === 'basic') {
             const copy = response.clone();
             event.waitUntil(caches.open(CACHE).then((cache) => cache.put('./index.html', copy)));
             return response;

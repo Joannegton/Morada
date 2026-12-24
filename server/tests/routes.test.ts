@@ -33,7 +33,7 @@ test('matriz rotas x papéis derivada do registro: cada rota responde conforme c
   const matrix = routeMatrix(env.routes);
   assert.ok(matrix.length >= 9, 'registro de auth + rotas de teste');
   const paths = matrix.map((m) => `${m.method} ${m.path}`);
-  for (const p of ['POST /api/v1/auth/login', 'POST /api/v1/auth/logout', 'GET /api/v1/auth/me', 'POST /api/v1/auth/password', 'POST /api/v1/auth/activity']) {
+  for (const p of ['POST /api/v1/auth/login', 'POST /api/v1/auth/logout', 'GET /api/v1/auth/me', 'POST /api/v1/auth/password', 'POST /api/v1/auth/activity', 'POST /api/v1/auth/hidden']) {
     assert.ok(paths.includes(p), p);
   }
   // Nenhuma rota fora da lista de ações conhecidas, e a matriz bate com can().

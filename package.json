@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "e2e": "playwright test",
-    "pipeline": "tsx scripts/pipeline.ts"
+    "pipeline": "tsx scripts/pipeline.ts",
+    "dev:api": "node server/tests/e2e-server.ts --api-only --port 8787"
   },
   "dependencies": {
     "@zxing/browser": "0.2.1",

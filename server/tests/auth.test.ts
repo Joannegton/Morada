@@ -374,7 +374,7 @@ test('CSRF (S8): Origin de fora, sem Origin e sem Sec-Fetch-Site, e Origin null 
   assert.equal((await login({ origin: 'https://evil.example', headers: { 'Sec-Fetch-Site': 'same-origin' } })).status, 403);
   // Os outros métodos que gravam.
   const { cookie } = await env.login(u.username);
-  for (const p of ['/auth/logout', '/auth/activity', '/auth/password']) {
+  for (const p of ['/auth/logout', '/auth/activity', '/auth/hidden', '/auth/password']) {
     assert.equal((await env.call('POST', `${API}${p}`, { cookie, origin: 'https://evil.example' })).status, 403, p);
     assert.equal((await env.call('POST', `${API}${p}`, { cookie, origin: null })).status, 403, p);
   }

@@ -123,9 +123,9 @@ describe('service worker: navegação', () => {
     expect(sw.cachedIndex()?.body).toBe('shell-bom');
   });
 
-  it('200 de outra página não vira o shell', async () => {
+  it('outra página (fora da lista) não é interceptada nem vira o shell', async () => {
     const r = await ok.navega(BASE + 'outra.html');
-    expect(r?.body).toBe('novo');
+    expect(r).toBeUndefined();
     expect(ok.cachedIndex()?.body).toBe('shell-bom');
   });
 
@@ -138,31 +138,54 @@ describe('service worker: navegação', () => {
   });
 });
 
-describe('service worker: activate', () => {
-  it('apaga versões antigas mas mantém a imediatamente anterior', async () => {
+describe('service worker: activate (S1)', () => {
+  it('apaga TODOS os outros caches portaria-shell-, inclusive o imediatamente anterior, e deixa os alheios', async () => {
     const sw = criaSw({
       fetchImpl: async () => resp(200, ''),
       caches: { 'portaria-shell-v0': {}, 'portaria-shell-v1': {}, 'portaria-shell-v2': {}, outro: {} },
     });
     await sw.ativa();
-    expect([...sw.store.keys()]).toEqual(['portaria-shell-v1', 'portaria-shell-v2', 'outro']);
+    expect([...sw.store.keys()]).toEqual(['portaria-shell-v2', 'outro']);
   });
 });
 
-describe('service worker: API de sincronização', () => {
+describe('service worker: a lista do que pode (S1)', () => {
   const sw = () => criaSw({ fetchImpl: async () => resp(200, 'x') });
 
-  it('não intercepta caminhos /v1/ da própria origem (API na mesma origem do app)', () => {
+  it('intercepta só o shell: assets, manifesto, ícone e a página do app', () => {
     const s = sw();
-    expect(s.interceptou('https://app.test/v1/sync/pull?since=0')).toBe(false);
-    expect(s.interceptou('https://app.test/v1/health', { mode: 'navigate' })).toBe(false);
+    expect(s.interceptou('https://app.test/portaria/assets/index-abc.js')).toBe(true);
+    expect(s.interceptou('https://app.test/portaria/manifest.webmanifest')).toBe(true);
+    expect(s.interceptou('https://app.test/portaria/icon.svg')).toBe(true);
+    expect(s.interceptou('https://app.test/portaria/', { mode: 'navigate' })).toBe(true);
+    expect(s.interceptou('https://app.test/portaria/index.html', { mode: 'navigate' })).toBe(true);
+  });
+
+  it('nunca intercepta /api/ (nem navegação), em nenhuma raiz', () => {
+    const s = sw();
+    for (const u of ['https://app.test/api/v1/packages/pending', 'https://app.test/portaria/api/v1/auth/me', 'https://app.test/api/v1/packages/x/signature']) {
+      expect(s.interceptou(u)).toBe(false);
+      expect(s.interceptou(u, { mode: 'navigate' })).toBe(false);
+    }
+  });
+
+  it('rota fora da lista, outra origem e fora do escopo passam direto', () => {
+    const s = sw();
+    expect(s.interceptou('https://app.test/portaria/qualquer')).toBe(false);
+    expect(s.interceptou('https://app.test/portaria/sw.js')).toBe(false);
+    expect(s.interceptou('https://app.test/assets/x.js')).toBe(false);
+    expect(s.interceptou('https://outra.test/portaria/assets/x.js')).toBe(false);
   });
 
   it('não intercepta pedido com Authorization', () => {
-    expect(sw().interceptou('https://app.test/app/qualquer', { authorization: true })).toBe(false);
+    expect(sw().interceptou('https://app.test/portaria/assets/x.js', { authorization: true })).toBe(false);
   });
 
-  it('continua interceptando os assets do app', () => {
-    expect(sw().interceptou('https://app.test/app/assets/index-abc.js')).toBe(true);
+  it('/api/ nunca chama cache.put: nenhuma entrada de /api/ nos caches', async () => {
+    const s = criaSw({ fetchImpl: async () => resp(200, 'dado pessoal') });
+    s.interceptou('https://app.test/api/v1/packages/pending');
+    await s.navega('https://app.test/api/v1/auth/me');
+    const keys = [...s.store.values()].flatMap((c) => [...c.keys()]);
+    expect(keys.filter((k) => k.includes('/api/'))).toEqual([]);
   });
 });

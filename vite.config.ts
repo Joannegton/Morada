@@ -97,7 +97,12 @@ export default defineConfig(({ command, isPreview, mode }) => {
   define: { 'import.meta.env.VITE_SYNC_ORIGIN': JSON.stringify(syncOrigin ?? '') },
   // HTTPS no dev é obrigatório para a câmera funcionar ao testar pelo celular na rede local.
   plugins: [preact(), cspPlugin(syncOrigin), headersPlugin(syncOrigin), swVersionPlugin(), ...(command === 'serve' && !isPreview ? [basicSsl()] : [])],
-  server: { host: true },
+  // Desenvolvimento: /api vai para a API local (npm run dev:api), como o Caddy faz em produção. Só no dev server (não no
+  // preview). O Origin não é trocado: a API local (APP_ORIGIN) é que aceita a origem do Vite.
+  server: {
+    host: true,
+    ...(command === 'serve' && !isPreview ? { proxy: { '/api': { target: process.env.API_PROXY ?? 'http://127.0.0.1:8787' } } } : {}),
+  },
   build: { target: 'es2022', sourcemap: false },
   // PBKDF2 de 600 mil iterações por teste: 5 s (padrão) estoura com a máquina ocupada.
   test: { environment: 'node', include: ['tests/**/*.test.ts'], testTimeout: 30_000 },

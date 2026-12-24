@@ -66,6 +66,8 @@ export interface SessionRow {
   created_at: Date;
   last_seen_at: Date;
   expires_at: Date;
+  /** Tela oculta há mais de 60 s sem interação (S21): a API derruba a sessão. */
+  hidden_expired: boolean;
 }
 
 export interface AuditEntry {
@@ -101,6 +103,8 @@ export interface Central {
     /** Renova a inatividade. Falso se a sessão já venceu (a API responde 401). */
     touch(tokenHash: Uint8Array): Promise<boolean>;
     logout(tokenHash: Uint8Array): Promise<void>;
+    /** Tela oculta: grava o início (sem renovar a inatividade). A próxima interação limpa; depois de 60 s a sessão cai. */
+    hidden(tokenHash: Uint8Array): Promise<void>;
   };
 }
 
@@ -135,6 +139,9 @@ export function createCentral(db: Db): Central {
       async touch(tokenHash) {
         const r = await db.query<{ v: boolean }>('SELECT auth_touch($1) AS v', [bytes(tokenHash)]);
         return r.rows[0]?.v === true;
+      },
+      async hidden(tokenHash) {
+        await db.query('SELECT auth_hidden($1)', [bytes(tokenHash)]);
       },
       async logout(tokenHash) {
         await db.query('SELECT auth_logout($1)', [bytes(tokenHash)]);
