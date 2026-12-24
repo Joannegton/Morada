@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ConfigError, loadConfig, loadMigrationConfig } from '../src/config.ts';
+import { ConfigError, loadConfig, loadMigrationConfig, loadSupportConfig } from '../src/config.ts';
 
 const URL_OK = 'postgres://app:segredo@db:5432/portaria';
 const APP = 'https://portaria.exemplo.com.br';
@@ -121,4 +121,21 @@ test('config: a mensagem de erro nunca ecoa a senha do banco', () => {
 test('config: loadMigrationConfig exige MIGRATION_DATABASE_URL', () => {
   assert.throws(() => loadMigrationConfig({ DATABASE_URL: URL_OK }), /MIGRATION_DATABASE_URL/);
   assert.equal(loadMigrationConfig({ MIGRATION_DATABASE_URL: URL_OK }).migrationDatabaseUrl, URL_OK);
+});
+
+test('config: loadSupportConfig exige SUPPORT_DATABASE_URL e monta a senha do arquivo sem vazá-la em erro', () => {
+  assert.throws(() => loadSupportConfig({ DATABASE_URL: URL_OK }), /SUPPORT_DATABASE_URL/);
+  const url = loadSupportConfig(
+    { SUPPORT_DATABASE_URL: 'postgres://portaria_maint@db:5432/portaria', SUPPORT_DATABASE_PASSWORD_FILE: '/run/secrets/maint_password' },
+    files({ '/run/secrets/maint_password': `${SENHA}\n` }),
+  ).supportDatabaseUrl;
+  assert.equal(new URL(url).username, 'portaria_maint');
+  assert.equal(new URL(url).password, SENHA);
+  try {
+    loadSupportConfig({ SUPPORT_DATABASE_URL: 'postgres://portaria_maint@db/portaria', SUPPORT_DATABASE_PASSWORD_FILE: '/x' }, files({ '/x': 'curta' }));
+    assert.fail('deveria lançar');
+  } catch (err) {
+    assert.ok(err instanceof ConfigError);
+    assert.ok(!err.message.includes('curta'));
+  }
 });

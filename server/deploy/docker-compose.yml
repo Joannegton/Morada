@@ -93,10 +93,42 @@ services:
     mem_limit: 256m
     pids_limit: 100
 
+  # CLI de suporte e expurgo (S2, S6, S7): `docker compose run --rm support <comando> --por "<operador>"`. Só no profile
+  # `support` (não sobe com `up`). Único serviço, além do `db`, com o segredo do portaria_maint (BYPASSRLS): a `api` não o tem.
+  # Só a rede backend (sem `proxy`, sem saída). A senha provisória vai ao terminal de quem roda: sem log do Docker.
+  support:
+    profiles: [support]
+    # Mesma imagem da `api` (construída por `docker compose build api` ou `up --build`); sem build próprio.
+    image: portaria-server:local
+    restart: "no"
+    entrypoint: ["node", "src/cli/main.ts"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+    secrets: [maint_password]
+    environment:
+      SUPPORT_DATABASE_URL: postgres://portaria_maint@db:5432/portaria
+      SUPPORT_DATABASE_PASSWORD_FILE: /run/secrets/maint_password
+      # Usuário do host que rodou (ex.: SUPPORT_OPERATOR=$(id -un)): vai para meta.ssh da auditoria. O --por é só declarado.
+      SUPPORT_OPERATOR: ${SUPPORT_OPERATOR:-}
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+    mem_limit: 256m
+    pids_limit: 100
+
   api:
     build:
       context: ../..
       dockerfile: server/Dockerfile
+    # O `support` usa esta mesma imagem (sem build próprio): o que roda na CLI é o que a API roda.
+    image: portaria-server:local
     restart: unless-stopped
     depends_on:
       db:
@@ -240,7 +272,7 @@ secrets:
     file: ./secrets/app_password
   backup_password:
     file: ./secrets/backup_password
-  # Só o `db` (initdb) e, no PR 2c, o contêiner `support`. Nunca o `api` (S2).
+  # Só o `db` (initdb) e o contêiner `support` (CLI de suporte). Nunca o `api` (S2).
   maint_password:
     file: ./secrets/maint_password
 

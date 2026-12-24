@@ -124,7 +124,32 @@ test('scripts: umask 077, restore confere o SHA-256 antes de tudo e restaura num
   assert.match(read('initdb/10-roles.sh'), /maint_pw/);
   const compose = read('docker-compose.yml');
   assert.match(compose, /secrets: \[postgres_password, owner_password, app_password, backup_password, maint_password\]/);
-  assert.equal(compose.match(/maint_password/g)?.length, 3, 'maint_password só no db e na lista de segredos');
+  // S2: o segredo do maint só no db (initdb) e no support; a api e os demais nunca o recebem.
+  for (const s of ['api', 'api-migrate', 'caddy', 'backup']) assert.doesNotMatch(service(s), /maint/, `${s} sem o segredo do maint`);
+  assert.match(service('support'), /secrets: \[maint_password\]/);
+  assert.match(service('support'), /SUPPORT_DATABASE_URL: postgres:\/\/portaria_maint@db:5432\/portaria/);
+  assert.match(service('support'), /SUPPORT_DATABASE_PASSWORD_FILE: \/run\/secrets\/maint_password/);
+  assert.equal(compose.match(/^\s+(?:secrets: \[.*\bmaint_password\b.*\]|maint_password:)$/gm)?.length, 3, 'maint_password: db, support e a definição');
+});
+
+test('compose: o contêiner support é de profile, sem rede proxy, sem log do Docker e só roda a CLI', () => {
+  const s = service('support');
+  assert.match(s, /^\s+profiles: \[support\]$/m);
+  assert.match(s, /^\s+networks: \[backend\]$/m);
+  assert.doesNotMatch(s, /proxy|edge|ports:/);
+  assert.match(s, /^\s+entrypoint: \["node", "src\/cli\/main\.ts"\]$/m);
+  // A provisória sai no terminal de quem roda: nada de docker logs (S7).
+  assert.match(s, /logging:\n\s+driver: none/);
+  assert.match(s, /read_only: true/);
+  assert.match(s, /- \/tmp:noexec,nosuid,size=16m/);
+  // Mesma imagem da api, sem build próprio: a CLI roda o mesmo código que a API.
+  const img = (t: string) => /^\s+image: (\S+)$/m.exec(t)?.[1];
+  assert.ok(img(s));
+  assert.equal(img(s), img(service('api')));
+  assert.doesNotMatch(s, /^\s+build:/m);
+  assert.match(service('api'), /^\s+build:/m);
+  assert.match(s, /SUPPORT_OPERATOR/);
+  assert.match(s, /cap_drop:\n\s+- ALL/);
 });
 
 const hasSh = spawnSync('sh', ['-c', 'true']).status === 0;

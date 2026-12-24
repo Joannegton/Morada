@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createPgDb } from '../src/db-pg.ts';
 import { runMigrations } from '../src/migrate.ts';
 import { centralScenarios } from './helpers/central.ts';
+import { supportScenarios } from './helpers/support.ts';
 import { RESET_PUBLIC } from './helpers/realpg.ts';
 
 // Roda só com um Postgres de verdade (CI: service container; local: TEST_DATABASE_URL).
@@ -25,7 +26,7 @@ test('adaptador pg: migrations, idempotência, rollback e lock entre instâncias
 
     // Duas instâncias subindo ao mesmo tempo: o esquema é aplicado uma única vez.
     const [r1, r2] = await Promise.all([runMigrations(a, REAL_DIR), runMigrations(b, REAL_DIR)]);
-    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert.deepEqual(await runMigrations(a, REAL_DIR), []);
 
     await assert.rejects(
@@ -114,6 +115,8 @@ test('esquema central no Postgres real: RLS, privilégios, FKs compostas, audito
     await admin.exec(RESET);
     await runMigrations(admin, REAL_DIR);
     for (const [name, fn] of centralScenarios) await t.test(name, () => fn({ admin, app, ...(maint ? { maint } : {}) }));
+    // CLI de suporte (ID-084): só com o portaria_maint real (`env.maint` ausente: os cenários não fazem nada).
+    for (const [name, fn] of supportScenarios) await t.test(`suporte: ${name}`, () => fn({ admin, app, ...(maint ? { maint } : {}) }));
   } finally {
     await maint?.close();
     await app.close();

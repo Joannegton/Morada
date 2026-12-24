@@ -93,6 +93,17 @@ export function loadMigrationConfig(
   return { migrationDatabaseUrl: url };
 }
 
+/** Só a conexão da CLI de suporte (serviço `support`, papel portaria_maint): SUPPORT_DATABASE_URL é obrigatória. */
+export function loadSupportConfig(
+  env: Record<string, string | undefined>,
+  readFile: ReadFile = (p) => readFileSync(p, 'utf8'),
+): { supportDatabaseUrl: string } {
+  const problems: string[] = [];
+  const url = resolveDbUrl('SUPPORT_DATABASE_URL', 'SUPPORT_DATABASE_PASSWORD_FILE', env, readFile, problems, true);
+  if (problems.length > 0 || url === null) throw new ConfigError(problems);
+  return { supportDatabaseUrl: url };
+}
+
 function resolveDbUrl(
   urlVar: string,
   fileVar: string,
