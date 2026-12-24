@@ -33,7 +33,7 @@ export function createPgDb(connectionString: string, opts: PgOptions = {}): Db {
     ...(opts.queryTimeoutMs ? { query_timeout: opts.queryTimeoutMs } : {}),
   });
   // Erro em conexão ociosa não pode derrubar o processo (ex.: banco reiniciou). Loga só name/code.
-  pool.on('error', (err: Error & { code?: string }) => opts.onError?.(`erro no pool: ${err.name}${err.code ? ` ${err.code}` : ''}`));
+  pool.on('error', (err: Error & { code?: string }) => opts.onError?.(`erro no pool: ${err.code ?? 'sem_codigo'}`));
   return {
     ...wrap(pool),
     async transaction(fn) {

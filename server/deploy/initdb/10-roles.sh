@@ -11,9 +11,11 @@ read_secret() {
 owner_pw=$(read_secret owner_password)
 app_pw=$(read_secret app_password)
 backup_pw=$(read_secret backup_password)
+maint_pw=$(read_secret maint_password)
 
 psql -v ON_ERROR_STOP=1 \
   -v owner_pw="$owner_pw" \
   -v app_pw="$app_pw" \
   -v backup_pw="$backup_pw" \
+  -v maint_pw="$maint_pw" \
   --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f /roles.sql

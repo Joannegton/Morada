@@ -46,7 +46,7 @@ Legado, até a remoção: `src/crypto/` (Web Crypto; não importa `db/` nem `ui/
 - Banco (S2, S13): RLS `ENABLE` + `FORCE` em toda tabela com `condo_id`; `withCondo` é a única via de consulta (`db.query` proibido fora de `db/`, com teste); FKs compostas `(condo_id, id)`; `portaria_app` sem leitura de `sessions` nem de `password_hash`; funções `auth_*` `SECURITY DEFINER` com `search_path` fixo e `EXECUTE` só para `portaria_app`; o segredo do `portaria_maint` nunca no contêiner `api`; SQL sempre parametrizado e `LIKE` escapando `%`, `_` e `\`.
 - Sessão (S3, S14): inatividade e limite de 12 h aplicados no servidor; GET não renova, só gravações e `POST /auth/activity`; token novo no login e na troca de senha (que apaga as outras); máximo de 5 sessões; condomínio suspenso dá 403; mudar papel, desativar e redefinir derrubam as sessões.
 - Login (S4, S5): bloqueio por (conta, prefixo de IP) antes do scrypt; usuário inexistente pelo mesmo caminho; fila de scrypt com teto e 503; `TRUST_PROXY` obrigatório em produção.
-- Senha provisória (S7): sorteada pelo servidor, mostrada uma vez, válida por 72 h; `must_change_password` aplicado no servidor (403); nunca em log nem na saída da CLI.
+- Senha provisória (S7): sorteada pelo servidor, mostrada uma vez, válida por 72 h; `must_change_password` aplicado no servidor (403); nunca em log, auditoria nem na saída de erro da CLI; só uma vez no stdout de quem roda.
 - Logs (S9): de erro só `err.code`.
 - CLI de suporte (S6): todo comando, inclusive de leitura, exige `--por` e grava `audit_log` encadeado; `exportar` só para stdout ou `age`.
 - Entradas validadas no servidor com o domínio (etiqueta, `cleanText`, teto de JSON). PNG da assinatura com IHDR conferido, CSP `sandbox`, e o porteiro vê só as próprias retiradas (S12).

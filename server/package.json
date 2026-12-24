@@ -3,13 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "API de sincronização (blobs cifrados) da Portaria Encomendas",
+  "description": "API do servidor central (Postgres, login e permissões) da Portaria Encomendas",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "start": "node src/index.ts",
     "migrate": "node src/migrate-cli.ts",
+    "support": "node src/cli/main.ts",
+    "bench:scrypt": "node src/bench-scrypt.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/**/*.test.ts\""
   },

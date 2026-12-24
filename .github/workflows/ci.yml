@@ -34,7 +34,7 @@ jobs:
 
   servidor:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: server
@@ -56,6 +56,10 @@ jobs:
       # Papéis reais (deploy/roles.sql): o dono roda as migrations; o portaria_app é testado sem DDL.
       TEST_DATABASE_URL: postgres://portaria_owner:ownerpw-ci-123456@localhost:5432/test
       TEST_APP_DATABASE_URL: postgres://portaria_app:apppw-ci-1234567@localhost:5432/test
+      TEST_MAINT_DATABASE_URL: postgres://portaria_maint:maintpw-ci-123456@localhost:5432/test
+      # Teste de restauração (S19): superusuário para criar bancos novos e o papel do backup (pg_dump real).
+      TEST_ADMIN_DATABASE_URL: postgres://test:test@localhost:5432/test
+      TEST_BACKUP_DATABASE_URL: postgres://portaria_backup:backuppw-ci-123456@localhost:5432/test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,13 +69,51 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      # No CI os testes de backup/restore, do age real e do shellcheck FALHAM se a ferramenta faltar (CI=true não pula).
+      # O runner traz pg_dump 16; o servidor é 17, então instala o cliente 17 do repositório oficial do PostgreSQL (PGDG).
+      - name: Instalar age, cliente do Postgres 17 e shellcheck
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age shellcheck curl ca-certificates gnupg openssh-client
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          age --version
+          # /usr/bin/pg_dump é o pg_wrapper, que escolhe a versão do cluster padrão do runner (16): use o 17 direto.
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/17/bin/pg_dump --version | grep -q ' 17\.'
+          /usr/lib/postgresql/17/bin/pg_restore --version | grep -q ' 17\.'
+          shellcheck --version
       - name: Criar papéis do Postgres
         run: >-
           PGPASSWORD=test psql -h localhost -U test -d test -v ON_ERROR_STOP=1
-          -v owner_pw=ownerpw-ci-123456 -v app_pw=apppw-ci-1234567 -v backup_pw=backuppw-ci-123456 -f deploy/roles.sql
+          -v owner_pw=ownerpw-ci-123456 -v app_pw=apppw-ci-1234567 -v backup_pw=backuppw-ci-123456 -v maint_pw=maintpw-ci-123456 -f deploy/roles.sql
       - run: npm test
       - name: Validar o compose (segredos de mentira)
+        env:
+          APP_ORIGIN: https://portaria.example
         run: sh deploy/gerar-segredos.sh && docker compose -f deploy/docker-compose.yml config -q
-      - name: Smoke do docker build
+      - name: Smoke do docker build (servidor)
         run: docker build -f server/Dockerfile -t portaria-server-smoke .
+        working-directory: .
+      # S22: a imagem de produção não tem dev-server, PGlite nem testes.
+      - name: Imagem do servidor sem dev-server, PGlite nem testes
+        run: docker run --rm --entrypoint sh portaria-server-smoke -c 'test ! -e src/dev-server.ts && test ! -e tests && test ! -d node_modules/@electric-sql'
+        working-directory: .
+      - name: Smoke do docker build (app + Caddy) e validação do Caddyfile
+        run: |
+          docker build -f server/deploy/caddy/Dockerfile -t portaria-caddy-smoke .
+          docker run --rm --entrypoint sh portaria-caddy-smoke -c 'test -s /srv/index.html && test -s /srv/sw.js && test ! -e /srv/_headers && ! command -v node'
+          docker run --rm -e SITE_ADDRESS=localhost -v "$PWD/server/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" portaria-caddy-smoke caddy validate --config /etc/caddy/Caddyfile
+        working-directory: .
+      - name: Smoke do docker build (backup com age e offsite)
+        run: |
+          docker build -t portaria-backup-smoke server/deploy/backup
+          docker run --rm --entrypoint age portaria-backup-smoke --version
+          docker run --rm --entrypoint pg_dump portaria-backup-smoke --version | grep -q ' 17\.'
+          docker run --rm --entrypoint ssh-keygen portaria-backup-smoke -? 2>&1 | grep -qi usage
+          docker build -t portaria-offsite-smoke server/deploy/offsite
         working-directory: .

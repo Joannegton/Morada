@@ -1,7 +1,7 @@
-# Entrega no servidor caseiro (ID-027 + ID-041). Guia completo: ../README.md ("Operação").
-# Uso: sh gerar-segredos.sh && cp env.example .env && docker compose up -d --build
+# Deploy na VPS (ID-085). Guia completo: ../../docs/deploy-vps.md.
+# Uso: sh gerar-segredos.sh && cp env.example .env && (age-recipients.txt com 2 chaves públicas) && docker compose up -d --build
 #
-# Só o Caddy publica porta (80 e 443). A API, o banco e o listener administrativo (ADMIN_PORT) não são publicados.
+# Só o Caddy publica porta (80 e 443). A API e o banco não são publicados.
 # Todas as imagens estão fixadas por digest (para atualizar, veja "Atualização das imagens" no README do servidor).
 services:
   db:
@@ -13,7 +13,7 @@ services:
       POSTGRES_USER: postgres_admin
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: portaria
-    secrets: [postgres_password, owner_password, app_password, backup_password]
+    secrets: [postgres_password, owner_password, app_password, backup_password, maint_password]
     # Sem IP, sem SQL e sem tempo de consulta nos logs (2.7): a conexão só vem da rede interna do compose, e mesmo assim
     # nada de endereço, comando ou parâmetro vai para o log. WAL arquivado desligado (cópias residuais, 2.7).
     command:
@@ -66,9 +66,11 @@ services:
 
   # Execução única: aplica as migrations com o dono do schema e sai. Só ele tem a credencial do dono.
   api-migrate:
+    # Mesma imagem da `api` (build idêntico: o Compose constrói uma vez só).
     build:
       context: ../..
       dockerfile: server/Dockerfile
+    image: portaria-server:local
     restart: "no"
     command: ["node", "src/migrate-cli.ts"]
     depends_on:
@@ -93,10 +95,42 @@ services:
     mem_limit: 256m
     pids_limit: 100
 
+  # CLI de suporte e expurgo (S2, S6, S7): `docker compose run --rm support <comando> --por "<operador>"`. Só no profile
+  # `support` (não sobe com `up`). Único serviço, além do `db`, com o segredo do portaria_maint (BYPASSRLS): a `api` não o tem.
+  # Só a rede backend (sem `proxy`, sem saída). A senha provisória vai ao terminal de quem roda: sem log do Docker.
+  support:
+    profiles: [support]
+    # Mesma imagem da `api` (construída por `docker compose build api` ou `up --build`); sem build próprio.
+    image: portaria-server:local
+    restart: "no"
+    entrypoint: ["node", "src/cli/main.ts"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+    secrets: [maint_password]
+    environment:
+      SUPPORT_DATABASE_URL: postgres://portaria_maint@db:5432/portaria
+      SUPPORT_DATABASE_PASSWORD_FILE: /run/secrets/maint_password
+      # Usuário do host que rodou (ex.: SUPPORT_OPERATOR=$(id -un)): vai para meta.ssh da auditoria. O --por é só declarado.
+      SUPPORT_OPERATOR: ${SUPPORT_OPERATOR:-}
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: none
+    mem_limit: 256m
+    pids_limit: 100
+
   api:
     build:
       context: ../..
       dockerfile: server/Dockerfile
+    # O `support` usa esta mesma imagem (sem build próprio): o que roda na CLI é o que a API roda.
+    image: portaria-server:local
     restart: unless-stopped
     depends_on:
       db:
@@ -112,23 +146,17 @@ services:
       DATABASE_URL: postgres://portaria_app@db:5432/portaria
       DATABASE_PASSWORD_FILE: /run/secrets/app_password
       PORT: "8080"
-      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      # Mesma origem do app (sem CORS): o CSRF exige Origin igual a esta (S8). Obrigatória.
+      APP_ORIGIN: ${APP_ORIGIN:?defina APP_ORIGIN no .env (https://seu.dominio)}
+      # S11: grava o IP dos logins no access_log. Desligado até a confirmação jurídica (Marco Civil, art. 15).
+      ACCESS_LOG: ${ACCESS_LOG:-off}
       # O Caddy é a única entrada: o IP do cliente vem do último item do X-Forwarded-For, e só se o socket for da rede proxy.
+      # Obrigatório com APP_ORIGIN https (a API não sobe sem ele, S4).
       TRUST_PROXY: ${TRUST_PROXY-caddy}
       TRUST_PROXY_FROM: ${TRUST_PROXY_FROM:-172.29.41.0/24}
-      JOURNAL_DIR: /journal
-      # Listener administrativo (CLI `reset-recovery`): só 127.0.0.1 dentro do container, NÃO publicado em "ports".
-      # O segredo é gerado a cada subida e fica em ADMIN_SECRET_PATH (tmpfs, 0600), fora do volume do diário.
-      # A API é instância única (escritor único do diário): não escale. A garantia é o advisory lock (writer-lock.ts),
-      # não a porta fechada.
-      ADMIN_PORT: "8788"
-      ADMIN_SECRET_PATH: /tmp/portaria-admin.secret
     read_only: true
     tmpfs:
       - /tmp
-    volumes:
-      # Diário de segurança: fora do volume do Postgres e fora dos dumps (4.2).
-      - journal:/journal
     cap_drop:
       - ALL
     security_opt: ["no-new-privileges:true"]
@@ -147,8 +175,10 @@ services:
       start_period: 10s
 
   caddy:
+    # Serve o app (dist/ embutido na imagem) e encaminha /api/* e /healthz para a api. Contexto: a raiz do repositório.
     build:
-      context: ./caddy
+      context: ../..
+      dockerfile: server/deploy/caddy/Dockerfile
     image: portaria-caddy:local
     restart: unless-stopped
     depends_on:
@@ -170,7 +200,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-    # Usuário comum (uid 1001, próprio: não é o dono de secrets/, backups/ nem do diário; ver caddy/Dockerfile): sem capabilities; as portas baixas vêm do sysctl.
+    # Usuário comum (uid 1001, próprio: não é o dono de secrets/ nem de backups/; ver caddy/Dockerfile): sem capabilities; as portas baixas vêm do sysctl.
     sysctls:
       net.ipv4.ip_unprivileged_port_start: 0
     cap_drop:
@@ -184,27 +214,28 @@ services:
     mem_limit: 256m
     pids_limit: 200
 
-  # Dump diário (pg_dump -Fc) com rotação de 7 diários + 4 semanais, e cópia do diário ao lado de cada dump.
-  # Só lê: papel portaria_backup (só SELECT no schema public). Sem internet (só a rede backend).
+  # Dump diário (pg_dump -Fc | age) com rotação de 7 diários + 4 semanais (S19). Sai cifrado por pipe: nunca há dump em claro
+  # em disco. Só lê: papel portaria_backup (só SELECT no schema public). Sem internet (só a rede backend).
+  # Só as chaves PÚBLICAS do age (age-recipients.txt, 2 ou mais) ficam na VPS; a privada é usada só no restore.sh.
   backup:
     build:
       context: ./backup
     image: portaria-backup:local
     restart: unless-stopped
-    # Mesmo uid do `node` da API: é o dono do diário (diretório 0700, arquivo 0600) e precisa lê-lo. O diretório
-    # BACKUP_DIR no host precisa ser desse uid, com modo 0700 (gerar-segredos.sh cria).
+    # uid 1000 (o mesmo do `node` da API). O diretório BACKUP_DIR no host precisa ser desse uid, com modo 0700 (gerar-segredos.sh cria).
     user: "1000:1000"
     depends_on:
       db:
         condition: service_healthy
     networks: [backend]
-    secrets: [backup_password]
+    secrets: [backup_password, backup_sign_key]
+    # init: reaproveita o processo-filho encerrado (o loop do sh roda pg_dump, age e ssh-keygen).
+    init: true
     environment:
       BACKUP_HOUR: ${BACKUP_HOUR:-3}
     volumes:
       - ${BACKUP_DIR:-./backups}:/backups
-      # Só leitura: o backup nunca escreve no diário (só a API escreve).
-      - journal:/journal:ro
+      - ${AGE_RECIPIENTS_FILE:-./age-recipients.txt}:/age-recipients.txt:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -227,23 +258,21 @@ services:
       # Docker Engine 25+: checa a cada 10 s durante o start_period (o `up --wait` não espera a primeira hora).
       start_interval: 10s
 
-  # Opcional (profile "offsite"): copia o diário de hora em hora para outra máquina (rsync por SSH, chave restrita).
-  # Sem acesso ao banco, sem segredo do banco: só o diário (somente leitura) e a chave SSH.
-  # Ligar: JOURNAL_RSYNC_TARGET no .env e `docker compose --profile offsite up -d --build`.
-  journal-offsite:
-    profiles: ["offsite"]
+  # Cópia externa opcional (profile `offsite`): `docker compose --profile offsite up -d --build offsite`. Só envia os arquivos
+  # já cifrados por rsync/ssh; não tem acesso ao banco nem à chave privada. Única parte do backup com saída para a internet.
+  offsite:
+    profiles: [offsite]
     build:
-      context: ./backup
-    image: portaria-backup:local
-    command: ["backup.sh", "offsite-loop"]
+      context: ./offsite
+    image: portaria-offsite:local
     restart: unless-stopped
     user: "1000:1000"
     networks: [edge]
     secrets: [backup_ssh_key, backup_known_hosts]
     environment:
-      JOURNAL_RSYNC_TARGET: ${JOURNAL_RSYNC_TARGET:-}
+      BACKUP_OFFSITE_TARGET: ${BACKUP_OFFSITE_TARGET:-}
     volumes:
-      - journal:/journal:ro
+      - ${BACKUP_DIR:-./backups}:/backups:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -268,7 +297,7 @@ networks:
     ipam:
       config:
         - subnet: 172.29.41.0/24
-  # Única com saída para a internet e portas publicadas (só o Caddy e, se ligado, o journal-offsite).
+  # Única com saída para a internet e portas publicadas (só o Caddy).
   edge: {}
 
 secrets:
@@ -280,7 +309,14 @@ secrets:
     file: ./secrets/app_password
   backup_password:
     file: ./secrets/backup_password
-  # Opcionais: arquivos vazios por padrão (gerar-segredos.sh cria). Só o profile "offsite" os usa.
+  # Só o `db` (initdb) e o contêiner `support` (CLI de suporte). Nunca o `api` (S2).
+  maint_password:
+    file: ./secrets/maint_password
+  # Só o `offsite` (opcional). Arquivos vazios por padrão (gerar-segredos.sh).
+  # Chave de ASSINATURA dos .sha256 (ssh-keygen -Y sign), só no `backup`. A pública de verificação (secrets/backup_sign_key.pub) vai
+  # para FORA da VPS e da cópia externa (veja docs/deploy-vps.md).
+  backup_sign_key:
+    file: ./secrets/backup_sign_key
   backup_ssh_key:
     file: ./secrets/backup_ssh_key
   backup_known_hosts:
@@ -288,7 +324,5 @@ secrets:
 
 volumes:
   pgdata:
-  # Diário de segurança: volume próprio, fora do pgdata e dos dumps. Montado com escrita só na api.
-  journal:
   caddy_data:
   caddy_config:
