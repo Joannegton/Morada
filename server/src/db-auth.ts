@@ -8,13 +8,10 @@ export async function condoName(q: Queryable, condoId: string): Promise<string |
   return r.rows[0]?.name ?? null;
 }
 
-/** Grava o hash novo e encerra o regime de senha provisória. Falso se a conta não existe neste condomínio. */
+/** Grava o hash novo e encerra o regime de senha provisória (auth_set_password: a API não tem UPDATE em password_hash). Falso se a conta não existe neste condomínio. */
 export async function setPassword(q: Queryable, userId: string, passwordHash: string): Promise<boolean> {
-  const r = await q.query<{ id: string }>(
-    'UPDATE users SET password_hash = $2, must_change_password = false, temp_password_expires_at = NULL WHERE id = $1 RETURNING id',
-    [userId, passwordHash],
-  );
-  return r.rows.length > 0;
+  const r = await q.query<{ ok: boolean }>('SELECT auth_set_password($1, $2, NULL::int) AS ok', [userId, passwordHash]);
+  return r.rows[0]?.ok === true;
 }
 
 /**

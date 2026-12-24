@@ -100,7 +100,7 @@ function retryAfterOf(res: Response): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export async function request<T>(method: 'GET' | 'POST', path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+export async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
   if (opts.body !== undefined) {

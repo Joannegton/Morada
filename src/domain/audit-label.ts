@@ -1,0 +1,46 @@
+/** Texto curto, em português, de cada ação da auditoria (a tela mostra "quem fez o quê com quem"). */
+const LABELS: Record<string, string> = {
+  'usuario-criado': 'criou a conta de',
+  'usuario-renomeado': 'mudou o nome de',
+  'papel-alterado': 'mudou o papel de',
+  'senha-redefinida': 'redefiniu a senha de',
+  'usuario-desativado': 'desativou',
+  'usuario-reativado': 'reativou',
+  'senha-trocada': 'trocou a própria senha',
+  'primeiro-acesso': 'entrou pela primeira vez com a senha provisória',
+  'login-ataque': 'Muitas tentativas de entrar numa conta',
+  'condo-criar': 'criou o condomínio',
+  'sindico-criar': 'criou o síndico',
+  'sindico-trocar': 'trocou o síndico',
+  'sindico-substituir': 'substituiu o síndico',
+  'sessoes-derrubar': 'encerrou as sessões de',
+  'condo-suspender': 'suspendeu o condomínio',
+  'condo-reativar': 'reativou o condomínio',
+  'senha-redefinir': 'redefiniu a senha de',
+  'usuario-desbloquear': 'desbloqueou a conta de',
+  leitura: 'consultou dados',
+  'expurgo-auditoria': 'apagou linhas antigas da auditoria',
+};
+
+/** Ações com prefixo (pedidos de titular e confirmações do suporte) e o texto genérico: nunca mostra o código cru. */
+function labelByPrefix(action: string): string {
+  if (action.startsWith('titular-')) return 'atendeu um pedido de titular de dados sobre';
+  if (action.startsWith('confirmacao-')) return 'confirmou uma operação do suporte sobre';
+  if (action === 'recusado') return 'teve um comando recusado';
+  return 'fez uma operação';
+}
+
+export interface AuditLike {
+  actorKind: 'usuario' | 'suporte' | 'sistema';
+  actor: string | null;
+  action: string;
+  target: string | null;
+}
+
+/** Uma linha legível: "Maria criou a conta de João", "Suporte (op) redefiniu a senha de João", "Sistema: …". */
+export function auditSentence(e: AuditLike): string {
+  const what = LABELS[e.action] ?? labelByPrefix(e.action);
+  const who = e.actorKind === 'suporte' ? `Suporte${e.actor ? ` (${e.actor})` : ''}` : e.actorKind === 'sistema' ? 'Sistema' : (e.actor ?? 'Alguém');
+  if (e.action === 'login-ataque') return e.target ? `${what}: ${e.target}.` : `${what}.`;
+  return e.target ? `${who} ${what} ${e.target}.` : `${who} ${what}.`;
+}
