@@ -92,7 +92,7 @@ export function Aptos() {
         <p>
           <strong data-testid="aptos-total">{count === null ? 'Carregando…' : count > 0 ? `${count} aptos na lista` : 'Sem lista'}</strong>
         </p>
-        <textarea rows={8} aria-label="Lista de apartamentos" value={text} maxLength={MAX_UNIT_LIST_TEXT} onInput={(e) => setText(e.currentTarget.value)} autoComplete="off" spellcheck={false} />
+        <textarea rows={8} aria-label="Lista de apartamentos" disabled={count === null} value={text} maxLength={MAX_UNIT_LIST_TEXT} onInput={(e) => setText(e.currentTarget.value)} autoComplete="off" spellcheck={false} />
         {leavingOnSave > 0 && (
           <p class="warning" role="status" data-testid="aptos-telefones-saem">
             Atenção: {leavingOnSave} telefone(s) de aptos que saem da lista serão apagados ao salvar.
