@@ -47,8 +47,8 @@ export const saveSettings = async (s: { retentionDays: number; autoLockMinutes: 
 export const listUnits = async (): Promise<UnitItem[]> => payloadOf(await request<{ units: UnitItem[] }>('GET', '/units')).units;
 
 /** Troca a lista inteira. Lista vazia desliga a exigência. */
-export const replaceUnits = async (keys: string[]): Promise<{ count: number; added: number; removed: number; contactsRemoved: number }> =>
-  payloadOf(await request<{ count: number; added: number; removed: number; contactsRemoved: number; ignoredCount: number }>('PUT', '/units', { body: { keys } }));
+export const replaceUnits = async (keys: string[]): Promise<{ count: number; added: number; removed: number; contactsRemoved: number; residentsDeactivated: number }> =>
+  payloadOf(await request<{ count: number; added: number; removed: number; contactsRemoved: number; residentsDeactivated: number; ignoredCount: number }>('PUT', '/units', { body: { keys } }));
 
 export const listContacts = async (): Promise<Contact[]> => payloadOf(await request<{ contacts: Contact[] }>('GET', '/contacts')).contacts;
 

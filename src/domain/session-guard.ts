@@ -7,6 +7,14 @@ export const ACTIVITY_INTERVAL_MS = 30_000;
 /** Pendentes: atualiza a cada 30 s com a tela visível. */
 export const POLL_INTERVAL_MS = 30_000;
 
+/**
+ * A sessão da equipe cai ao ficar mais de 60 s oculta e no fechamento da página (S21). A do morador não (D1): dura 90 dias, com
+ * 30 de inatividade, e continua ao fechar o app. Só o morador fica de fora.
+ */
+export function usesBackgroundGuard(role: string): boolean {
+  return role !== 'morador';
+}
+
 /** Ficou oculto por MAIS que a tolerância (ou o relógio voltou no tempo)? */
 export function shouldEndAfterBackground(hiddenAt: number | null, now: number): boolean {
   if (hiddenAt === null) return false;
@@ -49,6 +57,6 @@ export const SESSION_ENDED_TEXT = 'Sua sessão acabou. Entre de novo.';
  * Um 401 chegou (de uma leitura já em curso, por exemplo). Devolve o aviso da entrada, ou `null` para MANTER a fase:
  * quem já está na entrada (com o aviso de "mais de 1 minuto", por exemplo), ainda carregando ou sem rede não perde a tela.
  */
-export function unauthorizedNotice(phase: 'loading' | 'offline' | 'stuck' | 'entry' | 'new-password' | 'ready'): string | null {
+export function unauthorizedNotice(phase: 'loading' | 'offline' | 'stuck' | 'entry' | 'redeem' | 'new-password' | 'ready'): string | null {
   return phase === 'ready' || phase === 'new-password' ? SESSION_ENDED_TEXT : null;
 }

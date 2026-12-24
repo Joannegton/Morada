@@ -36,6 +36,10 @@ export interface ApiEnvOptions {
   resetPerHour?: number;
   createPerCondoHour?: number;
   resetPerCondoHour?: number;
+  invitePerHour?: number;
+  invitePerCondoHour?: number;
+  redeemPerWindow?: number;
+  redeemPerHour?: number;
   extraRoutes?: readonly RouteDef[];
   condoLimits?: CondoLimits;
 }
@@ -139,6 +143,10 @@ export async function makeApi(opts: ApiEnvOptions = {}) {
     ...(opts.resetPerHour !== undefined ? { resetPerHour: opts.resetPerHour } : {}),
     ...(opts.createPerCondoHour !== undefined ? { createPerCondoHour: opts.createPerCondoHour } : {}),
     ...(opts.resetPerCondoHour !== undefined ? { resetPerCondoHour: opts.resetPerCondoHour } : {}),
+    ...(opts.invitePerHour !== undefined ? { invitePerHour: opts.invitePerHour } : {}),
+    ...(opts.invitePerCondoHour !== undefined ? { invitePerCondoHour: opts.invitePerCondoHour } : {}),
+    ...(opts.redeemPerWindow !== undefined ? { redeemPerWindow: opts.redeemPerWindow } : {}),
+    ...(opts.redeemPerHour !== undefined ? { redeemPerHour: opts.redeemPerHour } : {}),
     extraRoutes: [...routeDefs, ...(opts.extraRoutes ?? [])],
     ...(opts.condoLimits ? { condoLimits: opts.condoLimits } : {}),
   };

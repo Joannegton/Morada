@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { errorText } from '../../api/client';
 import { listContacts, listUnits, replaceUnits, type Contact, type UnitItem } from '../../api/condo';
+import { listResidents, type Resident } from '../../api/residents';
 import { unitKey } from '../../domain/packages';
 import { MAX_UNIT_LIST_TEXT, parseUnitList, type ParsedUnitList } from '../../domain/unit-list';
 import { AsyncButton, useNotify } from '../kit';
@@ -16,6 +17,7 @@ export function Aptos() {
   const [count, setCount] = useState<number | null>(null);
   const [units, setUnits] = useState<UnitItem[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [residents, setResidents] = useState<Resident[]>([]);
   const [text, setText] = useState('');
   const [result, setResult] = useState<ParsedUnitList | null>(null);
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -23,11 +25,12 @@ export function Aptos() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([listUnits(), listContacts()]).then(
-      ([list, phones]) => {
+    Promise.all([listUnits(), listContacts(), listResidents()]).then(
+      ([list, phones, res]) => {
         if (!alive) return;
         setUnits(list);
         setContacts(phones);
+        setResidents(res.residents);
         setCount(list.length);
         setText(list.map(toLine).join('\n'));
       },
@@ -44,6 +47,12 @@ export function Aptos() {
     const leaving = new Set(units.filter((u) => !keep.has(unitKey(u.block, u.unit))).map((u) => unitKey(u.block, u.unit)));
     return contacts.filter((c) => leaving.has(unitKey(c.block, c.unit))).length;
   };
+  /** Moradores de aptos que saem da lista (a mudança do apto os desativa ao salvar). */
+  const residentsLeaving = (keep: ReadonlySet<string> | null): number => {
+    if (!keep) return 0;
+    const leaving = new Set(units.filter((u) => !keep.has(unitKey(u.block, u.unit))).map((u) => unitKey(u.block, u.unit)));
+    return residents.filter((r) => leaving.has(unitKey(r.block, r.unit))).length;
+  };
   let typed: Set<string> | null = null;
   try {
     typed = new Set(parseUnitList(text).keys);
@@ -51,6 +60,7 @@ export function Aptos() {
     typed = null;
   }
   const leavingOnSave = typed && typed.size > 0 ? phonesLeaving(typed) : 0;
+  const residentsOnSave = typed && typed.size > 0 ? residentsLeaving(typed) : 0;
   const leavingOnClear = phonesLeaving(new Set());
 
   const save = async () => {
@@ -61,11 +71,13 @@ export function Aptos() {
       return;
     }
     const r = await replaceUnits(parsed.keys);
-    const [list, phones] = await Promise.all([listUnits(), listContacts()]);
+    const [list, phones, res] = await Promise.all([listUnits(), listContacts(), listResidents()]);
     setUnits(list);
     setContacts(phones);
+    setResidents(res.residents);
     setCount(r.count);
-    notify(r.contactsRemoved > 0 ? `${r.count} aptos na lista. ${r.contactsRemoved} telefone(s) apagado(s).` : `${r.count} aptos na lista.`);
+    const extra = [r.contactsRemoved > 0 ? `${r.contactsRemoved} telefone(s) apagado(s).` : '', r.residentsDeactivated > 0 ? `${r.residentsDeactivated} morador(es) desativado(s).` : ''].filter(Boolean).join(' ');
+    notify(extra ? `${r.count} aptos na lista. ${extra}` : `${r.count} aptos na lista.`);
   };
 
   const clear = async () => {
@@ -96,6 +108,11 @@ export function Aptos() {
         {leavingOnSave > 0 && (
           <p class="warning" role="status" data-testid="aptos-telefones-saem">
             Atenção: {leavingOnSave} telefone(s) de aptos que saem da lista serão apagados ao salvar.
+          </p>
+        )}
+        {residentsOnSave > 0 && (
+          <p class="warning" role="status" data-testid="aptos-moradores-saem">
+            Atenção: {residentsOnSave} morador(es) de aptos que saem da lista perdem o acesso ao salvar.
           </p>
         )}
         <AsyncButton class="btn btn--primary" onClick={save} disabled={!text.trim() || count === null}>

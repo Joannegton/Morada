@@ -23,4 +23,5 @@ export const RESET_PUBLIC = `
   DROP FUNCTION IF EXISTS auth_hidden(bytea);
   DROP FUNCTION IF EXISTS auth_logout(bytea);
   DROP FUNCTION IF EXISTS auth_set_password(uuid, text, int);
+  DROP FUNCTION IF EXISTS auth_invite_condo(bytea);
   DROP FUNCTION IF EXISTS auth_drop_sessions(uuid, bytea)`;

@@ -406,7 +406,7 @@ export const centralScenarios: Scenario[] = [
       );
       assert.deepEqual(
         r.rows.map((x) => x.proname).sort(),
-        ['auth_drop_sessions', 'auth_fail', 'auth_hidden', 'auth_lock_state', 'auth_login', 'auth_logout', 'auth_ok', 'auth_session', 'auth_set_password', 'auth_touch'],
+        ['auth_drop_sessions', 'auth_fail', 'auth_hidden', 'auth_invite_condo', 'auth_lock_state', 'auth_login', 'auth_logout', 'auth_ok', 'auth_session', 'auth_set_password', 'auth_touch'],
       );
       for (const f of r.rows) {
         assert.equal(f.prosecdef, true, f.proname);
@@ -466,7 +466,21 @@ export const centralScenarios: Scenario[] = [
       assert.ok((await central.auth.session(tok))!.last_seen_at.getTime() > antes);
 
       // Limite absoluto: no máximo 12 h; sessão vencida não volta nem é renovada.
-      await assert.rejects(central.auth.ok(u.id, sha(), new Date(Date.now() + 13 * 3_600_000), P), /check/);
+      await assert.rejects(central.auth.ok(u.id, sha(), new Date(Date.now() + 13 * 3_600_000), P), /sessao_longa_demais/);
+      // Morador: 90 dias no total (89 passa, 91 não) e 30 dias de inatividade; equipe continua em 12 h.
+      const m = await seedUser(env, a, 'morador');
+      await assert.rejects(central.auth.ok(m.id, sha(), new Date(Date.now() + 91 * 86_400_000), P), /sessao_longa_demais/);
+      const mt = sha();
+      await central.auth.ok(m.id, mt, new Date(Date.now() + 89 * 86_400_000), P);
+      assert.equal((await central.auth.session(mt))?.auto_lock_minutes, 30 * 24 * 60);
+      await withCondo(env.admin, a, (q) => q.query("UPDATE sessions SET last_seen_at = now() - interval '29 days' WHERE token_hash = $1", [mt]));
+      assert.equal(await central.auth.touch(mt), true);
+      await withCondo(env.admin, a, (q) => q.query("UPDATE sessions SET last_seen_at = now() - interval '30 days 1 second' WHERE token_hash = $1", [mt]));
+      assert.equal(await central.auth.touch(mt), false);
+      // Tela oculta: não derruba morador (auth_hidden não faz nada e hidden_expired fica falso).
+      await central.auth.hidden(mt);
+      await withCondo(env.admin, a, (q) => q.query("UPDATE sessions SET hidden_at = now() - interval '5 minutes' WHERE token_hash = $1", [mt]));
+      assert.equal((await central.auth.session(mt))?.hidden_expired, false);
       const old = sha();
       await central.auth.ok(u.id, old, new Date(Date.now() - 1000), P);
       assert.equal(await central.auth.session(old), null);

@@ -143,7 +143,7 @@ Regras que valem por trás dos códigos:
 
 ## Equipe e auditoria (PR 6)
 
-Rotas (todas com `action` no registro): `GET/POST /users`, `PATCH /users/:id`, `POST /users/:id/{reset-password,deactivate,activate}` e `GET /audit`. Só equipe (morador é do PR 10: essas rotas respondem 404 para ele).
+Rotas (todas com `action` no registro): `GET/POST /users`, `PATCH /users/:id`, `POST /users/:id/{reset-password,deactivate,activate}` e `GET /audit`. Só equipe (morador recebe 403 nelas; os moradores têm rotas próprias no PR 10).
 
 | Status | Código | Quando |
 |---|---|---|
@@ -159,6 +159,27 @@ Rotas (todas com `action` no registro): `GET/POST /users`, `PATCH /users/:id`, `
 - Promoção para subsíndico (nível de administração): a conta passa a exigir troca de senha (`must_change_password`, sem prazo), para que a senha antiga (8+) vire uma de 12+ antes de qualquer outra rota.
 - `password_hash` só muda por `auth_set_password` (migration 0014); a API não tem UPDATE direto na coluna.
 - `GET /audit` mostra só o `meta` que uma lista permite por ação; `ssh`, hashes de expurgo e ids anteriores não saem.
+
+## Área do morador (PR 10)
+
+Rotas (todas com `action` no registro e na matriz): `GET /residents`, `POST /residents/invites`, `POST /residents/invites/:id/revoke`, `POST /residents/:id/deactivate` e `POST /units/move-out` (administração, ação `convites-morador`); `POST /invites/redeem` (pública, `auth: none`) e `GET /me/packages` (só morador, ação `minhas-encomendas`). Para o morador, todas as demais rotas respondem 403; `/auth/*` vale como sempre. Migration 0016.
+
+- **Convite**: 16 bytes aleatórios em base64url (128 bits), só o sha256 no banco, 72 h (CHECK `expires_at <= created_at + 72 h`), uso único (CHECK: nunca usado e revogado juntos), com "usado por". O código aparece só na resposta `201` da criação; nenhuma consulta o devolve, nem log nem auditoria. Teto de 3 pendentes e 5 moradores ativos por apto. Com lista de aptos, o apto precisa constar. O link é `<app>#convite=<código>`: o fragmento não vai ao servidor e é apagado da barra de endereço (`history.replaceState`) ao abrir; o código fica só na memória da tela.
+- **Resgate**: limite de 10 tentativas por IP em 15 min e teto global de 300/h (S22), contados também para código inválido. Inválido, malformado, vencido, usado, revogado e condomínio suspenso dão a mesma resposta `410 convite_invalido` (`auth_invite_condo` só enxerga convite pendente). O morador escolhe o usuário (único na instalação; `409 usuario_indisponivel`, mensagem genérica) e a senha (`validatePasswordChange`, 8+). O convite é reconferido com `FOR UPDATE` e o apto é travado: resgate concorrente tem um só vencedor. Sem `must_change_password`: a senha já é dele.
+- **Sessão do morador**: 90 dias no total (`auth_ok` recusa mais que 12 h para a equipe e mais que 90 dias para o morador; o CHECK da tabela é o teto geral de 90 dias), 30 dias de inatividade (`auth_touch` e `auth_session`), cookie com `Max-Age` de 90 dias. A tela oculta não derruba o morador (`auth_hidden` não age e `hidden_expired` é sempre falso) e o cliente não faz logout ao fechar o app nem aplica o prazo de 60 s. Como GET não renova, o cliente chama `POST /auth/activity` ao abrir e a cada volta à tela. Máximo de 5 sessões, como na equipe.
+- **`/me/packages`**: condomínio, bloco e apto vêm da sessão; query e corpo são ignorados. Resposta pela projeção `unit-projection`: pendentes e baixadas dos últimos 60 dias (até 200), final do código (nunca inteiro), nome abreviado ("Ana S.") só depois da janela de 15 min e nunca em cancelada, id opaco (HMAC com chave sorteada a cada partida da API). Nunca saem quem retirou, assinatura, motivo, eventos, porteiro nem telefone.
+- **Administração**: `GET /residents` lista moradores ativos e convites pendentes. Revogar convite: 404 (inexistente ou de outro condomínio) ou 409 `convite_encerrado`. Desativar morador (`canManage`) derruba as sessões. "Mudança do apto" (`POST /units/move-out`) desativa os moradores, revoga os convites e derruba as sessões numa transação; tirar um apto da lista (`PUT /units`) faz o mesmo na mesma transação (D5). Criação de convite: 20/h por ator e 60/h por condomínio.
+- **Auditoria** (`meta` público): `convite-criado`, `convite-revogado`, `convite-usado`, `morador-desativado`, `mudanca-apto` (bloco, apto e contagens; nunca o código).
+- **Expurgo**: convites usados, revogados ou vencidos há mais de 30 dias saem no `expurgar`.
+
+| Status | Código | Quando |
+|---|---|---|
+| 409 | `convites_demais` | 3 convites pendentes no apto |
+| 409 | `apto_cheio` | 5 moradores ativos no apto (no resgate; o convite continua pendente) |
+| 409 | `convite_encerrado` | revogar convite já usado, revogado ou vencido |
+| 410 | `convite_invalido` | qualquer convite que não vale (resposta única) |
+| 422 | `fora_da_lista` | apto fora da lista do condomínio (criar convite) |
+| 429 | `muitas_tentativas` | limites de convite e de resgate (com `Retry-After`) |
 
 ## Requisitos de segurança S1–S23
 

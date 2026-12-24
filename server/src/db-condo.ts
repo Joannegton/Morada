@@ -7,6 +7,7 @@ import { UserError } from '../../shared/errors.ts';
 import type { Queryable } from './db.ts';
 import { appendAudit } from './db-central.ts';
 import { addEvent, assertInList, SELECT_PACKAGE, type Actor, type PackageRow } from './db-packages.ts';
+import { moveOutUnit } from './db-residents.ts';
 import { HttpError } from './http-error.ts';
 
 /**
@@ -72,7 +73,7 @@ export async function listUnits(q: Queryable, condoId: string): Promise<UnitItem
 }
 
 /** Troca a lista inteira (vazia = sem exigência). `keys` já normalizadas "BLOCO|APTO". Tudo ou nada. */
-export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, keys: readonly string[]): Promise<{ count: number; added: number; removed: number; contactsRemoved: number }> {
+export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, keys: readonly string[]): Promise<{ count: number; added: number; removed: number; contactsRemoved: number; residentsDeactivated: number }> {
   const items = keys.map((k) => {
     const bar = k.indexOf('|');
     return { block: normalizeBlock(k.slice(0, bar)), unit: normalizeUnit(k.slice(bar + 1)) };
@@ -81,11 +82,13 @@ export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, 
   const units = items.map((i) => i.unit);
   await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 410587))', [`${condoId}:aptos`]);
   // Os telefones dos aptos que saem da lista saem juntos, na mesma transação (minimização: sem apto na lista, sem telefone dele).
-  const del = await q.query<{ n: number; c: number }>(
+  const del = await q.query<{ n: number; c: number; gone_blocks: string[]; gone_units: string[] }>(
     `WITH keep AS (SELECT * FROM unnest($2::text[], $3::text[]) AS t(block, unit)),
           gone AS (DELETE FROM units u WHERE u.condo_id = $1 AND NOT EXISTS (SELECT 1 FROM keep k WHERE k.block = u.block AND k.unit = u.unit) RETURNING u.block, u.unit),
           cdel AS (DELETE FROM contacts c USING gone g WHERE c.condo_id = $1 AND c.block = g.block AND c.unit = g.unit RETURNING 1)
-     SELECT (SELECT count(*) FROM gone)::int AS n, (SELECT count(*) FROM cdel)::int AS c`,
+     SELECT (SELECT count(*) FROM gone)::int AS n, (SELECT count(*) FROM cdel)::int AS c,
+            (SELECT coalesce(array_agg(block ORDER BY block, unit), '{}') FROM gone) AS gone_blocks,
+            (SELECT coalesce(array_agg(unit ORDER BY block, unit), '{}') FROM gone) AS gone_units`,
     [condoId, blocks, units],
   );
   const ins = await q.query<{ n: number }>(
@@ -93,11 +96,19 @@ export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, 
      SELECT count(*)::int AS n FROM ins`,
     [condoId, blocks, units],
   );
+  // Apto que sai da lista = mudança do apto (D5): moradores, convites e sessões saem na mesma transação.
+  const goneBlocks = del.rows[0]?.gone_blocks ?? [];
+  const goneUnits = del.rows[0]?.gone_units ?? [];
+  // Lista vazia só desliga a exigência de lista: não é mudança de apto de ninguém.
+  let residentsDeactivated = 0;
+  if (items.length > 0) {
+    for (let i = 0; i < goneUnits.length; i++) residentsDeactivated += (await moveOutUnit(q, condoId, actor.userId, goneBlocks[i]!, goneUnits[i]!, false)).residents;
+  }
   const removed = del.rows[0]?.n ?? 0;
   const contactsRemoved = del.rows[0]?.c ?? 0;
   const added = ins.rows[0]?.n ?? 0;
   await appendAudit(q, condoId, { actorKind: 'usuario', actorUserId: actor.userId, action: 'lista-aptos-alterada', meta: { count: items.length, added, removed, contactsRemoved } });
-  return { count: items.length, added, removed, contactsRemoved };
+  return { count: items.length, added, removed, contactsRemoved, residentsDeactivated };
 }
 
 // ---------- telefones ----------
