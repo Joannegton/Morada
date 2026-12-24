@@ -38,6 +38,22 @@ describe('messageFor', () => {
 });
 
 describe('request', () => {
+  it('401 de pedido em voo durante a troca de senha não derruba a sessão nova; depois da troca, 401 vale', async () => {
+    const unauthorized = vi.fn();
+    setSessionHandlers({ unauthorized });
+    let release!: (r: Response) => void;
+    const slowActivity = new Promise<Response>((r) => (release = r));
+    fakeFetch(async (url) => (url.endsWith('/auth/activity') ? slowActivity : json(200, { ok: true })));
+    const act = request('POST', '/auth/activity').catch((e: unknown) => e);
+    await request('POST', '/auth/password', { body: { current: 'a', next: 'b' } });
+    release(json(401, { error: 'nao_autenticado' }));
+    expect(await act).toBeInstanceOf(ApiError);
+    expect(unauthorized).not.toHaveBeenCalled();
+    fakeFetch(async () => json(401, { error: 'nao_autenticado' }));
+    await request('GET', '/packages/pending').catch(() => {});
+    expect(unauthorized).toHaveBeenCalledTimes(1);
+  });
+
   it('200: JSON, mesma origem, credenciais e sem cache; corpo e ETag', async () => {
     fakeFetch(async () => json(200, { items: [] }, { ETag: '"a"' }));
     const r = await request<{ items: unknown[] }>('POST', '/x', { body: { a: 1 } });
