@@ -44,7 +44,7 @@ export async function authenticate(
   const { rows } = await ctx.db.query<DeviceRow>(
     `SELECT d.id, d.condo_id, d.token_hash, d.pending, d.revoked_reason, d.revoked_on::text AS revoked_on,
             c.epoch, c.rev::text AS head
-       FROM devices d JOIN condos c ON c.id = d.condo_id
+       FROM devices d JOIN sync_condos c ON c.id = d.condo_id
       WHERE d.token_hash = $1`,
     [hash],
   );

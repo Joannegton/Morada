@@ -84,7 +84,7 @@ test('jseq: em toda resposta autenticada, cresce a cada evento do diário', asyn
   const j0 = r0.json!.jseq as number;
   assert.equal(typeof j0, 'number');
   assert.equal(r0.headers.get('x-jseq'), String(j0));
-  const epoch = (await env.db.query<{ epoch: string }>('SELECT epoch FROM condos WHERE id = $1', [a.condoId])).rows[0]!.epoch;
+  const epoch = (await env.db.query<{ epoch: string }>('SELECT epoch FROM sync_condos WHERE id = $1', [a.condoId])).rows[0]!.epoch;
   assert.equal(r0.json!.epoch, epoch);
   assert.equal(r0.headers.get('x-epoch'), epoch);
   assert.equal(r0.json!.head, 0);

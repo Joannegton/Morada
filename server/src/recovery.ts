@@ -43,7 +43,7 @@ export function recoveryRoutes(authed: AuthedFn, journal: Journal, opts: { perHo
             await lockCondo(tx, auth.condoId);
             await assertActorActive(tx, auth.deviceId);
             const { rows } = await tx.query<{ recovery_auth_hash: Uint8Array | null; recovery_blob: Uint8Array | null; recovery_reset_device: string | null }>(
-              'SELECT recovery_auth_hash, recovery_blob, recovery_reset_device FROM condos WHERE id = $1',
+              'SELECT recovery_auth_hash, recovery_blob, recovery_reset_device FROM sync_condos WHERE id = $1',
               [auth.condoId],
             );
             const c = rows[0];
@@ -62,7 +62,7 @@ export function recoveryRoutes(authed: AuthedFn, journal: Journal, opts: { perHo
             }
             // Mesmo hash com outro blob: `recovery-set` seguido de `recovery-retired` do mesmo hash apagaria o código na reaplicação.
             if (sameHash) throw new HttpError(400, 'bad_request');
-            await tx.query('UPDATE condos SET recovery_auth_hash = $2, recovery_blob = $3, recovery_reset_device = NULL WHERE id = $1', [auth.condoId, authHash, blob]);
+            await tx.query('UPDATE sync_condos SET recovery_auth_hash = $2, recovery_blob = $3, recovery_reset_device = NULL WHERE id = $1', [auth.condoId, authHash, blob]);
             await invalidateRotationCodes(tx, auth.condoId); // código `rotation` pendente da CLI deixa de valer
             await tx.query(
               `INSERT INTO security_events (condo_id, type, via_recovery, actor_device) VALUES ($1, $2, false, $3)`,
@@ -94,12 +94,12 @@ export function recoveryRoutes(authed: AuthedFn, journal: Journal, opts: { perHo
         const hash = sha256(auth);
         // Limite por condomínio e evento `recovery-opened` na mesma transação (sob o lock do condomínio): sem diário.
         const c = await ctx.db.transaction(async (tx) => {
-          const first = await tx.query<{ id: string }>('SELECT id FROM condos WHERE recovery_auth_hash = $1', [hash]);
+          const first = await tx.query<{ id: string }>('SELECT id FROM sync_condos WHERE recovery_auth_hash = $1', [hash]);
           const condoId = first.rows[0]?.id;
           if (!condoId) throw new HttpError(404, 'not_found');
           await lockCondo(tx, condoId);
           const cur = await tx.query<{ id: string; epoch: string; key_id: Uint8Array; recovery_blob: Uint8Array }>(
-            'SELECT id, epoch, key_id, recovery_blob FROM condos WHERE id = $1 AND recovery_auth_hash = $2 AND recovery_blob IS NOT NULL',
+            'SELECT id, epoch, key_id, recovery_blob FROM sync_condos WHERE id = $1 AND recovery_auth_hash = $2 AND recovery_blob IS NOT NULL',
             [condoId, hash],
           );
           const row = cur.rows[0];
@@ -135,13 +135,13 @@ export function recoveryRoutes(authed: AuthedFn, journal: Journal, opts: { perHo
         if (safeEqual(hash, newHash)) throw new HttpError(400, 'bad_request');
         try {
           const out = await journaled(journal, ctx.db, async (tx, emit) => {
-            const first = await tx.query<{ id: string }>('SELECT id FROM condos WHERE recovery_auth_hash = $1', [hash]);
+            const first = await tx.query<{ id: string }>('SELECT id FROM sync_condos WHERE recovery_auth_hash = $1', [hash]);
             const condoId = first.rows[0]?.id;
             if (!condoId) {
               // Repetição de um claim cuja resposta se perdeu: o hash vigente é o de R′, com o mesmo blob, e o aparelho com
               // este token existe e não foi removido. Responde o mesmo sucesso, sem diário nem evento.
               const done = await tx.query<{ id: string; epoch: string; key_id: Uint8Array; device: string }>(
-                `SELECT c.id, c.epoch, c.key_id, d.id AS device FROM condos c JOIN devices d ON d.condo_id = c.id
+                `SELECT c.id, c.epoch, c.key_id, d.id AS device FROM sync_condos c JOIN devices d ON d.condo_id = c.id
                   WHERE c.recovery_auth_hash = $1 AND c.recovery_blob = $2 AND d.token_hash = $3 AND d.revoked_on IS NULL`,
                 [newHash, newBlob, tokenHash],
               );
@@ -152,13 +152,13 @@ export function recoveryRoutes(authed: AuthedFn, journal: Journal, opts: { perHo
             await lockCondo(tx, condoId);
             // Relê sob o lock: dois claims com o mesmo código, só o primeiro enxerga o hash.
             const cur = await tx.query<{ epoch: string; key_id: Uint8Array }>(
-              'SELECT epoch, key_id FROM condos WHERE id = $1 AND recovery_auth_hash = $2 AND recovery_blob IS NOT NULL',
+              'SELECT epoch, key_id FROM sync_condos WHERE id = $1 AND recovery_auth_hash = $2 AND recovery_blob IS NOT NULL',
               [condoId, hash],
             );
             const c = cur.rows[0];
             if (!c) throw new HttpError(404, 'not_found');
             const deviceId = await createDevice(tx, { condoId, tokenHash });
-            await tx.query('UPDATE condos SET recovery_auth_hash = $2, recovery_blob = $3, recovery_reset_device = NULL WHERE id = $1', [condoId, newHash, newBlob]);
+            await tx.query('UPDATE sync_condos SET recovery_auth_hash = $2, recovery_blob = $3, recovery_reset_device = NULL WHERE id = $1', [condoId, newHash, newBlob]);
             await invalidateRotationCodes(tx, condoId);
             await tx.query(
               `INSERT INTO security_events (condo_id, type, via_recovery, actor_device, target_device)
@@ -192,11 +192,11 @@ export function recoveryRoutes(authed: AuthedFn, journal: Journal, opts: { perHo
         if (!auth || !isUuid(deviceId)) throw new HttpError(400, 'bad_request');
         const hash = sha256(auth);
         await journaled(journal, ctx.db, async (tx, emit) => {
-          const first = await tx.query<{ id: string }>('SELECT id FROM condos WHERE recovery_auth_hash = $1', [hash]);
+          const first = await tx.query<{ id: string }>('SELECT id FROM sync_condos WHERE recovery_auth_hash = $1', [hash]);
           const condoId = first.rows[0]?.id;
           if (!condoId) throw new HttpError(404, 'not_found');
           await lockCondo(tx, condoId);
-          const still = await tx.query('SELECT 1 FROM condos WHERE id = $1 AND recovery_auth_hash = $2', [condoId, hash]);
+          const still = await tx.query('SELECT 1 FROM sync_condos WHERE id = $1 AND recovery_auth_hash = $2', [condoId, hash]);
           if (still.rows.length === 0) throw new HttpError(404, 'not_found');
           const d = await tx.query<{ id: string; token_hash: Uint8Array }>(
             'SELECT id, token_hash FROM devices WHERE id = $1 AND condo_id = $2 FOR UPDATE',

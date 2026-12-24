@@ -57,7 +57,7 @@ export function putRecovery(env: Env, a: Account, r: Recovery, currentAuth?: Buf
 }
 
 export async function keyIdOf(env: Env, condoId: string): Promise<Buffer> {
-  const { rows } = await env.db.query<{ key_id: Uint8Array }>('SELECT key_id FROM condos WHERE id = $1', [condoId]);
+  const { rows } = await env.db.query<{ key_id: Uint8Array }>('SELECT key_id FROM sync_condos WHERE id = $1', [condoId]);
   return Buffer.from(rows[0]!.key_id);
 }
 

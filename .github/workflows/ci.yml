@@ -56,6 +56,7 @@ jobs:
       # Papéis reais (deploy/roles.sql): o dono roda as migrations; o portaria_app é testado sem DDL.
       TEST_DATABASE_URL: postgres://portaria_owner:ownerpw-ci-123456@localhost:5432/test
       TEST_APP_DATABASE_URL: postgres://portaria_app:apppw-ci-1234567@localhost:5432/test
+      TEST_MAINT_DATABASE_URL: postgres://portaria_maint:maintpw-ci-123456@localhost:5432/test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -68,7 +69,7 @@ jobs:
       - name: Criar papéis do Postgres
         run: >-
           PGPASSWORD=test psql -h localhost -U test -d test -v ON_ERROR_STOP=1
-          -v owner_pw=ownerpw-ci-123456 -v app_pw=apppw-ci-1234567 -v backup_pw=backuppw-ci-123456 -f deploy/roles.sql
+          -v owner_pw=ownerpw-ci-123456 -v app_pw=apppw-ci-1234567 -v backup_pw=backuppw-ci-123456 -v maint_pw=maintpw-ci-123456 -f deploy/roles.sql
       - run: npm test
       - name: Validar o compose (segredos de mentira)
         run: sh deploy/gerar-segredos.sh && docker compose -f deploy/docker-compose.yml config -q

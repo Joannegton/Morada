@@ -13,7 +13,7 @@ services:
       POSTGRES_USER: postgres_admin
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: portaria
-    secrets: [postgres_password, owner_password, app_password, backup_password]
+    secrets: [postgres_password, owner_password, app_password, backup_password, maint_password]
     # Sem IP, sem SQL e sem tempo de consulta nos logs (2.7): a conexão só vem da rede interna do compose, e mesmo assim
     # nada de endereço, comando ou parâmetro vai para o log. WAL arquivado desligado (cópias residuais, 2.7).
     command:
@@ -280,6 +280,9 @@ secrets:
     file: ./secrets/app_password
   backup_password:
     file: ./secrets/backup_password
+  # Só o `db` (initdb) e, no PR 2c, o contêiner `support`. Nunca o `api` (S2).
+  maint_password:
+    file: ./secrets/maint_password
   # Opcionais: arquivos vazios por padrão (gerar-segredos.sh cria). Só o profile "offsite" os usa.
   backup_ssh_key:
     file: ./secrets/backup_ssh_key

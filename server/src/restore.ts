@@ -182,7 +182,7 @@ async function applyRevocations(tx: Queryable, condoId: string, plan: CondoPlan)
 }
 
 async function finishCondo(tx: Queryable, condoId: string): Promise<void> {
-  await tx.query('UPDATE condos SET epoch = gen_random_uuid() WHERE id = $1', [condoId]);
+  await tx.query('UPDATE sync_condos SET epoch = gen_random_uuid() WHERE id = $1', [condoId]);
   await tx.query(`INSERT INTO security_events (condo_id, type, via_recovery) VALUES ($1, 'restore-applied', false)`, [condoId]);
 }
 
@@ -193,7 +193,7 @@ async function applyFromJournal(db: Db, journal: Journal, condoId: string, plan:
     report.revoked = await applyRevocations(tx, condoId, plan);
     if (plan.recovery.length > 0) {
       const fin = finalRecovery(plan.recovery);
-      await tx.query('UPDATE condos SET recovery_auth_hash = $2, recovery_blob = $3, recovery_reset_device = NULL WHERE id = $1', [
+      await tx.query('UPDATE sync_condos SET recovery_auth_hash = $2, recovery_blob = $3, recovery_reset_device = NULL WHERE id = $1', [
         condoId,
         fin ? Buffer.from(fin.hash, 'hex') : null,
         fin ? fin.blob : null,
@@ -201,12 +201,12 @@ async function applyFromJournal(db: Db, journal: Journal, condoId: string, plan:
       report.recovery = fin ? 'set' : 'cleared';
     }
     if (plan.keyId) {
-      const cur = await tx.query<{ key_id: Uint8Array }>('SELECT key_id FROM condos WHERE id = $1', [condoId]);
+      const cur = await tx.query<{ key_id: Uint8Array }>('SELECT key_id FROM sync_condos WHERE id = $1', [condoId]);
       if (!safeEqual(toBuffer(cur.rows[0]!.key_id), plan.keyId.keyId)) {
         await wipeCondoData(tx, condoId); // records e pareamentos cifrados com a chave antiga; os aparelhos reenviam
         report.recordsWiped = true;
       }
-      await tx.query('UPDATE condos SET key_id = $2, last_rotation_id = $3 WHERE id = $1', [condoId, plan.keyId.keyId, plan.keyId.rotationId]);
+      await tx.query('UPDATE sync_condos SET key_id = $2, last_rotation_id = $3 WHERE id = $1', [condoId, plan.keyId.keyId, plan.keyId.rotationId]);
       report.keyIdApplied = true;
     }
     // Os pareamentos do dump podem ter sido criados, usados ou apagados depois dele e embrulham M: nenhum vale. Quem os
@@ -242,10 +242,10 @@ async function applyWithoutJournal(db: Db, journal: Journal, condoId: string): P
     for (const target of active.rows) {
       if (await revokeDevice(tx, emit, { condoId, actor: null, target, reason: 'restore' })) report.revoked += 1;
     }
-    const c = await tx.query<{ recovery_auth_hash: Uint8Array | null }>('SELECT recovery_auth_hash FROM condos WHERE id = $1', [condoId]);
+    const c = await tx.query<{ recovery_auth_hash: Uint8Array | null }>('SELECT recovery_auth_hash FROM sync_condos WHERE id = $1', [condoId]);
     const old = c.rows[0]?.recovery_auth_hash;
     if (old) emit({ t: 'recovery-retired', condo: condoId, hash: toBuffer(old).toString('hex') });
-    await tx.query('UPDATE condos SET recovery_auth_hash = NULL, recovery_blob = NULL, recovery_reset_device = NULL, last_rotation_id = NULL WHERE id = $1', [condoId]);
+    await tx.query('UPDATE sync_condos SET recovery_auth_hash = NULL, recovery_blob = NULL, recovery_reset_device = NULL, last_rotation_id = NULL WHERE id = $1', [condoId]);
     await finishCondo(tx, condoId);
     return report;
   });
@@ -306,7 +306,7 @@ export async function runRestore(db: Db, journalPath: string, opts: RestoreOptio
   const journal = await Journal.open(journalPath, { log });
   try {
     const plans = opts.mode === 'journal' ? analyzeJournal(j.entries) : new Map<string, CondoPlan>();
-    const condos = (await db.query<{ id: string }>('SELECT id FROM condos ORDER BY id')).rows;
+    const condos = (await db.query<{ id: string }>('SELECT id FROM sync_condos ORDER BY id')).rows;
     const reports: CondoReport[] = [];
     for (const { id } of condos) {
       const plan = plans.get(id) ?? null;

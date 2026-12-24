@@ -73,9 +73,21 @@ Limites: `headersTimeout` 10 s, `requestTimeout` 30 s, `keepAliveTimeout` 5 s, c
 
 - `portaria_owner`: dono do banco e das tabelas; só as migrations o usam.
 - `portaria_backup`: o `pg_dump` do serviço `backup`. só `SELECT` nas tabelas e sequences do schema `public` (com `ALTER DEFAULT PRIVILEGES` para as futuras), sessão somente leitura e `CONNECTION LIMIT 2`; não escreve nada. Num servidor que já existia, rode `roles.sql` de novo (é idempotente) com `-v backup_pw=...` e crie `secrets/backup_password`.
+- `portaria_maint` (servidor central, migration `0008`): `BYPASSRLS`, dono só das funções `auth_*` e do gatilho da auditoria; é o papel da CLI de suporte e do expurgo (PR 2c). O segredo `secrets/maint_password` **não** é montado no contêiner `api`. Num servidor que já existia, rode `roles.sql` de novo com `-v maint_pw=...` e crie `secrets/maint_password` **antes** de subir a versão nova: sem isso a migration `0008` falha de propósito (papel ausente) e o `api-migrate` fica em crash-loop, com a API parada. O `maint` não tem `CREATE` no schema: a migration concede só durante o `ALTER FUNCTION ... OWNER` e revoga. Também ganha `BYPASSRLS` o `portaria_backup` (o `pg_dump` precisa ler tudo).
 - `portaria_app`: o que a API usa. `SELECT/INSERT/UPDATE/DELETE` nas tabelas (exceto `security_events`, só `SELECT/INSERT`, e `schema_migrations`, sem acesso: a migration `0001` revoga, já que o `roles.sql` roda antes das tabelas existirem) e `USAGE` nas sequences, inclusive nas tabelas de migrations futuras (default privileges), mais `idle_in_transaction_session_timeout = 15s`. Não consegue `CREATE TABLE`, `DROP`, `ALTER` nem `TRUNCATE`.
 
 No compose, o script roda uma vez na criação do volume (`/docker-entrypoint-initdb.d`). Para refazer, `docker compose down -v` (apaga os dados).
+
+## Servidor central: esquema e RLS (migration 0008)
+
+- Tabelas: `condos`, `units`, `users`, `sessions`, `packages`, `package_events`, `signatures`, `contacts`, `resident_invites`, `audit_log`, `access_log` (mais `login_failures` e `instance_settings`). A `condos` da sincronização antiga virou `sync_condos` (as rotas `/v1` seguem até o PR 2b).
+- RLS `ENABLE` + `FORCE` em toda tabela com `condo_id`, pelo `app.condo_id` da transação. Sem ele, zero linhas. FKs compostas `(condo_id, id)`.
+- Rotas só consultam por `withCondo` (`src/db-central.ts`); `tests/central-lint.test.ts` recusa `.query(` solto fora de `db*.ts`. A `portaria_app` não lê `sessions` nem `users.password_hash` (então `SELECT * FROM users` falha: liste as colunas), não faz UPDATE/DELETE em `audit_log` e `package_events` e não apaga `packages`/`signatures` (expurgo é do `portaria_maint`).
+- `audit_log` encadeado por hash (`audit_verify`, que também confere o início da cadeia, e `audit_head`, com os 16 últimos caracteres do hash). Linha canônica: array JSON; `action` em `[a-z0-9-]` e `actor_support` com charset fechado. Apagar linhas do fim da cadeia só se percebe comparando a cabeça anotada.
+- `access_log` existe e está desligado (`instance_settings.access_log = false`) até a decisão jurídica (S11). A API só grava por `auth_ok`/`auth_fail`; passar o IP só com `ACCESS_LOG=on` será feito no PR 2b (hoje não existe a variável).
+- Limites de sessão: `sessions.expires_at` no máximo 12 h depois da criação (o morador, de 90 dias, exigirá migration no PR 10); `auth_touch` só renova sessão válida. Erros de senha ficam por (usuário digitado, prefixo de IP), sem FK, e o expurgo é `maint_purge_login_failures()` (job no PR 2c).
+- **O que a RLS cobre:** bug de escopo da API (consulta sem filtro, id de outro condomínio). Uma API comprometida escolhe o `app.condo_id` e chama `auth_ok`: contra isso valem a operação e os limites (S4, S5), não a RLS.
+- Testes: `tests/central-rls.test.ts` (PGlite, papéis criados na hora) e, no `pg.test.ts`, os mesmos cenários com os papéis reais (`TEST_APP_DATABASE_URL`; `TEST_MAINT_DATABASE_URL` opcional liga a cadeia da instalação).
 
 ## Testes
 

@@ -68,7 +68,7 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
         // mesma resposta. Nada novo é criado nem consumido, e a resposta só traz ids (o token continua só com o aparelho).
         const dupe = await ctx.db.query<{ device_id: string; condo_id: string; epoch: string; key_id: Uint8Array; creator: string | null; revoked_on: string | null }>(
           `SELECT d.id AS device_id, d.condo_id, c.epoch, c.key_id, c.recovery_reset_device AS creator, d.revoked_on::text AS revoked_on
-             FROM devices d JOIN condos c ON c.id = d.condo_id WHERE d.token_hash = $1`,
+             FROM devices d JOIN sync_condos c ON c.id = d.condo_id WHERE d.token_hash = $1`,
           [tokenHash],
         );
         const prior = dupe.rows[0];
@@ -87,7 +87,7 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
             // Consumo atômico: dois cadastros com o mesmo código, só um passa.
             if (!(await consumeCliCode(tx, enrollCode, 'enroll', null))) throw new HttpError(404, 'not_found');
             const c = await tx.query<{ epoch: string }>(
-              `INSERT INTO condos (id, key_id, recovery_reset_device) VALUES ($1, $2, $3) RETURNING epoch`,
+              `INSERT INTO sync_condos (id, key_id, recovery_reset_device) VALUES ($1, $2, $3) RETURNING epoch`,
               [condoId, keyId, deviceId],
             );
             await tx.query(`INSERT INTO devices (id, condo_id, token_hash) VALUES ($1, $2, $3)`, [deviceId, condoId, tokenHash]);
@@ -137,7 +137,7 @@ export function buildRoutes({ journal, condosPerHour = CONDOS_PER_HOUR_PER_IP, d
           self: d.id === auth.deviceId,
         }));
         // O servidor é quem sabe se há código (hash e blob); o app não deduz isso dos eventos.
-        const rec = await ctx.db.query<{ has: boolean }>('SELECT (recovery_auth_hash IS NOT NULL AND recovery_blob IS NOT NULL) AS has FROM condos WHERE id = $1', [auth.condoId]);
+        const rec = await ctx.db.query<{ has: boolean }>('SELECT (recovery_auth_hash IS NOT NULL AND recovery_blob IS NOT NULL) AS has FROM sync_condos WHERE id = $1', [auth.condoId]);
         reply(ctx, journal, auth, 200, { devices, hasRecovery: rec.rows[0]?.has === true });
       }),
     },

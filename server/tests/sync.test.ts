@@ -15,7 +15,7 @@ const live = (n = LIVE_MIN_BYTES): string => randomBytes(n).toString('base64');
 const tomb = (): string => randomBytes(TOMBSTONE_BYTES).toString('base64');
 
 async function keyHeader(env: Env, a: Account): Promise<Record<string, string>> {
-  const { rows } = await env.db.query<{ key_id: Uint8Array }>('SELECT key_id FROM condos WHERE id = $1', [a.condoId]);
+  const { rows } = await env.db.query<{ key_id: Uint8Array }>('SELECT key_id FROM sync_condos WHERE id = $1', [a.condoId]);
   return { 'X-Key-Id': Buffer.from(rows[0]!.key_id).toString('base64') };
 }
 
@@ -47,7 +47,7 @@ test('push: cria, atualiza com baseRev, rev sobe 1 a 1; resposta traz epoch/head
     assert.equal(p1.headers.get('x-head'), '2');
     const p2 = await push(env, a, h, [{ rid: r1, baseRev: 1, blob: live() }]);
     assert.deepEqual((p2.json!.results as unknown[])[0], { rid: r1, status: 'ok', rev: 3 });
-    const c = await env.db.query<{ rev: string; bytes_used: string }>('SELECT rev::text, bytes_used::text FROM condos WHERE id = $1', [a.condoId]);
+    const c = await env.db.query<{ rev: string; bytes_used: string }>('SELECT rev::text, bytes_used::text FROM sync_condos WHERE id = $1', [a.condoId]);
     assert.equal(c.rows[0]!.rev, '3');
     assert.equal(c.rows[0]!.bytes_used, String(2000 + LIVE_MIN_BYTES));
   } finally {
@@ -227,14 +227,14 @@ test('GC: apaga tombstones com mais de 90 dias, abate bytes_used, sobe gc_rev; p
     await env.db.query(`UPDATE records SET deleted_on = current_date - 91 WHERE rid = decode($1, 'hex')`, [old]);
     await env.db.query(`UPDATE records SET deleted_on = current_date - 90 WHERE rid = decode($1, 'hex')`, [recent]);
     assert.equal(await gcTombstones(env.db), 1, '90 dias exatos ainda fica');
-    const c = await env.db.query<{ gc_rev: string; bytes_used: string; rev: string }>('SELECT gc_rev::text, bytes_used::text, rev::text FROM condos WHERE id = $1', [a.condoId]);
+    const c = await env.db.query<{ gc_rev: string; bytes_used: string; rev: string }>('SELECT gc_rev::text, bytes_used::text, rev::text FROM sync_condos WHERE id = $1', [a.condoId]);
     assert.equal(c.rows[0]!.gc_rev, '1');
     assert.equal(c.rows[0]!.bytes_used, String(TOMBSTONE_BYTES + LIVE_MIN_BYTES));
     assert.equal(c.rows[0]!.rev, '3', 'rev não volta');
     assert.equal(await gcTombstones(env.db), 0, 'idempotente');
 
     // since < gc_rev: 410. since == gc_rev ou full=1: segue.
-    await env.db.query('UPDATE condos SET gc_rev = 2 WHERE id = $1', [a.condoId]);
+    await env.db.query('UPDATE sync_condos SET gc_rev = 2 WHERE id = $1', [a.condoId]);
     const gone = await pull(env, a, h, '?since=1');
     assert.equal(gone.status, 410);
     assert.equal(gone.json!.error, 'resync_required');
@@ -267,7 +267,7 @@ test('epoch trocado aparece nas respostas de pull e push', async () => {
   try {
     const before = (await pull(env, a, h)).json!.epoch;
     const next = randomUUID();
-    await env.db.query('UPDATE condos SET epoch = $2 WHERE id = $1', [a.condoId, next]);
+    await env.db.query('UPDATE sync_condos SET epoch = $2 WHERE id = $1', [a.condoId, next]);
     assert.notEqual(before, next);
     assert.equal((await pull(env, a, h)).json!.epoch, next);
     assert.equal((await push(env, a, h, [{ rid: rid(), baseRev: 0, blob: live() }])).json!.epoch, next);
@@ -282,7 +282,7 @@ test('cotas: bytes viram rejected quota; encolher segue', async () => {
     const r1 = rid();
     await push(env, a, h, [{ rid: r1, baseRev: 0, blob: live(2000) }]);
     // Simula o condomínio no limite de bytes.
-    await env.db.query('UPDATE condos SET bytes_used = $2 WHERE id = $1', [a.condoId, 2 * 1024 * 1024 * 1024 - 2000]);
+    await env.db.query('UPDATE sync_condos SET bytes_used = $2 WHERE id = $1', [a.condoId, 2 * 1024 * 1024 * 1024 - 2000]);
     const res = await push(env, a, h, [
       { rid: rid(), baseRev: 0, blob: live(600) }, // cabe na folga
       { rid: r1, baseRev: 1, blob: live(600) }, // encolhe: passa
@@ -290,7 +290,7 @@ test('cotas: bytes viram rejected quota; encolher segue', async () => {
     ]);
     const st = (res.json!.results as { status: string; reason?: string }[]).map((r) => (r.reason ?? r.status));
     assert.deepEqual(st, ['ok', 'ok', 'ok'], 'cabem: folga de 2000 B');
-    await env.db.query('UPDATE condos SET bytes_used = $2 WHERE id = $1', [a.condoId, 2 * 1024 * 1024 * 1024]);
+    await env.db.query('UPDATE sync_condos SET bytes_used = $2 WHERE id = $1', [a.condoId, 2 * 1024 * 1024 * 1024]);
     const full = await push(env, a, h, [
       { rid: rid(), baseRev: 0, blob: live() },
       { rid: r1, baseRev: 3, blob: live(900) }, // cresce: estoura
@@ -360,7 +360,7 @@ test('Postgres real: pushes concorrentes não deixam buraco nem repetem rev', { 
       const flat = all.flat().sort((x, y) => x - y);
       assert.deepEqual(flat, Array.from({ length: total }, (_, i) => i + 1), 'revs 1..N, sem buraco nem repetição');
       const c = await db.query<{ rev: string; n: string; mx: string }>(
-        'SELECT (SELECT rev FROM condos WHERE id = $1)::text AS rev, count(*)::text AS n, max(rev)::text AS mx FROM records WHERE condo_id = $1',
+        'SELECT (SELECT rev FROM sync_condos WHERE id = $1)::text AS rev, count(*)::text AS n, max(rev)::text AS mx FROM records WHERE condo_id = $1',
         [a.condoId],
       );
       assert.equal(c.rows[0]!.rev, String(total));
@@ -403,7 +403,7 @@ test('Postgres real: GC concorrente com push não perde rev nem estraga bytes_us
         gcTombstones(db, { batch: 4 }),
       ]);
       assert.equal(g, 10);
-      const c = await db.query<{ rev: string; bytes_used: string }>('SELECT rev::text, bytes_used::text FROM condos WHERE id = $1', [a.condoId]);
+      const c = await db.query<{ rev: string; bytes_used: string }>('SELECT rev::text, bytes_used::text FROM sync_condos WHERE id = $1', [a.condoId]);
       assert.equal(c.rows[0]!.rev, '12');
       assert.equal(c.rows[0]!.bytes_used, String(2 * LIVE_MIN_BYTES));
     } finally {
@@ -480,7 +480,7 @@ test('records_count acompanha push e GC', async () => {
       { rid: t, baseRev: 0, blob: tomb(), deleted: true },
       { rid: rid(), baseRev: 0, blob: live(10) }, // rejeitado
     ]);
-    const count = async (): Promise<string> => (await env.db.query<{ n: string }>('SELECT records_count::text n FROM condos WHERE id = $1', [a.condoId])).rows[0]!.n;
+    const count = async (): Promise<string> => (await env.db.query<{ n: string }>('SELECT records_count::text n FROM sync_condos WHERE id = $1', [a.condoId])).rows[0]!.n;
     assert.equal(await count(), '2');
     await push(env, a, h, [{ rid: t, baseRev: 2, blob: live() }]); // atualizar não conta de novo
     assert.equal(await count(), '2');

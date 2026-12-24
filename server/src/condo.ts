@@ -5,7 +5,7 @@ import type { Queryable } from './db.ts';
  * (`resetDevice`; NULL = ninguém). O chamador emite `recovery-retired` no diário, se havia código.
  */
 export async function retireRecovery(tx: Queryable, condoId: string, resetDevice: string | null): Promise<void> {
-  await tx.query('UPDATE condos SET recovery_auth_hash = NULL, recovery_blob = NULL, recovery_reset_device = $2 WHERE id = $1', [condoId, resetDevice]);
+  await tx.query('UPDATE sync_condos SET recovery_auth_hash = NULL, recovery_blob = NULL, recovery_reset_device = $2 WHERE id = $1', [condoId, resetDevice]);
 }
 
 /** Um código de recuperação novo foi gravado: os códigos `rotation` pendentes da CLI deixam de valer. */
@@ -21,5 +21,5 @@ export async function invalidateRotationCodes(tx: Queryable, condoId: string): P
 export async function wipeCondoData(tx: Queryable, condoId: string): Promise<void> {
   await tx.query('DELETE FROM records WHERE condo_id = $1', [condoId]);
   await tx.query('DELETE FROM pairings WHERE condo_id = $1', [condoId]);
-  await tx.query('UPDATE condos SET bytes_used = 0, records_count = 0, gc_rev = 0 WHERE id = $1', [condoId]);
+  await tx.query('UPDATE sync_condos SET bytes_used = 0, records_count = 0, gc_rev = 0 WHERE id = $1', [condoId]);
 }

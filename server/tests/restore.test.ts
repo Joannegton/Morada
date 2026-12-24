@@ -67,7 +67,7 @@ const condo = async (env: Env, id: string) =>
   (
     await q<{ epoch: string; key_id: Uint8Array; last_rotation_id: string | null; recovery_auth_hash: Uint8Array | null; recovery_blob: Uint8Array | null }>(
       env,
-      'SELECT epoch, key_id, last_rotation_id, recovery_auth_hash, recovery_blob FROM condos WHERE id = $1',
+      'SELECT epoch, key_id, last_rotation_id, recovery_auth_hash, recovery_blob FROM sync_condos WHERE id = $1',
       [id],
     )
   )[0]!;
