@@ -1,14 +1,15 @@
 import { useEffect, useRef } from 'preact/hooks';
-import type { Bytes } from '../../crypto/vault';
 
 export interface SignaturePadApi {
   clear(): void;
-  toPng(): Promise<Bytes>;
+  toPng(): Promise<Uint8Array<ArrayBuffer>>;
 }
 
 interface Props {
   apiRef: { current: SignaturePadApi | null };
   onInkChange: (hasEnoughInk: boolean) => void;
+  /** Qualquer mudança no desenho (fim de traço ou limpar): quem guarda o PNG de um envio precisa saber. */
+  onChange?: () => void;
 }
 
 const WIDTH = 600;
@@ -16,10 +17,12 @@ const HEIGHT = 220;
 /** Comprimento mínimo do traço (em px do canvas): abaixo disso é toque acidental, não assinatura. */
 const MIN_INK_LENGTH = 150;
 
-export function SignaturePad({ apiRef, onInkChange }: Props) {
+export function SignaturePad({ apiRef, onInkChange, onChange }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onInkRef = useRef(onInkChange);
   onInkRef.current = onInkChange;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -47,6 +50,7 @@ export function SignaturePad({ apiRef, onInkChange }: Props) {
       ctx.lineJoin = 'round';
       ink = 0;
       onInkRef.current(false);
+      onChangeRef.current?.();
     };
 
     const pos = (e: PointerEvent) => {
@@ -77,6 +81,7 @@ export function SignaturePad({ apiRef, onInkChange }: Props) {
       if (before < MIN_INK_LENGTH && ink >= MIN_INK_LENGTH) onInkRef.current(true);
     };
     const up = () => {
+      if (drawing) onChangeRef.current?.();
       drawing = false;
     };
 
@@ -89,7 +94,7 @@ export function SignaturePad({ apiRef, onInkChange }: Props) {
     apiRef.current = {
       clear: reset,
       toPng: () =>
-        new Promise<Bytes>((resolve, reject) => {
+        new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
           canvas.toBlob((blob) => {
             if (!blob) return reject(new Error('Falha ao gerar a imagem da assinatura.'));
             blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject);

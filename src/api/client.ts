@@ -100,7 +100,7 @@ function retryAfterOf(res: Response): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export async function request<T>(method: 'GET' | 'POST', path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+async function call(method: 'GET' | 'POST', path: string, opts: RequestOptions): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
   if (opts.body !== undefined) {
@@ -113,26 +113,24 @@ export async function request<T>(method: 'GET' | 'POST', path: string, opts: Req
   const controller = new AbortController();
   init.signal = controller.signal;
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, init);
+    return await fetch(`${API_BASE}${path}`, init);
   } catch (e) {
     const timedOut = e instanceof DOMException && e.name === 'AbortError';
     throw new ApiError(0, timedOut ? 'timeout' : 'sem_conexao', timedOut ? 'O servidor demorou. Tente de novo.' : NO_CONNECTION);
   } finally {
     clearTimeout(timer);
   }
+}
 
-  const etag = res.headers.get('ETag');
-  if (res.status === 304 || res.status === 204) return { status: res.status, data: null, etag };
+/** Resposta de erro (não 2xx) vira `ApiError`; 401 e 403 `troque_a_senha` avisam o App. */
+async function fail(res: Response): Promise<never> {
   let payload: unknown = null;
   try {
     payload = await res.json();
   } catch {
     payload = null;
   }
-  if (res.ok) return { status: res.status, data: payload as T, etag };
-
   const body = (payload ?? {}) as { error?: unknown; message?: unknown };
   const code = typeof body.error === 'string' ? body.error : 'erro_servidor';
   const serverMessage = typeof body.message === 'string' ? body.message : null;
@@ -141,6 +139,28 @@ export async function request<T>(method: 'GET' | 'POST', path: string, opts: Req
   if (res.status === 401 && code === 'nao_autenticado') handlers.unauthorized?.();
   if (res.status === 403 && code === 'troque_a_senha') handlers.mustChangePassword?.();
   throw err;
+}
+
+export async function request<T>(method: 'GET' | 'POST', path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+  const res = await call(method, path, opts);
+  const etag = res.headers.get('ETag');
+  if (res.status === 304 || res.status === 204) return { status: res.status, data: null, etag };
+  if (!res.ok) return fail(res);
+  let payload: unknown = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  return { status: res.status, data: payload as T, etag };
+}
+
+/** GET de um arquivo (a assinatura em PNG). Só aceita `image/png`; o corpo nunca é guardado. */
+export async function requestBlob(path: string): Promise<Blob> {
+  const res = await call('GET', path, {});
+  if (!res.ok) return fail(res);
+  if (res.headers.get('Content-Type') !== 'image/png') throw new ApiError(res.status, 'erro_servidor', 'Algo deu errado. Tente novamente.');
+  return res.blob();
 }
 
 /** Texto para mostrar de qualquer erro capturado numa tela. */
