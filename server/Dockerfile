@@ -17,5 +17,5 @@ CMD ["node", "src/index.ts"]
 # A `api` (target api) NÃO tem o age. Só acrescenta o pacote; nada do app muda.
 FROM api AS support
 USER root
-RUN apk add --no-cache 'age~=1.2'
+RUN apk add --no-cache 'age~=1.4'
 USER node
