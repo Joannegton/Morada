@@ -27,7 +27,8 @@ test('adaptador pg: migrations, idempotência, rollback e lock entre instâncias
 
     // Duas instâncias subindo ao mesmo tempo: o esquema é aplicado uma única vez.
     const [r1, r2] = await Promise.all([runMigrations(a, REAL_DIR), runMigrations(b, REAL_DIR)]);
-    assert.deepEqual([...r1, ...r2], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    // Cada migration é uma transação com o lock: as duas instâncias podem se alternar, mas cada versão é aplicada uma vez só.
+    assert.deepEqual([...r1, ...r2].sort((x, y) => x - y), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     assert.deepEqual(await runMigrations(a, REAL_DIR), []);
 
     await assert.rejects(
