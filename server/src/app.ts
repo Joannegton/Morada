@@ -100,7 +100,7 @@ export function send(
   body: unknown,
   opts: { close?: boolean; req?: http.IncomingMessage; headers?: Record<string, string | string[]> } = {},
 ): void {
-  const noBody = status === 204;
+  const noBody = status === 204 || status === 304;
   const json = noBody ? '' : JSON.stringify(body);
   const headers: http.OutgoingHttpHeaders = {
     ...(noBody ? {} : { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(json) }),
@@ -153,9 +153,9 @@ export function readBody(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): 
   });
 }
 
-/** Corpo JSON (objeto) de até 64 KiB; qualquer outra coisa é 400. */
-export async function readJson(ctx: Pick<Ctx, 'req'>): Promise<Record<string, unknown>> {
-  const buf = await readBody(ctx.req, MAX_BODY_BYTES);
+/** Corpo JSON (objeto) de até 64 KiB (ou `maxBytes`); qualquer outra coisa é 400. */
+export async function readJson(ctx: Pick<Ctx, 'req'>, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
+  const buf = await readBody(ctx.req, maxBytes);
   let parsed: unknown;
   try {
     parsed = JSON.parse(buf.toString('utf8'));
