@@ -71,7 +71,7 @@ async function team(): Promise<Team> {
 }
 
 let n = 0;
-const uname = (): string => `pessoa${Date.now().toString(36)}${++n}`;
+const uname = (): string => `pessoa.${String(++n).padStart(4, '0')}`;
 // Senhas de teste por partes (detector de segredos). A curta cumpre a regra do porteiro (8+) mas não a da administração (12+).
 const SHORT_OK = ['Pato7', '#kiwi'].join('');
 

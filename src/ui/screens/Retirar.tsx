@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { can, type Role } from '../../../shared/domain/permissions.ts';
 import { ApiError, errorText } from '../../api/client';
 import { deliver, pending as fetchPending, type PackageView } from '../../api/packages';
 import { createOpTracker, opKey } from '../../domain/client-op';
@@ -7,7 +8,9 @@ import { cleanText, LIMITS, normalizeBlock, normalizeUnit, unitLabel } from '../
 import { pendingOfUnit, waitingDays, STALLED_DAYS } from '../../domain/pending-client';
 import { decidePickupScan } from '../../domain/pickup-scan';
 import { CARRIER_LABEL } from '../../domain/types';
+import { Avisar } from '../components/Avisar';
 import { feedback, Scanner } from '../components/Scanner';
+import { SituacaoApto } from '../components/SituacaoApto';
 import { SignaturePad, type SignaturePadApi } from '../components/SignaturePad';
 import { AsyncButton, formatDateTime, useNotify } from '../kit';
 
@@ -32,7 +35,7 @@ interface Done extends PickupTarget {
  * 600x220 e 128 KiB). Só online. O `clientOpId` é o mesmo no retry do mesmo conteúdo; se o servidor disser que o envio
  * já foi feito com outros dados (409) ou que a encomenda já foi baixada, a operação é descartada e a lista é relida.
  */
-export function Retirar({ initial }: { initial: PickupTarget | null }) {
+export function Retirar({ role, initial }: { role: Role; initial: PickupTarget | null }) {
   const notify = useNotify();
   const tracker = useMemo(() => createOpTracker(), []);
   const [items, setItems] = useState<PackageView[] | null>(null);
@@ -249,6 +252,7 @@ export function Retirar({ initial }: { initial: PickupTarget | null }) {
           <h2 id="pickup-done-title" ref={doneTitle} tabIndex={-1}>
             Retirada registrada: {unitLabel(done)}, {done.count} {done.count === 1 ? 'encomenda' : 'encomendas'}
           </h2>
+          {can(role, 'avisar') && <Avisar block={done.block} unit={done.unit} kind="pickup" />}
           <button
             type="button"
             class="btn btn--block btn--ghost"
@@ -265,6 +269,7 @@ export function Retirar({ initial }: { initial: PickupTarget | null }) {
       {target && (
         <div class="card">
           <h2>{unitLabel(target)}</h2>
+          <SituacaoApto block={target.block} unit={target.unit} />
           {checked.size > 0 && (
             <p class="muted" role="status">
               Conferidos {checked.size} de {pending.length}

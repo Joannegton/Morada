@@ -5,12 +5,12 @@ import { CARRIER_LABEL, STATUS_LABEL, type PackageRecord } from './types.ts';
  * vira fórmula no Excel/Sheets. Prefixamos com apóstrofo para virar texto.
  */
 export function csvCell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const safe = /^(?:[\t\r\n]|\s*[=+\-@])/.test(value) ? `'${value}` : value;
   return /[";\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-function formatDate(iso: string | undefined): string {
-  return iso ? new Date(iso).toLocaleString('pt-BR') : '';
+function formatDate(iso: string | undefined, timeZone?: string): string {
+  return iso ? new Date(iso).toLocaleString('pt-BR', timeZone ? { timeZone } : undefined) : '';
 }
 
 const HEADER = [
@@ -29,7 +29,8 @@ const HEADER = [
 ];
 
 /** CSV com ";" e BOM UTF-8: abre direto e com acentos certos no Excel em português. */
-export function toCsv(packages: PackageRecord[]): string {
+/** `timeZone` (ex.: 'America/Sao_Paulo') fixa o fuso das datas; sem ele vale o do processo (navegador). */
+export function toCsv(packages: PackageRecord[], timeZone?: string): string {
   const rows = packages.map((p) => [
     p.code,
     CARRIER_LABEL[p.carrier],
@@ -37,9 +38,9 @@ export function toCsv(packages: PackageRecord[]): string {
     p.unit,
     p.recipientName,
     STATUS_LABEL[p.status],
-    formatDate(p.receivedAt),
+    formatDate(p.receivedAt, timeZone),
     p.receivedBy,
-    formatDate(p.deliveredAt),
+    formatDate(p.deliveredAt, timeZone),
     p.deliveredBy ?? '',
     p.pickedUpBy ?? '',
     p.closedReason ?? '',

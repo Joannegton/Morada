@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { can, type Role } from '../../../shared/domain/permissions.ts';
 import { errorText } from '../../api/client';
+import { correctPickup } from '../../api/condo';
 import {
   cancelPackage,
   changeUnit,
@@ -173,7 +174,7 @@ function Detalhe({ id, role, onClose }: { id: string; role: Role; onClose: () =>
   const [events, setEvents] = useState<EventView[]>([]);
   const [error, setError] = useState('');
   const [signatureUrl, setSignatureUrl] = useState<string | null>(null);
-  const [action, setAction] = useState<'mover' | 'devolvido' | 'cancelado' | null>(null);
+  const [action, setAction] = useState<'mover' | 'devolvido' | 'cancelado' | 'retirada' | null>(null);
   const [unit, setUnit] = useState('');
   const [block, setBlock] = useState('');
   const [reason, setReason] = useState('');
@@ -220,18 +221,19 @@ function Detalhe({ id, role, onClose }: { id: string; role: Role; onClose: () =>
     };
   }, [id, showSignature]);
 
-  const startAction = (a: 'mover' | 'devolvido' | 'cancelado') => {
+  const startAction = (a: 'mover' | 'devolvido' | 'cancelado' | 'retirada') => {
     if (!pkg) return;
     setUnit(pkg.unit);
     setBlock(pkg.block);
-    setReason('');
+    setReason(a === 'retirada' ? (pkg.pickedUpBy ?? '') : '');
     setAction(a);
   };
 
   const commit = async () => {
     if (!pkg || !action) return;
     const why = cleanText(reason, LIMITS.batchReason);
-    if (action === 'mover') await changeUnit(pkg.id, normalizeBlock(block), normalizeUnit(unit));
+    if (action === 'retirada') await correctPickup(pkg.id, cleanText(reason, LIMITS.operator));
+    else if (action === 'mover') await changeUnit(pkg.id, normalizeBlock(block), normalizeUnit(unit));
     else if (action === 'devolvido') await returnPackage(pkg.id, why);
     else await cancelPackage(pkg.id, why);
     notify('Alteração registrada.');
@@ -260,6 +262,7 @@ function Detalhe({ id, role, onClose }: { id: string; role: Role; onClose: () =>
   const canMove = open && can(role, 'corrigir-apto');
   const canReturn = open && can(role, 'devolver');
   const canCancel = open && can(role, 'cancelar');
+  const canFixPickup = pkg.status === 'entregue' && can(role, 'corrigir-retirada');
   const sameAsCurrent = sameUnit({ block, unit }, pkg);
 
   return (
@@ -308,13 +311,18 @@ function Detalhe({ id, role, onClose }: { id: string; role: Role; onClose: () =>
         </ol>
       </div>
 
-      {(canMove || canReturn || canCancel) && (
+      {(canMove || canReturn || canCancel || canFixPickup) && (
         <div class="card">
           {!action ? (
             <div class="stack">
               {canMove && (
                 <button type="button" class="btn" onClick={() => startAction('mover')}>
                   Corrigir apartamento
+                </button>
+              )}
+              {canFixPickup && (
+                <button type="button" class="btn" onClick={() => startAction('retirada')}>
+                  Corrigir quem retirou
                 </button>
               )}
               {canReturn && (
@@ -341,6 +349,11 @@ function Detalhe({ id, role, onClose }: { id: string; role: Role; onClose: () =>
                     <input value={block} onInput={(e) => setBlock(e.currentTarget.value)} autoComplete="off" maxLength={10} />
                   </label>
                 </div>
+              ) : action === 'retirada' ? (
+                <label class="field">
+                  Nome de quem retirou
+                  <input value={reason} onInput={(e) => setReason(e.currentTarget.value)} maxLength={60} autoComplete="off" />
+                </label>
               ) : (
                 <label class="field">
                   Motivo
@@ -355,7 +368,7 @@ function Detalhe({ id, role, onClose }: { id: string; role: Role; onClose: () =>
                   type="submit"
                   class="btn btn--primary field--grow"
                   onClick={commit}
-                  disabled={action === 'mover' ? !normalizeUnit(unit) || sameAsCurrent : !cleanText(reason, LIMITS.batchReason)}
+                  disabled={action === 'mover' ? !normalizeUnit(unit) || sameAsCurrent : action === 'retirada' ? !cleanText(reason, LIMITS.operator) : !cleanText(reason, LIMITS.batchReason)}
                 >
                   Confirmar
                 </AsyncButton>

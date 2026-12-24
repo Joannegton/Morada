@@ -2,7 +2,7 @@ import { LIMITS, sameUnit, unitLabel } from '../../shared/domain/packages.ts';
 import { RETURN_SUGGESTED_DAYS, STALE_DAYS } from '../../shared/domain/summary.ts';
 import type { Carrier, EventAction, PackageStatus } from '../../shared/domain/types.ts';
 import type { Queryable } from './db.ts';
-import type { DbRole } from './db-central.ts';
+import { appendAudit, type DbRole } from './db-central.ts';
 import { HttpError } from './http-error.ts';
 import { safeEqual, sha256 } from './util.ts';
 
@@ -18,6 +18,8 @@ export const UNDO_WINDOW_SECONDS = 15;
 export const HISTORY_PAGE = 200;
 export const MAX_BATCH = 200;
 export const MAX_DELIVERY = 50;
+/** Prazo para a administração corrigir o nome de quem retirou. */
+export const CORRECTION_DAYS = 30;
 /** Um limite só para o motivo (coluna `closed_reason` e detalhe do evento). */
 export const REASON_MAX = LIMITS.batchReason;
 
@@ -27,7 +29,7 @@ export interface Actor {
   role: DbRole;
 }
 
-interface PackageRow {
+export interface PackageRow {
   id: string;
   code: string;
   carrier: Carrier;
@@ -67,7 +69,7 @@ export interface PackageView {
   returnSuggested: boolean;
 }
 
-const SELECT_PACKAGE = `
+export const SELECT_PACKAGE = `
   p.id, p.code, p.carrier, p.block, p.unit, p.recipient_name, p.status, p.received_at, p.delivered_at, p.delivered_by,
   p.picked_up_by, p.signature_id, p.closed_reason,
   (p.status = 'aguardando' AND p.received_at < now() - make_interval(days => ${RETURN_SUGGESTED_DAYS})) AS stale,
@@ -103,11 +105,11 @@ const alreadyClosed = (): HttpError => new HttpError(409, 'ja_baixada', { messag
 const divergent = (): HttpError => new HttpError(409, 'operacao_divergente', { message: 'Esse envio já foi feito com outros dados.' });
 
 /** Serializa por condomínio e tipo (teto de pendentes; retirada com o mesmo clientOpId). Solta no fim da transação. */
-async function lock(q: Queryable, key: string): Promise<void> {
+export async function lock(q: Queryable, key: string): Promise<void> {
   await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 410586))', [key]);
 }
 
-async function addEvent(q: Queryable, condoId: string, packageId: string, actor: Actor, action: EventAction, detail: string | null): Promise<void> {
+export async function addEvent(q: Queryable, condoId: string, packageId: string, actor: Actor, action: EventAction, detail: string | null): Promise<void> {
   await q.query(
     'INSERT INTO package_events (condo_id, package_id, user_id, user_name, user_role, action, detail) VALUES ($1, $2, $3, $4, $5, $6, $7)',
     [condoId, packageId, actor.userId, actor.name, actor.role, action, detail],
@@ -127,7 +129,7 @@ async function viewsOf(q: Queryable, condoId: string, ids: readonly string[], vi
 }
 
 /** Com lista de aptos cadastrada, o apto precisa constar nela (sem lista, tudo vale). */
-async function assertInList(q: Queryable, condoId: string, block: string, unit: string): Promise<void> {
+export async function assertInList(q: Queryable, condoId: string, block: string, unit: string): Promise<void> {
   const r = await q.query<{ total: number; hit: number }>(
     'SELECT count(*)::int AS total, (count(*) FILTER (WHERE block = $2 AND unit = $3))::int AS hit FROM units WHERE condo_id = $1',
     [condoId, block, unit],
@@ -491,4 +493,25 @@ export async function summary(q: Queryable, condoId: string, since: Date): Promi
     staleNow: Number(x.stale_now ?? 0),
     avgPickupMs: x.avg_ms === null || x.avg_ms === undefined ? null : Number(x.avg_ms),
   };
+}
+
+// ---------- correção do nome de quem retirou (S20) ----------
+
+/**
+ * A administração corrige o nome de quem retirou numa encomenda entregue. Fica no histórico como evento `reparo`
+ * (sem o nome antigo nem o novo no evento) e na auditoria do condomínio.
+ */
+export async function correctPickup(q: Queryable, condoId: string, actor: Actor, id: string, pickedUpBy: string): Promise<PackageView> {
+  const row = await lockOne(q, condoId, id);
+  if (row.status !== 'entregue') throw new HttpError(409, 'nao_entregue', { message: 'Só dá para corrigir uma encomenda entregue.' });
+  const old = await q.query<{ picked_up_by: string | null; recent: boolean }>(
+    `SELECT picked_up_by, (delivered_at >= now() - make_interval(days => ${CORRECTION_DAYS})) AS recent FROM packages WHERE condo_id = $1 AND id = $2`,
+    [condoId, id],
+  );
+  if (!old.rows[0]?.recent) throw new HttpError(422, 'prazo_correcao', { message: `Só dá para corrigir até ${CORRECTION_DAYS} dias depois da retirada.` });
+  const before = sha256(old.rows[0].picked_up_by ?? '').toString('hex');
+  await q.query('UPDATE packages SET picked_up_by = $3, updated_at = clock_timestamp() WHERE condo_id = $1 AND id = $2', [condoId, id, pickedUpBy]);
+  await addEvent(q, condoId, id, actor, 'reparo', 'nome de quem retirou corrigido');
+  await appendAudit(q, condoId, { actorKind: 'usuario', actorUserId: actor.userId, action: 'retirada-corrigida', meta: { packageId: id, previousSha256: before } });
+  return viewOf(q, condoId, id, actor);
 }
