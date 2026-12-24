@@ -103,7 +103,7 @@ docker compose run --rm support condo criar --nome "Residencial Aurora" --por "S
 docker compose run --rm support sindico criar --condo <id> --usuario maria.silva --nome "Maria Silva" --por "Seu Nome"
 ```
 
-A senha provisória aparece **uma vez** no terminal (vale 72 h; nunca vai para log). Entregue em mãos ou por canal privado; no primeiro acesso a pessoa cria a própria senha. Detalhes e outros comandos: `server/README.md`, "Suporte (CLI)".
+A senha provisória aparece **uma vez** no terminal (vale 72 h; nunca vai para log). Entregue em mãos ou por canal privado; no primeiro acesso a pessoa cria a própria senha. Todos os comandos (trocar síndico, derrubar sessões, suspender, exportar, pedidos de titulares LGPD, fim de contrato, verificar auditoria): `docs/suporte-cli.md`. Detalhes: `server/README.md`, "Suporte (CLI)".
 
 ## 9. Cron: expurgo diário e backup
 
@@ -162,7 +162,8 @@ Os papéis e senhas do Postgres **não estão no dump** (`--no-owner`, sem papé
 ```sh
 cd portaria && git pull
 cd server/deploy
-docker compose up -d --build         # reconstrói api, support e caddy (app novo); aplica as migrations
+docker compose up -d --build         # reconstrói api e caddy (app novo); aplica as migrations
+docker compose --profile support build support   # reconstrói a imagem da CLI (api + age)
 curl https://SEU_DOMINIO/healthz
 docker compose run --rm support condo listar --por "Seu Nome"
 ```

@@ -103,9 +103,16 @@ jobs:
           APP_ORIGIN: https://portaria.example
         run: sh deploy/gerar-segredos.sh && docker compose -f deploy/docker-compose.yml config -q
       - name: Smoke do docker build (servidor)
-        run: docker build -f server/Dockerfile -t portaria-server-smoke .
+        run: |
+          docker build -f server/Dockerfile --target api -t portaria-server-smoke .
+          docker build -f server/Dockerfile --target support -t portaria-support-smoke .
         working-directory: .
       # S22: a imagem de produção não tem dev-server, PGlite nem testes.
+      # S6: o age só existe na imagem do support, nunca na da API.
+      - name: age só no support
+        run: |
+          docker run --rm --entrypoint sh portaria-server-smoke -c '! command -v age'
+          docker run --rm --entrypoint age portaria-support-smoke --version
       - name: Imagem do servidor sem dev-server, PGlite nem testes
         run: docker run --rm --entrypoint sh portaria-server-smoke -c 'test ! -e src/dev-server.ts && test ! -e tests && test ! -d node_modules/@electric-sql'
         working-directory: .

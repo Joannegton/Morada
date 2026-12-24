@@ -13,6 +13,13 @@ const LABELS: Record<string, string> = {
   'sindico-criar': 'criou o síndico',
   'sindico-trocar': 'trocou o síndico',
   'sindico-substituir': 'substituiu o síndico',
+  'condo-apagar': 'apagou o condomínio',
+  'confirmacao-pedida': 'pediu confirmação de uma operação sobre',
+  'confirmacao-usada': 'confirmou uma operação sobre',
+  'excluir-registro': 'excluiu um registro a pedido de um titular',
+  'exportacao-entregue': 'entregou uma exportação de dados',
+  expurgo: 'rodou o expurgo de dados vencidos',
+  recusado: 'teve um comando recusado',
   'sessoes-derrubar': 'encerrou as sessões de',
   'condo-suspender': 'suspendeu o condomínio',
   'condo-reativar': 'reativou o condomínio',
@@ -26,7 +33,6 @@ const LABELS: Record<string, string> = {
 function labelByPrefix(action: string): string {
   if (action.startsWith('titular-')) return 'atendeu um pedido de titular de dados sobre';
   if (action.startsWith('confirmacao-')) return 'confirmou uma operação do suporte sobre';
-  if (action === 'recusado') return 'teve um comando recusado';
   return 'fez uma operação';
 }
 

@@ -49,6 +49,16 @@ export interface AuditView {
   fromSeq: number;
 }
 
+export type FormerSindico = 'desativar' | 'rebaixar';
+
+export interface ChainCheck {
+  /** Id do condomínio ou `instalacao`. */
+  chain: string;
+  head: { seq: number; head: string } | null;
+  badSeq: number | null;
+  fromSeq: number;
+}
+
 export type AuditSince = { kind: 'seq'; value: number } | { kind: 'data'; value: string };
 
 export interface PurgeResult {
@@ -68,13 +78,19 @@ export interface Support {
   createCondo(por: string, name: string): Promise<string>;
   listCondos(por: string): Promise<CondoRow[]>;
   createSindico(por: string, condoId: string, username: string, name: string, hash: string): Promise<string>;
-  replaceSindico(por: string, condoId: string, username: string, name: string | null, hash: string): Promise<{ id: string; previousId: string }>;
+  /** `antigo`: o síndico anterior é desativado ou rebaixado a subsíndico (as sessões dele caem nos dois casos). */
+  replaceSindico(por: string, condoId: string, username: string, name: string | null, hash: string, antigo?: FormerSindico): Promise<{ id: string; previousId: string }>;
+  setCondoStatus(por: string, condoId: string, status: 'ativo' | 'suspenso'): Promise<void>;
+  /** Derruba as sessões de uma pessoa (`usuario`) ou de todo o condomínio (`condo`); devolve quantas. */
+  dropSessions(por: string, target: { usuario: string } | { condo: string }): Promise<number>;
+  /** Verifica a cadeia de auditoria de um condomínio, da instalação ou de todas (a leitura também fica na cadeia). */
+  verifyChains(por: string, scope: { condo: string } | 'instalacao' | 'todas'): Promise<ChainCheck[]>;
   resetPassword(por: string, username: string, hash: string): Promise<string>;
   unlock(por: string, username: string): Promise<number>;
   readAudit(por: string, condoId: string | null, since: AuditSince | null): Promise<AuditView>;
   purge(por: string): Promise<PurgeResult>;
   /** Recusa depois de consultar o banco: linha `recusado` na cadeia da instalação, em transação própria (sem usuário digitado). */
-  recordRefusal(por: string, comando: string): Promise<void>;
+  recordRefusal(por: string, comando: string, condoId?: string): Promise<void>;
 }
 
 export interface SupportOptions {
@@ -82,12 +98,12 @@ export interface SupportOptions {
   ssh?: string;
 }
 
-const num = (v: string | number | undefined): number => Number(v ?? 0);
+export const num = (v: string | number | undefined): number => Number(v ?? 0);
 
 /** Linha de auditoria do suporte. `meta` sem dado pessoal e NUNCA com senha. */
-type Audit = (tx: Queryable, por: string, condoId: string | null, action: string, target?: string | null, meta?: Record<string, unknown>) => Promise<void>;
+export type Audit = (tx: Queryable, por: string, condoId: string | null, action: string, target?: string | null, meta?: Record<string, unknown>) => Promise<void>;
 
-function makeAudit(ssh: string | undefined): Audit {
+export function makeAudit(ssh: string | undefined): Audit {
   return async (tx, por, condoId, action, target = null, meta = {}) => {
     await tx.query(
       "INSERT INTO audit_log (condo_id, actor_kind, actor_support, action, target_user_id, meta) VALUES ($1::uuid, 'suporte', $2, $3, $4::uuid, $5::jsonb)",
@@ -102,11 +118,11 @@ export const cleanSsh = (v: string | undefined): string | undefined => {
   return t === '' ? undefined : t;
 };
 
-const lockChain = (tx: Queryable, condoId: string | null) =>
+export const lockChain = (tx: Queryable, condoId: string | null) =>
   tx.query("SELECT pg_advisory_xact_lock(hashtextextended(coalesce($1::text, 'instalacao'), $2::bigint))", [condoId, CHAIN_LOCK_SEED]);
 
 /** Início da verificação: o `a_partir_de` da última âncora de expurgo da cadeia (só linhas do suporte), ou 1. */
-async function chainStart(tx: Queryable, condoId: string | null): Promise<number> {
+export async function chainStart(tx: Queryable, condoId: string | null): Promise<number> {
   const r = await tx.query<{ s: string }>(
     "SELECT (meta->>'a_partir_de') AS s FROM audit_log WHERE condo_id IS NOT DISTINCT FROM $1::uuid AND actor_kind = 'suporte' AND action = 'expurgo-auditoria' ORDER BY seq DESC LIMIT 1",
     [condoId],
@@ -116,13 +132,13 @@ async function chainStart(tx: Queryable, condoId: string | null): Promise<number
 }
 
 /** Mesma função do banco que a API usa (migration 0010): verifica a partir da última âncora de expurgo, se ela for válida. */
-async function verify(tx: Queryable, condoId: string | null): Promise<number | null> {
+export async function verify(tx: Queryable, condoId: string | null): Promise<number | null> {
   const r = await tx.query<{ bad: string | null }>('SELECT audit_verify_anchored($1::uuid)::text AS bad', [condoId]);
   const bad = r.rows[0]?.bad;
   return bad == null ? null : Number(bad);
 }
 
-async function requireCondo(tx: Queryable, condoId: string): Promise<void> {
+export async function requireCondo(tx: Queryable, condoId: string): Promise<void> {
   const r = await tx.query('SELECT 1 FROM condos WHERE id = $1', [condoId]);
   if (r.rows.length === 0) throw new SupportError('Condomínio não encontrado.');
 }
@@ -130,7 +146,7 @@ async function requireCondo(tx: Queryable, condoId: string): Promise<void> {
 const isDupe = (err: unknown): boolean => (err as { code?: string } | null)?.code === '23505';
 
 /** Corrida entre dois operadores: a unicidade do banco ganha; a mensagem não revela qual índice. */
-async function guarded<T>(fn: () => Promise<T>): Promise<T> {
+export async function guarded<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
@@ -154,8 +170,12 @@ async function insertSindico(tx: Queryable, condoId: string, username: string, n
 export function createSupport(db: Db, options: SupportOptions = {}): Support {
   const audit = makeAudit(cleanSsh(options.ssh));
   return {
-    async recordRefusal(por, comando) {
-      await db.transaction((tx) => audit(tx, por, null, 'recusado', null, { comando }));
+    async recordRefusal(por, comando, condoId) {
+      await db.transaction(async (tx) => {
+        await audit(tx, por, null, 'recusado', null, { comando });
+        // Com um condomínio válido, a recusa também fica na cadeia dele (transparência para a administração).
+        if (condoId && (await tx.query('SELECT 1 FROM condos WHERE id = $1', [condoId])).rows.length > 0) await audit(tx, por, condoId, 'recusado', null, { comando });
+      });
     },
 
     createCondo: (por, name) =>
@@ -191,7 +211,7 @@ export function createSupport(db: Db, options: SupportOptions = {}): Support {
         }),
       ),
 
-    replaceSindico: (por, condoId, username, name, hash) =>
+    replaceSindico: (por, condoId, username, name, hash, antigo = 'desativar') =>
       guarded(() =>
         db.transaction(async (tx) => {
           await requireCondo(tx, condoId);
@@ -205,7 +225,8 @@ export function createSupport(db: Db, options: SupportOptions = {}): Support {
           if (found && !found.active) throw new SupportError('Usuário desativado. Reative-o antes ou escolha outro.');
           if (found?.role === 'morador') throw new SupportError('Morador não pode virar síndico.');
           // O índice de um síndico ativo por condomínio exige tirar o atual antes de pôr o novo.
-          await tx.query('UPDATE users SET active = false, deactivated_at = now() WHERE id = $1', [previousId]);
+          if (antigo === 'rebaixar') await tx.query("UPDATE users SET role = 'subsindico', block = NULL, unit = NULL WHERE id = $1", [previousId]);
+          else await tx.query('UPDATE users SET active = false, deactivated_at = now() WHERE id = $1', [previousId]);
           await tx.query('DELETE FROM sessions WHERE user_id = $1', [previousId]);
           let id: string;
           if (found) {
@@ -220,10 +241,55 @@ export function createSupport(db: Db, options: SupportOptions = {}): Support {
             if (!name) throw new SupportError('Informe --nome para criar o novo síndico.');
             id = await insertSindico(tx, condoId, username, name, hash);
           }
-          await audit(tx, por, condoId, 'sindico-trocar', id, { anterior: previousId, promovido: Boolean(found) });
+          await audit(tx, por, condoId, 'sindico-substituir', id, { anterior: previousId, promovido: Boolean(found), antigo });
           return { id, previousId };
         }),
       ),
+
+    setCondoStatus: (por, condoId, status) =>
+      db.transaction(async (tx) => {
+        await requireCondo(tx, condoId);
+        const r = await tx.query('UPDATE condos SET status = $2 WHERE id = $1 AND status <> $2 RETURNING id', [condoId, status]);
+        if (r.rows.length === 0) throw new SupportError(status === 'suspenso' ? 'O condomínio já está suspenso.' : 'O condomínio já está ativo.');
+        await audit(tx, por, condoId, status === 'suspenso' ? 'condo-suspender' : 'condo-reativar');
+      }),
+
+    dropSessions: (por, target) =>
+      db.transaction(async (tx) => {
+        if ('usuario' in target) {
+          const u = (await tx.query<{ id: string; condo_id: string }>('SELECT id, condo_id FROM users WHERE username = $1', [target.usuario])).rows[0];
+          if (!u) throw new SupportError('Usuário não encontrado.');
+          const d = await tx.query<{ n: string }>('WITH d AS (DELETE FROM sessions WHERE user_id = $1 RETURNING 1) SELECT count(*)::text AS n FROM d', [u.id]);
+          const n = num(d.rows[0]?.n);
+          await audit(tx, por, u.condo_id, 'sessoes-derrubar', u.id, { escopo: 'pessoa', sessoes: n });
+          return n;
+        }
+        await requireCondo(tx, target.condo);
+        const d = await tx.query<{ n: string }>('WITH d AS (DELETE FROM sessions WHERE condo_id = $1 RETURNING 1) SELECT count(*)::text AS n FROM d', [target.condo]);
+        const n = num(d.rows[0]?.n);
+        await audit(tx, por, target.condo, 'sessoes-derrubar', null, { escopo: 'condominio', sessoes: n });
+        return n;
+      }),
+
+    verifyChains: (por, scope) =>
+      db.transaction(async (tx) => {
+        if (typeof scope === 'object') await requireCondo(tx, scope.condo);
+        const ids: (string | null)[] =
+          scope === 'todas' ? [null, ...(await tx.query<{ id: string }>('SELECT id FROM condos ORDER BY id')).rows.map((r) => r.id)] : scope === 'instalacao' ? [null] : [scope.condo];
+        for (const id of ids) await lockChain(tx, id);
+        await audit(tx, por, typeof scope === 'object' ? scope.condo : null, 'leitura', null, { comando: 'auditoria-verificar', cadeias: ids.length });
+        const out: ChainCheck[] = [];
+        for (const id of ids) {
+          const h = await tx.query<{ seq: string; head: string }>('SELECT seq::text AS seq, head FROM audit_head($1::uuid)', [id]);
+          out.push({
+            chain: id ?? 'instalacao',
+            head: h.rows[0] ? { seq: Number(h.rows[0].seq), head: h.rows[0].head } : null,
+            badSeq: await verify(tx, id),
+            fromSeq: await chainStart(tx, id),
+          });
+        }
+        return out;
+      }),
 
     resetPassword: (por, username, hash) =>
       db.transaction(async (tx) => {

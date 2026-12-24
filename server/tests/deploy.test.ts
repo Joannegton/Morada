@@ -65,7 +65,7 @@ test('imagens fixadas por digest (compose e Dockerfiles)', () => {
   assert.ok(images.length >= 1);
   for (const i of images) assert.match(i, /@sha256:[0-9a-f]{64}$/, i);
   for (const f of ['../Dockerfile', 'backup/Dockerfile', 'caddy/Dockerfile', 'offsite/Dockerfile']) {
-    const froms = [...read(f).matchAll(/^FROM (\S+)/gm)].map((m) => m[1]!);
+    const froms = [...read(f).matchAll(/^FROM (\S+)/gm)].map((m) => m[1]!).filter((i) => !(f === '../Dockerfile' && i === 'api'));
     assert.ok(froms.length > 0);
     for (const i of froms) assert.match(i, /@sha256:[0-9a-f]{64}$/, `${f}: ${i}`);
   }
@@ -224,7 +224,14 @@ test('compose backup/offsite (S19): chaves públicas só leitura; offsite em pro
   // api-migrate e api: mesma imagem (um build só).
   const img = (t: string) => /^\s+image: (\S+)$/m.exec(t)?.[1];
   assert.equal(img(service('api-migrate')), img(service('api')));
-  for (const f of ['../Dockerfile', 'caddy/Dockerfile', 'offsite/Dockerfile']) assert.doesNotMatch(noComments(read(f)), /\bage\b/, f);
+  for (const f of ['caddy/Dockerfile', 'offsite/Dockerfile']) assert.doesNotMatch(noComments(read(f)), /\bage\b/, f);
+  // Estágio api sem age; o support deriva dele e só acrescenta o age (versão fixada), voltando a USER node.
+  const [apiStage, supportStage] = noComments(read('../Dockerfile')).split(/^FROM api AS support$/m);
+  assert.ok(apiStage && supportStage !== undefined, 'estágio support');
+  assert.match(apiStage, /^FROM \S+@sha256:[0-9a-f]{64} AS api$/m);
+  assert.doesNotMatch(apiStage, /\bage\b/);
+  assert.match(supportStage, /^\s*USER root\nRUN apk add --no-cache 'age~=\d+\.\d+'\nUSER node\s*$/);
+  assert.doesNotMatch(supportStage, /COPY|FROM|CMD|ENTRYPOINT/);
   assert.match(read('offsite/Dockerfile'), /apk add --no-cache rsync openssh-client/);
   assert.match(read('offsite/offsite.sh'), /StrictHostKeyChecking=yes/);
   assert.match(read('offsite/offsite.sh'), /--include='\*\.dump\.age'/);
@@ -335,12 +342,14 @@ test('compose: o contêiner support é de profile, sem rede proxy, sem log do Do
   assert.match(s, /logging:\n\s+driver: none/);
   assert.match(s, /read_only: true/);
   assert.match(s, /- \/tmp:noexec,nosuid,size=16m/);
-  // Mesma imagem da api, sem build próprio: a CLI roda o mesmo código que a API.
+  // Estágio `support` do mesmo Dockerfile (a API mais o age); api e api-migrate usam o estágio `api`.
   const img = (t: string) => /^\s+image: (\S+)$/m.exec(t)?.[1];
-  assert.ok(img(s));
-  assert.equal(img(s), img(service('api')));
-  assert.doesNotMatch(s, /^\s+build:/m);
-  assert.match(service('api'), /^\s+build:/m);
+  assert.equal(img(s), 'portaria-support:local');
+  assert.match(s, /^\s+target: support$/m);
+  assert.match(s, /dockerfile: server\/Dockerfile/);
+  assert.match(service('api'), /^\s+target: api$/m);
+  assert.match(service('api-migrate'), /^\s+target: api$/m);
+  assert.notEqual(img(s), img(service('api')));
   assert.match(s, /SUPPORT_OPERATOR/);
   assert.match(s, /cap_drop:\n\s+- ALL/);
 });

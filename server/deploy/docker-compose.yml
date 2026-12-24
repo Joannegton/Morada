@@ -70,6 +70,7 @@ services:
     build:
       context: ../..
       dockerfile: server/Dockerfile
+      target: api
     image: portaria-server:local
     restart: "no"
     command: ["node", "src/migrate-cli.ts"]
@@ -100,8 +101,12 @@ services:
   # Só a rede backend (sem `proxy`, sem saída). A senha provisória vai ao terminal de quem roda: sem log do Docker.
   support:
     profiles: [support]
-    # Mesma imagem da `api` (construída por `docker compose build api` ou `up --build`); sem build próprio.
-    image: portaria-server:local
+    # Estágio `support` do mesmo Dockerfile: o código da `api` mais o `age` (S6: exportar só cifrado). `docker compose build support`.
+    build:
+      context: ../..
+      dockerfile: server/Dockerfile
+      target: support
+    image: portaria-support:local
     restart: "no"
     entrypoint: ["node", "src/cli/main.ts"]
     depends_on:
@@ -129,7 +134,8 @@ services:
     build:
       context: ../..
       dockerfile: server/Dockerfile
-    # O `support` usa esta mesma imagem (sem build próprio): o que roda na CLI é o que a API roda.
+      target: api
+    # O `support` é um estágio do mesmo Dockerfile (a mesma base, mais o age): o código da CLI é o da API.
     image: portaria-server:local
     restart: unless-stopped
     depends_on:

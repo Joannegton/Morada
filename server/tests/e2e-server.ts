@@ -6,7 +6,7 @@
  *   node tests/e2e-server.ts --port 8787 --api-only só a API (npm run dev:api; o Vite faz o proxy de /api e a origem aceita
  *                                                   é a do Vite: --app-origin ou APP_ORIGIN, padrão https://localhost:5173)
  *
- * Rotas só de teste (nunca existem na API real): POST /__e2e/seed, /__e2e/package e /__e2e/age-hidden.
+ * Rotas só de teste (nunca existem na API real): POST /__e2e/seed, /__e2e/user, /__e2e/package, /__e2e/age-package e /__e2e/age-hidden.
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync, existsSync, statSync } from 'node:fs';
@@ -61,20 +61,27 @@ interface SeedBody {
   autoLockMinutes?: number;
 }
 
+async function addUser(condoId: string, role: 'sindico' | 'subsindico' | 'porteiro', mustChange: boolean, name: string): Promise<{ userId: string; username: string; password: string }> {
+  const userId = randomUUID();
+  const username = `u${userId.replaceAll('-', '').slice(0, 12)}`;
+  const password = mustChange ? TEMP_PASSWORD : PASSWORD;
+  const hash = await passwords.hash(password);
+  await withCondo(pg.env.admin, condoId, (q) =>
+    q.query(
+      'INSERT INTO users (id, condo_id, username, name, role, password_hash, must_change_password, temp_password_expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+      [userId, condoId, username, name, role, hash, mustChange, mustChange ? new Date(Date.now() + 72 * 3_600_000) : null],
+    ),
+  );
+  return { userId, username, password };
+}
+
 async function seed(b: SeedBody): Promise<Record<string, unknown>> {
   const condoId = randomUUID();
-  const userId = randomUUID();
   const role = b.role ?? 'porteiro';
-  const username = `u${userId.replaceAll('-', '').slice(0, 12)}`;
-  const password = b.mustChange ? TEMP_PASSWORD : PASSWORD;
-  const hash = await passwords.hash(password);
-  await withCondo(pg.env.admin, condoId, async (q) => {
-    await q.query('INSERT INTO condos (id, name, auto_lock_minutes) VALUES ($1, $2, $3)', [condoId, 'Condomínio Teste', b.autoLockMinutes ?? 5]);
-    await q.query(
-      'INSERT INTO users (id, condo_id, username, name, role, password_hash, must_change_password, temp_password_expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-      [userId, condoId, username, 'Fulana Teste', role, hash, b.mustChange ?? false, b.mustChange ? new Date(Date.now() + 72 * 3_600_000) : null],
-    );
-  });
+  await withCondo(pg.env.admin, condoId, (q) =>
+    q.query('INSERT INTO condos (id, name, auto_lock_minutes) VALUES ($1, $2, $3)', [condoId, 'Condomínio Teste', b.autoLockMinutes ?? 5]),
+  );
+  const { userId, username, password } = await addUser(condoId, role, b.mustChange ?? false, 'Fulana Teste');
   for (const [code, unit] of b.packages ?? []) await addPackage(condoId, userId, role, code, unit);
   return { condoId, userId, username, password };
 }
@@ -163,6 +170,20 @@ const front = http.createServer((req, res) => {
   if (path === '/__e2e/package' && req.method === 'POST') {
     readBody(req)
       .then((b) => addPackage(String(b.condoId), String(b.userId), 'porteiro', String(b.code), String(b.unit)))
+      .then(() => json(res, 200, { ok: true }), fail);
+    return;
+  }
+  if (path === '/__e2e/user' && req.method === 'POST') {
+    // Outra pessoa no MESMO condomínio (ex.: dois porteiros, ou síndico e porteiro).
+    readBody(req)
+      .then((b) => addUser(String(b.condoId), b.role === 'sindico' || b.role === 'subsindico' ? b.role : 'porteiro', false, String(b.name ?? 'Beltrana Teste')))
+      .then((r) => json(res, 200, r), fail);
+    return;
+  }
+  if (path === '/__e2e/age-package' && req.method === 'POST') {
+    // Faz a encomenda (pelo código) ter chegado há `days` dias, para provar "paradas" sem esperar.
+    readBody(req)
+      .then((b) => withCondo(pg.env.admin, String(b.condoId), (q) => q.query("UPDATE packages SET received_at = now() - make_interval(days => $2::int) WHERE code = $1", [String(b.code), Number(b.days)])))
       .then(() => json(res, 200, { ok: true }), fail);
     return;
   }

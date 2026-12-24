@@ -6,8 +6,13 @@ import { ensureCurrentServiceWorker } from '../api/sw-guard';
 import { BACKGROUND_GRACE_MS, shouldEndAfterBackground, shouldSendActivity, unauthorizedNotice } from '../domain/session-guard';
 import { useAccount } from './AccountGate';
 import { CreatePassword } from './screens/CreatePassword';
+import { ToastProvider } from './kit';
 import { Entry } from './screens/Entry';
+import { Historico } from './screens/Historico';
 import { Portaria } from './screens/Portaria';
+import { Receber } from './screens/Receber';
+import { Retirar, type PickupTarget } from './screens/Retirar';
+import { can, type Role } from '../../shared/domain/permissions.ts';
 
 type Phase =
   | { name: 'loading' }
@@ -16,6 +21,63 @@ type Phase =
   | { name: 'entry'; notice: string }
   | { name: 'new-password'; me: Me }
   | { name: 'ready'; me: Me };
+
+type Tab = 'receber' | 'retirar' | 'portaria' | 'historico';
+
+const TABS: { id: Tab; label: string; icon: string }[] = [
+  { id: 'receber', label: 'Receber', icon: '📥' },
+  { id: 'retirar', label: 'Retirar', icon: '✍️' },
+  { id: 'portaria', label: 'Na portaria', icon: '📦' },
+  { id: 'historico', label: 'Histórico', icon: '🔎' },
+];
+
+/** Abas que o papel pode usar (a tela só esconde; quem decide é o servidor). */
+function tabsFor(role: Role): typeof TABS {
+  return TABS.filter((t) => (t.id === 'receber' ? can(role, 'receber') : t.id === 'retirar' ? can(role, 'retirar') : t.id === 'historico' ? can(role, 'historico') : true));
+}
+
+/** Telas do dia a dia da portaria, com a barra de abas. Trocar de aba descarta o que estava na tela (nada fica guardado). */
+function Main({ role }: { role: Role }) {
+  const tabs = tabsFor(role);
+  const [tab, setTab] = useState<Tab>('portaria');
+  const [pickupTarget, setPickupTarget] = useState<PickupTarget | null>(null);
+  return (
+    <>
+      <main class="content">
+        <h1 class="sr-only">{TABS.find((t) => t.id === tab)?.label}</h1>
+        {tab === 'receber' && <Receber role={role} />}
+        {tab === 'retirar' && <Retirar key={JSON.stringify(pickupTarget)} initial={pickupTarget} />}
+        {tab === 'portaria' && (
+          <Portaria
+            role={role}
+            onPickup={(t) => {
+              setPickupTarget(t);
+              setTab('retirar');
+            }}
+          />
+        )}
+        {tab === 'historico' && <Historico role={role} />}
+      </main>
+      <nav class="tabbar" aria-label="Abas">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            class={`tabbar__item ${tab === t.id ? 'tabbar__item--active' : ''}`}
+            aria-current={tab === t.id ? 'page' : undefined}
+            onClick={() => {
+              if (t.id === 'retirar') setPickupTarget(null);
+              setTab(t.id);
+            }}
+          >
+            <span aria-hidden="true">{t.icon}</span>
+            {t.label}
+          </button>
+        ))}
+      </nav>
+    </>
+  );
+}
 
 const BACKGROUND_ENDED = 'Você saiu do app por mais de 1 minuto. Entre de novo.';
 const NOT_LEFT = 'Sem conexão. Você ainda não saiu.';
@@ -274,15 +336,14 @@ export function ClientApp() {
               Trocar de pessoa
             </button>
           </header>
-          <main class="content">
-            <h1 class="sr-only">Na portaria</h1>
-            {leaveError && (
-              <p class="error" role="alert">
-                {leaveError}
-              </p>
-            )}
-            {account.view ?? <Portaria />}
-          </main>
+          {leaveError && (
+            <p class="error" role="alert">
+              {leaveError}
+            </p>
+          )}
+          <ToastProvider>
+            {account.view ?? <Main role={phase.me.user.role} />}
+          </ToastProvider>
         </div>
       );
   }
