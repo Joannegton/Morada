@@ -121,7 +121,7 @@ O backup diário já roda sozinho no serviço `backup` (03:00 UTC; 7 diários + 
 4. `.env`: `BACKUP_OFFSITE_TARGET=usuario@destino:/caminho/`.
 5. `docker compose --profile offsite up -d --build offsite`.
 
-A retenção do destino é dele (ex.: cron lá com `find /caminho -name '*.dump.age*' -mtime +45 -delete`); proteja o destino contra sobrescrita (snapshots ou `chattr +i`). Como o arquivo já é cifrado, o destino não precisa ser confiável quanto ao sigilo. rclone não vem na imagem (superfície menor); se precisar dele, monte a sua própria cópia a partir de `backups/`.
+A retenção do destino é dele (ex.: cron lá com `find /caminho -name '*.dump.age*' -mtime +30 -delete`; **30 dias**, o mesmo prazo prometido aos titulares); proteja o destino contra sobrescrita (snapshots ou `chattr +i`). Como o arquivo já é cifrado, o destino não precisa ser confiável quanto ao sigilo. rclone não vem na imagem (superfície menor); se precisar dele, monte a sua própria cópia a partir de `backups/`.
 
 ## 10. Teste de restauração (faça agora e depois a cada trimestre)
 
@@ -177,4 +177,4 @@ Faça um dump antes (`docker compose exec backup backup.sh dump`). Os digests da
 - **O age detecta corrupção, não falsificação.** Por isso o `.sha256` é assinado (item 5): sem isso, quem tivesse a chave pública (que é pública por natureza) poderia gravar um dump falso na cópia externa. Trate as chaves públicas do age como confidenciais.
 - **A chave privada dos backups não está na VPS** (de propósito) e existe em 2 cópias offline. Perder as duas significa perder a capacidade de restaurar; comprometer uma delas significa que quem também tiver um dump (por exemplo, da cópia externa) o lê. Se uma cópia vazar, gere um par novo, troque `age-recipients.txt` e descarte os dumps antigos quando houver novos.
 - **HSTS com `includeSubDomains`** vale para o domínio inteiro e fica no cache do navegador por 1 ano: para staging, use um domínio (ou subdomínio) em que nenhum outro subdomínio precise de HTTP puro.
-- Os titulares (moradores e também os porteiros: nome, usuário, trilha) precisam do aviso de privacidade e o condomínio (controlador) do termo com você (operador). Plano de incidente, registro das operações (art. 37) e o aviso final chegam com o PR 9; até lá, trate qualquer suspeita de vazamento como incidente e avise o síndico.
+- Os titulares (moradores e também os porteiros: nome, usuário, trilha) precisam do aviso de privacidade e o condomínio (controlador) do termo com você (operador). Plano de incidente e modelo do registro das operações (art. 37): `docs/operacao.md`.

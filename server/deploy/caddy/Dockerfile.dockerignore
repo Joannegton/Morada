@@ -6,7 +6,6 @@
 !tsconfig.node.json
 !vite.config.ts
 !index.html
-!scripts/sync-origin.ts
 !public
 !src
 !shared

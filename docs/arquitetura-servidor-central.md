@@ -1,12 +1,12 @@
 # Arquitetura do servidor central (decisão de 2026-12-23)
 
-Status: desenho alvo, referência para os PRs da migração. O código atual (cofre no aparelho e sincronização E2E) continua até a remoção (PR 9).
+Status: desenho alvo, referência da migração. O cofre no aparelho e a sincronização E2E foram removidos no PR 9.
 
 ## Decisão
 
 Em 2026-12-23 o usuário decidiu que os dados ficam num **Postgres numa VPS, legível pelo servidor**. Login, permissões e hierarquia são aplicados no servidor. O suporte (o próprio usuário) troca o síndico e redefine senhas.
 
-Esta decisão **substitui a do ID-012** (servidor que guarda só blobs cifrados de ponta a ponta). Ficam superados `docs/arquitetura-sync.md` e `docs/cofre-fechaduras.md`. A proteção deixa de ser criptografia de ponta a ponta e passa a ser controle de acesso e operação.
+Esta decisão **substitui a do ID-012** (servidor que guarda só blobs cifrados de ponta a ponta). Ficam superados `docs/historico/arquitetura-sync.md` e `docs/historico/cofre-fechaduras.md`. A proteção deixa de ser criptografia de ponta a ponta e passa a ser controle de acesso e operação.
 
 ## Visão geral
 
@@ -76,11 +76,11 @@ CLI no contêiner `support`, via SSH com chave FIDO2, sem painel web. Todo coman
 - O servidor e quem o opera **leem tudo**: nomes, aptos, códigos, assinaturas e telefones de todos os condomínios. A frase "o servidor não consegue lê-los" não vale mais.
 - **Auditoria (S6):** protege contra erro e dá transparência; **não** protege contra um operador mal-intencionado com acesso ao servidor.
 - **Papéis (S19):** o condomínio é o controlador (síndico); o usuário, que opera suporte e hospedagem, é o operador (termo com cada condomínio: finalidade, segurança, prazos, incidentes, devolução ou exclusão); o provedor da VPS é suboperador (preferir datacenter no Brasil; fora é transferência internacional, art. 33).
-- **Incidente:** plano com prazos, comunicação ao controlador e à ANPD. **Registro das operações** (art. 37) com modelo no `server/README`.
+- **Incidente:** plano com prazos, comunicação ao controlador e à ANPD. **Registro das operações** (art. 37) com modelo em `docs/operacao.md`.
 - **Titulares (S20):** moradores e também os porteiros (nome, usuário, trilha). Direitos: a administração apaga telefones, desativa moradores e corrige nome de retirada (com evento); o suporte exclui um registro a pedido (auditado) e exporta ou apaga o condomínio; o morador vê as próprias encomendas. Teto de 5000 pendentes por condomínio.
 - **Backups (S19):** dumps sempre cifrados com `age`; chave privada fora da VPS, em 2 cópias separadas; dump pré-restauração também cifrado; cópia externa; 7 diários e 4 semanais (até 30 dias). O volume do Postgres fica em claro se o provedor não cifrar.
 - **Retenção:** baixadas após `retention_days` (padrão 180), com eventos e assinaturas; pendentes nunca; `audit_log` 365 dias.
-- **Minimização:** os dados de hoje, mais `username` e hash da senha; sem CPF, RG, e-mail nem IP guardado (exceto o `access_log` de logins, se ligado, S11).
+- **Minimização:** os dados de hoje, mais `username` e hash da senha; sem CPF, RG nem e-mail. Para o bloqueio de login (S4), `login_failures` guarda por 1 dia o usuário digitado e o prefixo de IP (/24 ou /64) das tentativas que falharam, e o expurgo apaga; não é o `access_log` de logins (S11), que fica desligado.
 - **Logs:** sem IP, usuário, corpo, cookie nem senha; erros só com o código.
 - **Marco Civil, art. 15 (S11): pendente de confirmação jurídica do usuário.** A tabela `access_log` (só logins, IP com porta, 6 meses) fica pronta e **desligada** (`ACCESS_LOG=off`) até a confirmação. O texto de LGPD muda conforme a decisão.
 

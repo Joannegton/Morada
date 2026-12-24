@@ -1,15 +1,12 @@
 # Portaria Encomendas — guia para o Claude
 
 PWA (Preact + TypeScript + Vite), cliente de uma API própria (`server/`, Node 24 + Postgres) numa VPS. Os dados ficam no servidor, legíveis por ele; login, permissões e hierarquia são aplicados no servidor.
-Decisão do usuário de 2026-12-23, que substitui a do ID-012 (E2E). Desenho em `docs/arquitetura-servidor-central.md`.
-Para segurança e LGPD do modelo novo, leia `docs/arquitetura-servidor-central.md` e a seção "Mudança de arquitetura" do README. O restante do README descreve o legado.
-
-> **Migração em andamento.** O bloco "Legado (cofre)" vale só para `src/crypto/`, `src/db/` e os módulos de sync/cofre existentes; neles só correções, nenhuma funcionalidade nova, até a remoção (PR 9 do plano). Todo o resto segue as "Regras novas". Código novo não importa `src/crypto/` nem `src/db/`. As "Regras que continuam" valem para os dois; em conflito vale a mais restritiva.
+Decisão do usuário de 2026-12-23. Desenho em `docs/arquitetura-servidor-central.md`; segurança e LGPD no README; rotina em `docs/operacao.md`. O cofre local e a sincronização E2E foram removidos (PR 9); o desenho antigo fica em `docs/historico/`.
 
 ## Comandos
 
 - `npm run dev` — servidor HTTPS (certificado de teste) acessível pela rede local
-- `npm test` — Vitest (testes em `tests/**/*.test.ts`, ambiente node + fake-indexeddb)
+- `npm test` — Vitest (testes em `tests/**/*.test.ts`, ambiente node)
 - `npm run typecheck` — `tsc` do app e de `scripts/`, `e2e/` (tsconfig.node.json)
 - `npm run build` — typecheck + build para `dist/`
 - `npm run e2e` — Playwright (`e2e/*.spec.ts`), celular simulado contra o build de produção
@@ -21,15 +18,12 @@ O backlog fica em `backlog.md`, mantido pelo agente `produto`.
 
 ## Camadas (respeite a direção das dependências)
 
-Alvo da migração:
-
 - `shared/domain/` — regras puras usadas por `src/` e `server/` (etiqueta, encomenda, CSV, permissões, senha). Sem DOM, sem IndexedDB, sem Node específico. Imports com extensão `.ts`.
 - `src/domain/` — só o que é da tela.
-- `src/api/` — `fetch` para a API; substitui `src/db/`.
+- `src/api/` — `fetch` para a API da própria origem.
 - `src/ui/` — telas e componentes Preact. Nenhuma camada importa `ui/`.
 - `server/` — projeto Node próprio (`package.json`, testes `node:test`). Importa `shared/` e nada de `src/`; `src/` não importa nada dele; conversam por HTTP.
 
-Legado, até a remoção: `src/crypto/` (Web Crypto; não importa `db/` nem `ui/`) e `src/db/` (IndexedDB, sessão cifrada, backup). `src/domain/` segue puro.
 
 ## Regras novas (valem para tudo que for escrito a partir de agora)
 
@@ -56,21 +50,13 @@ Legado, até a remoção: `src/crypto/` (Web Crypto; não importa `db/` nem `ui/
 ## Regras que continuam
 
 - Zero CDN, zero script inline, nada de `innerHTML`/`dangerouslySetInnerHTML`. CSP com `script-src 'self'` e `connect-src 'self'`.
-- Sem analytics e sem chamadas de rede para terceiros. A única rede é a API da própria origem (no legado, até o PR 9, também a origem de `VITE_SYNC_ORIGIN`).
+- Sem analytics e sem chamadas de rede para terceiros. A única rede é a API da própria origem.
 - Minimização LGPD: não adicionar CPF, RG, e-mail ou outros dados não previstos sem decisão explícita.
 - Entrada de etiqueta limitada em tamanho e a `[A-Za-z0-9-_.]`; CSV neutraliza `= + - @` e nunca leva telefone.
 - Não adicionar dependências de runtime sem justificar (tamanho do bundle, superfície de ataque).
-
-## Legado (cofre): vale só para o código atual até a remoção
-
-- Nada de dado pessoal em texto puro fora da sessão: todo registro persistido passa pelo vault.
-  - Única exceção: `meta['login-index']` (ID-058u, `docs/cofre-fechaduras.md`). Índice local de entrada por usuário, só com tags HMAC-SHA-256 (chave não extraível) e o número da fechadura; o usuário nunca é gravado em claro; fora de backup, sync e cópia; a entrada sai na mesma transação da remoção da pessoa; é recriado no `clearAll`.
-- O PIN e a chave nunca são gravados nem logados. As chaves de uso (dados, ids, KEK) são não extraíveis. O segredo mestre M só existe em bytes de forma transitória (geração, troca de PIN, migração v2→v4, pareamento, código de recuperação, rotação); nunca é gravado nem enviado sem embrulho; no desbloqueio é desembrulhado direto para chave não extraível.
-- Sincronização **opcional**, cifrada de ponta a ponta, só para `VITE_SYNC_ORIGIN` (ID-012; `docs/arquitetura-sync.md`). Sem a variável, `connect-src 'self'`.
-- Restauração de backup valida PIN e integridade antes de apagar qualquer coisa.
 
 ## Estilo
 
 - TypeScript estrito, sem `any` novo.
 - Textos da interface em português do Brasil, curtos e diretos (usuário é porteiro, no celular, com pressa).
-- Erros de domínio em `shared/errors.ts` (que `src/errors.ts` reexporta).
+- Erros de domínio em `shared/errors.ts`.

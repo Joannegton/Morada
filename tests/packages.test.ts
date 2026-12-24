@@ -9,8 +9,8 @@ import {
   markDelivered,
   normalizeUnit,
   sameUnit,
-} from '../src/domain/packages';
-import { csvCell, toCsv } from '../src/domain/csv';
+} from '../shared/domain/packages.ts';
+import { csvCell, toCsv } from '../shared/domain/csv.ts';
 
 const now = new Date('2026-11-27T10:00:00Z');
 const base = { code: 'ABC123', carrier: 'outra' as const, block: 'a', unit: '0302', recipientName: '  Maria\n Silva ' };

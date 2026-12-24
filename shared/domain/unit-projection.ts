@@ -2,7 +2,7 @@ import { cleanText, normalizeBlock, normalizeUnit, sameUnit, unitLabel } from '.
 import { CARRIER_LABEL, type Carrier, type PackageRecord, type PackageStatus } from './types.ts';
 
 /**
- * Projeção mínima de um apartamento (docs/area-morador.md, 2.2).
+ * Projeção mínima de um apartamento (docs/historico/area-morador.md, 2.2).
  * Só estes campos podem sair da portaria: nunca quem retirou, assinatura, motivo, porteiro,
  * trilha de eventos, telefones, código inteiro nem nome completo.
  */

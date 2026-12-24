@@ -8,8 +8,8 @@ import {
   parseStaffRecord,
   staffConflict,
   type StaffRecord,
-} from '../src/domain/staff';
-import { UserError } from '../src/errors';
+} from '../shared/domain/staff.ts';
+import { UserError } from '../shared/errors.ts';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const rec = (n: number, over: Partial<StaffRecord> = {}): StaffRecord => ({

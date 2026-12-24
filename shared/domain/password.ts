@@ -1,8 +1,8 @@
 /**
- * Regra da senha (ID-058s). Puro: sem DOM, sem IndexedDB.
+ * Regra da senha (ID-058s). Puro: sem DOM nem Node específico.
  *
- * Tudo roda sobre a forma NFKC, a mesma que o PBKDF2 recebe (`pbkdf2Material` em crypto/vault.ts): o que o app valida é
- * exatamente o que deriva a chave. Tamanho em code points pós-NFKC.
+ * Tudo roda sobre a forma NFKC, a mesma que o servidor entrega ao scrypt (`server/src/password.ts`): o que a tela valida é
+ * exatamente o que vira hash. Tamanho em code points pós-NFKC.
  */
 import { isGuessablePin } from './guessable-pin.ts';
 
@@ -23,8 +23,8 @@ export const INVALID_CHARACTER_MESSAGE = 'A senha tem um caractere que não pode
 
 /**
  * Limite de versão do Unicode: \p{Cn} (não atribuído) e a normalização NFKC dependem da versão do Unicode do motor JS do
- * aparelho. Um caractere recente pode ser aceito num aparelho e recusado em outro; a derivação da chave usa o mesmo NFKC
- * de cada motor, então só vale para senhas com caracteres muito novos (documentado em docs/cofre-fechaduras.md).
+ * aparelho. Um caractere recente pode ser aceito num aparelho e recusado em outro; o servidor normaliza com o NFKC do
+ * Node, então só difere para senhas com caracteres muito novos.
  */
 
 export interface PasswordOptions {
@@ -33,7 +33,7 @@ export interface PasswordOptions {
   username?: string;
 }
 
-/** Forma que o PBKDF2 recebe. */
+/** Forma que o scrypt recebe. */
 export const nfkc = (s: string): string => s.normalize('NFKC');
 
 /** Mesma senha depois do NFKC (comparações nova≠atual etc.). */
@@ -70,7 +70,7 @@ function fold(s: string): string {
 
 const codePoints = (s: string): string[] => Array.from(s);
 
-/** Tamanho da senha: code points depois do NFKC (o que o PBKDF2 recebe). Único contador do app (limites, dicas de sync). */
+/** Tamanho da senha: code points depois do NFKC (o que o scrypt recebe). Único contador (limites e dicas). */
 export const passwordLength = (pw: string): number => codePoints(nfkc(pw)).length;
 
 /**

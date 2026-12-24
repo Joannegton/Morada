@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { changeAdminPin, closeAdmin, createLockedVault, createSharedLockVault, openAdminLock, openVaultLock, promoteFromShared, rotateAdminKey } from '../src/crypto/locks';
-import { existingPasswordFormatOk, isGuessablePassword, passwordLength, passwordRuleText, passwordShortfall, samePassword, validateNewPassword } from '../src/domain/password';
-import { UserError } from '../src/errors';
+import { existingPasswordFormatOk, isGuessablePassword, passwordLength, passwordRuleText, passwordShortfall, samePassword, validateNewPassword } from '../shared/domain/password.ts';
+import { UserError } from '../shared/errors.ts';
 
 const INVALID = 'A senha tem um caractere que não pode ser usado. Troque por letras, números ou símbolos.';
 const common = (pw: string, username?: string) => validateNewPassword(pw, { admin: false, username });
@@ -177,51 +176,13 @@ describe('existingPasswordFormatOk', () => {
     expect(common('Girassol \u0663\u0664!')).toBe(INVALID);
   });
 });
-
 /** Mesma senha em caracteres de largura total: igual depois do NFKC. */
 const fullwidth = (s: string) => Array.from(s, (c) => (c >= '!' && c <= '~' ? String.fromCodePoint(c.codePointAt(0)! + 0xfee0) : c)).join('');
 
 describe('nova == atual na forma NFKC', () => {
-  const A = 'Ponte de vidro 4829!';
-  const B = 'Sol de inverno 7301!';
-  it('changeAdminPin', async () => {
-    const { header } = await createLockedVault(5, A);
-    await expect(changeAdminPin(header, 5, A, fullwidth(A))).rejects.toThrow(/diferente da atual/);
-  });
-  it('rotateAdminKey', async () => {
-    const { header } = await createLockedVault(5, A);
-    const admin = await openAdminLock(header, 5, A);
-    try {
-      await expect(rotateAdminKey(header, admin, [{ number: 5, currentPin: A, newPin: fullwidth(A) }])).rejects.toThrow(/diferente da atual/);
-    } finally {
-      closeAdmin(admin);
-    }
-  });
-  it('promoteFromShared: síndico igual à portaria, e portaria nova igual à atual ou ao síndico', async () => {
-    const { header } = await createSharedLockVault(A);
-    const admin = await openAdminLock(header, 0, A);
-    try {
-      await expect(promoteFromShared(header, admin, A, { number: 3, pin: fullwidth(A) })).rejects.toThrow(/diferente da senha da portaria/);
-      await expect(promoteFromShared(header, admin, A, { number: 3, pin: B }, { newPin: fullwidth(A) })).rejects.toThrow(/diferente da atual/);
-      await expect(promoteFromShared(header, admin, A, { number: 3, pin: B }, { newPin: fullwidth(B) })).rejects.toThrow(/diferente da senha do síndico/);
-    } finally {
-      closeAdmin(admin);
-    }
-  });
-});
-
-describe('camada db/crypto', () => {
-  it('cofre novo (fechadura 0) usa a regra comum nova; a administração pede 12', async () => {
-    await expect(createSharedLockVault('482915')).rejects.toBeInstanceOf(UserError);
-    await expect(createSharedLockVault('portaria1')).rejects.toBeInstanceOf(UserError);
-    await expect(createLockedVault(5, 'rio azul 7')).rejects.toThrow(/12 caracteres/);
-    await expect(createLockedVault(5, 'Rio azul 777!')).resolves.toBeDefined();
-  });
-  it('migração: o PIN numérico de 6 dígitos de hoje ainda abre a fechadura 0', async () => {
-    const { header } = await createSharedLockVault('121212', { existingPin: true });
-    await expect(openVaultLock(header, 0, '121212')).resolves.toBeDefined();
-    await expect(createSharedLockVault('12345', { existingPin: true })).rejects.toBeInstanceOf(UserError);
-    const alpha = await createSharedLockVault('portaria1', { existingPin: true });
-    await expect(openVaultLock(alpha.header, 0, 'portaria1')).resolves.toBeDefined();
+  it('samePassword vê a mesma senha em largura total', () => {
+    const a = 'Ponte de vidro 4829!';
+    expect(samePassword(a, fullwidth(a))).toBe(true);
+    expect(samePassword(a, 'Sol de inverno 7301!')).toBe(false);
   });
 });

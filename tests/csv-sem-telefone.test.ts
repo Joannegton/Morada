@@ -1,28 +1,21 @@
-import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
-import { passthroughCoordinator } from '../src/db/coordination';
-import { openDatabase } from '../src/db/database';
-import { Session, initializeVault } from '../src/db/session';
-import { toCsv } from '../src/domain/csv';
-import { formatPhoneBR } from '../src/domain/phone';
+import { toCsv } from '../shared/domain/csv.ts';
+import { formatPhoneBR } from '../shared/domain/phone.ts';
+import type { PackageRecord } from '../shared/domain/types.ts';
 
 describe('planilha CSV e telefones (LGPD)', () => {
-  it('não tem coluna nem valor de telefone mesmo com contatos cadastrados', async () => {
-    const db = await openDatabase('csv-sem-telefone');
-    const key = await initializeVault(db, 'Girassol azul 42!', passthroughCoordinator);
-    const s = await Session.open(db, key, passthroughCoordinator);
-    await s.setOperator('Ana');
-    await s.receive({ code: 'ML1', carrier: 'mercado_livre', block: 'A', unit: '302', recipientName: 'Maria' });
-    await s.saveContact('A', '302', [{ phone: '11987654321', label: 'Dona Rosa' }, { phone: '1134567890' }]);
-
-    const csv = toCsv(s.list());
+  it('não tem coluna nem valor de telefone, mesmo se o registro trouxer telefone em campo livre', () => {
+    const rec = {
+      id: 'p1', code: 'ML1', carrier: 'mercado_livre', block: 'A', unit: '302', recipientName: 'Maria',
+      status: 'pending', receivedAt: '2026-12-01T12:00:00.000Z', receivedBy: 'Ana', events: [],
+      // campos que não existem no tipo: um telefone que vazasse por engano não pode sair na planilha
+      phone: '11987654321', contacts: [{ phone: '1134567890', label: 'Dona Rosa' }],
+    } as unknown as PackageRecord;
+    const csv = toCsv([rec], 'America/Sao_Paulo');
     const header = csv.split(/\r?\n/).find((l) => l.length > 0) ?? '';
     expect(header.toLowerCase()).not.toMatch(/telefone|fone|celular|whatsapp|contato/);
-    for (const phone of ['11987654321', '1134567890', '987654321', '34567890', '98765-4321', '3456-7890']) {
+    for (const phone of ['11987654321', '1134567890', '987654321', '34567890', '98765-4321', '3456-7890', formatPhoneBR('11987654321'), formatPhoneBR('1134567890'), 'Dona Rosa']) {
       expect(csv).not.toContain(phone);
     }
-    expect(csv).not.toContain(formatPhoneBR('11987654321'));
-    expect(csv).not.toContain(formatPhoneBR('1134567890'));
-    expect(csv).not.toContain('Dona Rosa');
   });
 });
