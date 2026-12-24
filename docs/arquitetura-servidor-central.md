@@ -180,7 +180,7 @@ Sx = item da revisão. Cada um indica o PR em que entra e os testes que exige.
 - Sem GRANT para `portaria_app`, que grava só por `auth_ok` e `auth_fail`. Leitura só pela CLI (auditada).
 - **Desligada por padrão** (`ACCESS_LOG=off`) até o usuário confirmar com um jurídico se a aplicação se enquadra como provedor de aplicação obrigado ao art. 15. O texto da LGPD muda conforme a decisão.
 - Testes: desligado, nada é gravado; ligado, grava só no login; expurgo com 6 meses e 1 dia.
-- **Porta atrás do proxy (anotado no PR 2b):** o IP do `access_log` leva a porta de origem só quando a API fala direto com o cliente. Atrás do Caddy, a API grava o IP sem porta; o Caddy repassar a porta (`X-Client-Port`) e a API usá-la fica para o PR 3.
+- **Porta atrás do proxy (anotado no PR 2b):** o IP do `access_log` leva a porta de origem só quando a API fala direto com o cliente. Atrás do Caddy, a API grava o IP sem porta; feito no PR 3: o Caddy repassa `X-Client-Port` e a API o lê só com o socket em `TRUST_PROXY_FROM`, gravando `ip:porta`.
 
 **S12. Assinatura.** PRs 4 e 5b.
 - Na gravação, lê o **IHDR**: largura e altura ≤ 2000 px, tipo PNG válido, sem chunks além de IHDR, IDAT, IEND (e PLTE/tRNS), até 512 KiB.

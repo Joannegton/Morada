@@ -34,8 +34,10 @@
 		max_size 4MiB
 	}
 
+	# HSTS e sem "Server" em TODAS as respostas (app e API). Atenção: includeSubDomains vale para o domínio inteiro; em staging use um
+	# domínio que não tenha outros subdomínios sem HTTPS (ou um domínio de teste só para isso).
 	header {
-		Strict-Transport-Security "max-age=31536000"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
 
@@ -43,11 +45,34 @@
 	@api path /healthz /api/*
 	handle @api {
 		reverse_proxy api:8080 {
-			# O IP do cliente é o que o Caddy viu: nunca um cabeçalho do Cloudflare vindo de fora.
+			# S4: SOBRESCREVE (nunca acrescenta) o X-Forwarded-For com o IP que o Caddy viu; a API lê o último item e só
+			# com o socket em TRUST_PROXY_FROM. Nunca um cabeçalho do Cloudflare vindo de fora.
+			header_up X-Forwarded-For {remote_host}
+			# S11: porta de origem, para o access_log (a API só a lê com o socket em TRUST_PROXY_FROM).
+			header_up X-Client-Port {remote_port}
 			header_up -CF-Connecting-IP
 		}
 	}
+	# O app (dist/ embutido na imagem, ver caddy/Dockerfile). Qualquer outro caminho que não seja arquivo dá 404 (o app não tem rotas:
+	# é uma página só). S21: os cabeçalhos de segurança do app são EXATAMENTE os de public/_headers (server/tests/deploy.test.ts compara,
+	# somando o HSTS acima) e valem SÓ aqui: a API define os dela (ex.: a CSP `sandbox` da assinatura, S12) e o Caddy não os sobrescreve.
 	handle {
-		respond "not found" 404
+		header {
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"
+			Cross-Origin-Opener-Policy "same-origin"
+		}
+		# O service worker nunca fica em cache do navegador (atualização do app).
+		@sw path /sw.js
+		header @sw Cache-Control "no-cache"
+		# /assets/* tem hash no nome (Vite): cache longo e imutável.
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		root * /srv
+		encode zstd gzip
+		file_server
 	}
 }

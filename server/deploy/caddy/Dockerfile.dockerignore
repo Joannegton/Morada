@@ -1,0 +1,14 @@
+# Contexto da imagem do Caddy (docker build -f server/deploy/caddy/Dockerfile .): só o que o build do app copia.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.node.json
+!vite.config.ts
+!index.html
+!scripts/sync-origin.ts
+!public
+!src
+!shared
+**/node_modules
+**/.env*

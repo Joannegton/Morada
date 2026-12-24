@@ -3,7 +3,7 @@ FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809
 ENV NODE_ENV=production
 WORKDIR /app
 COPY server/package.json server/package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY server/src ./src
 COPY server/migrations ./migrations
 # Domínio compartilhado com o app. Em /shared para que "../../shared" a partir de /app/src resolva como no repositório.

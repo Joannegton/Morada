@@ -14,6 +14,7 @@ export const RESET_PUBLIC = `
   DROP FUNCTION IF EXISTS auth_lock_state(text, text);
   DROP FUNCTION IF EXISTS audit_verify_anchored(uuid);
   DROP FUNCTION IF EXISTS audit_head(uuid);
+  DROP FUNCTION IF EXISTS portaria_apply_grants();
   DROP FUNCTION IF EXISTS auth_login(text, text);
   DROP FUNCTION IF EXISTS auth_session(bytea);
   DROP FUNCTION IF EXISTS auth_fail(text, text, text);

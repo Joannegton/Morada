@@ -1,5 +1,5 @@
-# Entrega no servidor caseiro (ID-027 + ID-041). Guia completo: ../README.md ("Operação").
-# Uso: sh gerar-segredos.sh && cp env.example .env && docker compose up -d --build
+# Deploy na VPS (ID-085). Guia completo: ../../docs/deploy-vps.md.
+# Uso: sh gerar-segredos.sh && cp env.example .env && (age-recipients.txt com 2 chaves públicas) && docker compose up -d --build
 #
 # Só o Caddy publica porta (80 e 443). A API e o banco não são publicados.
 # Todas as imagens estão fixadas por digest (para atualizar, veja "Atualização das imagens" no README do servidor).
@@ -66,9 +66,11 @@ services:
 
   # Execução única: aplica as migrations com o dono do schema e sai. Só ele tem a credencial do dono.
   api-migrate:
+    # Mesma imagem da `api` (build idêntico: o Compose constrói uma vez só).
     build:
       context: ../..
       dockerfile: server/Dockerfile
+    image: portaria-server:local
     restart: "no"
     command: ["node", "src/migrate-cli.ts"]
     depends_on:
@@ -173,8 +175,10 @@ services:
       start_period: 10s
 
   caddy:
+    # Serve o app (dist/ embutido na imagem) e encaminha /api/* e /healthz para a api. Contexto: a raiz do repositório.
     build:
-      context: ./caddy
+      context: ../..
+      dockerfile: server/deploy/caddy/Dockerfile
     image: portaria-caddy:local
     restart: unless-stopped
     depends_on:
@@ -210,8 +214,9 @@ services:
     mem_limit: 256m
     pids_limit: 200
 
-  # Dump diário (pg_dump -Fc) com rotação de 7 diários + 4 semanais.
-  # Só lê: papel portaria_backup (só SELECT no schema public). Sem internet (só a rede backend).
+  # Dump diário (pg_dump -Fc | age) com rotação de 7 diários + 4 semanais (S19). Sai cifrado por pipe: nunca há dump em claro
+  # em disco. Só lê: papel portaria_backup (só SELECT no schema public). Sem internet (só a rede backend).
+  # Só as chaves PÚBLICAS do age (age-recipients.txt, 2 ou mais) ficam na VPS; a privada é usada só no restore.sh.
   backup:
     build:
       context: ./backup
@@ -223,11 +228,14 @@ services:
       db:
         condition: service_healthy
     networks: [backend]
-    secrets: [backup_password]
+    secrets: [backup_password, backup_sign_key]
+    # init: reaproveita o processo-filho encerrado (o loop do sh roda pg_dump, age e ssh-keygen).
+    init: true
     environment:
       BACKUP_HOUR: ${BACKUP_HOUR:-3}
     volumes:
       - ${BACKUP_DIR:-./backups}:/backups
+      - ${AGE_RECIPIENTS_FILE:-./age-recipients.txt}:/age-recipients.txt:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -249,6 +257,35 @@ services:
       start_period: 5m
       # Docker Engine 25+: checa a cada 10 s durante o start_period (o `up --wait` não espera a primeira hora).
       start_interval: 10s
+
+  # Cópia externa opcional (profile `offsite`): `docker compose --profile offsite up -d --build offsite`. Só envia os arquivos
+  # já cifrados por rsync/ssh; não tem acesso ao banco nem à chave privada. Única parte do backup com saída para a internet.
+  offsite:
+    profiles: [offsite]
+    build:
+      context: ./offsite
+    image: portaria-offsite:local
+    restart: unless-stopped
+    user: "1000:1000"
+    networks: [edge]
+    secrets: [backup_ssh_key, backup_known_hosts]
+    environment:
+      BACKUP_OFFSITE_TARGET: ${BACKUP_OFFSITE_TARGET:-}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 128m
+    pids_limit: 100
 
 networks:
   # Só db + api + backup, sem saída.
@@ -275,6 +312,15 @@ secrets:
   # Só o `db` (initdb) e o contêiner `support` (CLI de suporte). Nunca o `api` (S2).
   maint_password:
     file: ./secrets/maint_password
+  # Só o `offsite` (opcional). Arquivos vazios por padrão (gerar-segredos.sh).
+  # Chave de ASSINATURA dos .sha256 (ssh-keygen -Y sign), só no `backup`. A pública de verificação (secrets/backup_sign_key.pub) vai
+  # para FORA da VPS e da cópia externa (veja docs/deploy-vps.md).
+  backup_sign_key:
+    file: ./secrets/backup_sign_key
+  backup_ssh_key:
+    file: ./secrets/backup_ssh_key
+  backup_known_hosts:
+    file: ./secrets/backup_known_hosts
 
 volumes:
   pgdata:
