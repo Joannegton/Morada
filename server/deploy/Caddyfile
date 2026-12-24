@@ -29,7 +29,7 @@
 }
 
 {$SITE_ADDRESS:localhost} {
-	# O push da API aceita 2 MiB; 4 MiB é o teto de qualquer rota (a API ainda aplica o dela).
+	# Teto de qualquer rota; a API ainda aplica o dela (64 KiB nas rotas de autenticação).
 	request_body {
 		max_size 4MiB
 	}
@@ -39,8 +39,8 @@
 		-Server
 	}
 
-	# Só a API pública. O listener administrativo (ADMIN_PORT) nem está nesta rede.
-	@api path /healthz /v1/*
+	# Só a API: /api/* (mesma origem do app, sem CORS) e o /healthz.
+	@api path /healthz /api/*
 	handle @api {
 		reverse_proxy api:8080 {
 			# O IP do cliente é o que o Caddy viu: nunca um cabeçalho do Cloudflare vindo de fora.

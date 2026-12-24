@@ -72,6 +72,8 @@ jobs:
           -v owner_pw=ownerpw-ci-123456 -v app_pw=apppw-ci-1234567 -v backup_pw=backuppw-ci-123456 -v maint_pw=maintpw-ci-123456 -f deploy/roles.sql
       - run: npm test
       - name: Validar o compose (segredos de mentira)
+        env:
+          APP_ORIGIN: https://portaria.example
         run: sh deploy/gerar-segredos.sh && docker compose -f deploy/docker-compose.yml config -q
       - name: Smoke do docker build
         run: docker build -f server/Dockerfile -t portaria-server-smoke .

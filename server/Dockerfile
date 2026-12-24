@@ -9,8 +9,6 @@ COPY server/migrations ./migrations
 # Domínio compartilhado com o app. Em /shared para que "../../shared" a partir de /app/src resolva como no repositório.
 COPY shared /shared
 # Node 24 roda TypeScript direto (type stripping): sem passo de build.
-# Diário de segurança (seção 4.2): volume próprio, diretório 0700, do usuário node.
-RUN mkdir -m 0700 /journal && chown node:node /journal
 USER node
 EXPOSE 8080
 CMD ["node", "src/index.ts"]
