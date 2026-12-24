@@ -62,7 +62,7 @@ No compose, o script roda uma vez na criação do volume (`/docker-entrypoint-in
 
 ## Suporte (CLI)
 
-O suporte cria o condomínio e o síndico, redefine senhas e lê a auditoria pela CLI, sem painel web. Roda no serviço `support` do compose (profile `support`: não sobe com `up`, sem a rede `proxy`, sem log do Docker), com o segredo do `portaria_maint` (`secrets/maint_password`), que a `api` não tem. Usa a **mesma imagem** da `api` (`portaria-server:local`, sem build próprio): rode `docker compose build api` (ou `up -d --build`) antes e depois de cada atualização, senão a CLI roda código antigo. Exporte `SUPPORT_OPERATOR=$(id -un)` para o usuário do host ir na auditoria:
+O suporte cria o condomínio e o síndico, redefine senhas e lê a auditoria pela CLI, sem painel web. Roda no serviço `support` do compose (profile `support`: não sobe com `up`, sem a rede `proxy`, sem log do Docker), com o segredo do `portaria_maint` (`secrets/maint_password`), que a `api` não tem. Usa o estágio `support` do mesmo Dockerfile da API (`portaria-support:local`: o código da `api` mais o binário `age`, que a `api` não tem): rode `docker compose --profile support build support` a cada atualização, senão a CLI roda código antigo. A lista completa de comandos (trocar síndico, sessões, suspender, exportar, pedidos de titulares, fim de contrato, auditoria) e o roteiro de cada um estão em `../docs/suporte-cli.md`. Exporte `SUPPORT_OPERATOR=$(id -un)` para o usuário do host ir na auditoria:
 
 ```sh
 cd deploy
@@ -70,7 +70,7 @@ export SUPPORT_OPERATOR=$(id -un)
 docker compose run --rm support condo criar --nome "Residencial Aurora" --por "Fulano"
 docker compose run --rm support condo listar --por "Fulano"
 docker compose run --rm support sindico criar --condo <id> --usuario maria.silva --nome "Maria Silva" --por "Fulano"
-docker compose run --rm support sindico trocar --condo <id> --usuario joao.lima [--nome "João Lima"] --por "Fulano"
+docker compose run --rm support sindico substituir --condo <id> --usuario joao.lima [--nome "João Lima"] --por "Fulano"
 docker compose run --rm support senha redefinir --usuario maria.silva --por "Fulano"
 docker compose run --rm support usuario desbloquear --usuario maria.silva --por "Fulano"
 docker compose run --rm support auditoria --condo <id|instalacao> [--desde 120|2026-12-01] --por "Fulano"
@@ -178,7 +178,7 @@ As imagens estão fixadas por digest (`postgres:17-alpine`, `node:24-alpine`, `c
 
 1. `docker buildx imagetools inspect postgres:17-alpine` (idem `node:24-alpine`, `caddy:2-alpine`) e copie o `Digest:`.
 2. Troque o digest em `docker-compose.yml`, `server/Dockerfile` (node), `backup/Dockerfile` (postgres) e `caddy/Dockerfile` (caddy).
-3. `docker compose up -d --build` (isso reconstrói a imagem `portaria-server:local`, que a CLI `support` reaproveita), confira o `/healthz` e `docker compose ps`. Teste a CLI: `docker compose run --rm support condo listar --por "Fulano"`.
+3. `docker compose up -d --build` e `docker compose --profile support build support` (a imagem da CLI é um estágio à parte), confira o `/healthz` e `docker compose ps`. Teste a CLI: `docker compose run --rm support condo listar --por "Fulano"`.
 4. Caddy (uid 1001): num servidor que já tinha os volumes criados com outro dono, ajuste uma vez: `docker run --rm -v PROJETO_caddy_data:/data -v PROJETO_caddy_config:/config alpine chown -R 1001:1001 /data /config` (troque `PROJETO` pelo nome do projeto do compose; `docker volume ls` mostra).
 5. Uma atualização maior do Postgres (17 para 18) exige dump e restauração, não só trocar o digest.
 

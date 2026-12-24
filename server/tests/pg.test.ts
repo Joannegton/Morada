@@ -5,6 +5,7 @@ import { createPgDb } from '../src/db-pg.ts';
 import { runMigrations } from '../src/migrate.ts';
 import { centralScenarios } from './helpers/central.ts';
 import { supportScenarios } from './helpers/support.ts';
+import { supportLgpdScenarios } from './helpers/support-lgpd.ts';
 import { RESET_PUBLIC } from './helpers/realpg.ts';
 
 // Roda só com um Postgres de verdade (CI: service container; local: TEST_DATABASE_URL).
@@ -116,7 +117,7 @@ test('esquema central no Postgres real: RLS, privilégios, FKs compostas, audito
     await runMigrations(admin, REAL_DIR);
     for (const [name, fn] of centralScenarios) await t.test(name, () => fn({ admin, app, ...(maint ? { maint } : {}) }));
     // CLI de suporte (ID-084): só com o portaria_maint real (`env.maint` ausente: os cenários não fazem nada).
-    for (const [name, fn] of supportScenarios) await t.test(`suporte: ${name}`, () => fn({ admin, app, ...(maint ? { maint } : {}) }));
+    for (const [name, fn] of [...supportScenarios, ...supportLgpdScenarios]) await t.test(`suporte: ${name}`, () => fn({ admin, app, ...(maint ? { maint } : {}) }));
   } finally {
     await maint?.close();
     await app.close();

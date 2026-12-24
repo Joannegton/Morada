@@ -26,9 +26,9 @@ export async function cli(db: Db, args: string[], ssh?: string): Promise<Run> {
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 
-const POR = ['--por', 'Operador Teste'];
+export const POR = ['--por', 'Operador Teste'];
 // Só letras (um usuário com 8 ou mais dígitos é recusado como possível CPF ou telefone).
-const uniq = (): string => Array.from(randomUUID().replaceAll('-', '').slice(0, 10), (c) => String.fromCharCode(97 + (parseInt(c, 16) % 26))).join('');
+export const uniq = (): string => Array.from(randomUUID().replaceAll('-', '').slice(0, 10), (c) => String.fromCharCode(97 + (parseInt(c, 16) % 26))).join('');
 
 /** A única linha de senha provisória da saída. */
 export function tempOf(out: string): string {
@@ -37,23 +37,23 @@ export function tempOf(out: string): string {
   return m[0]![1]!;
 }
 
-async function newCondo(db: Db, name = 'Condomínio Suporte'): Promise<string> {
+export async function newCondo(db: Db, name = 'Condomínio Suporte'): Promise<string> {
   const r = await cli(db, ['condo', 'criar', '--nome', name, ...POR]);
   assert.equal(r.code, 0, r.err);
   return /Condomínio criado: (\S+)/.exec(r.out)![1]!;
 }
 
-async function newSindico(db: Db, condo: string, user = `sind${uniq()}`): Promise<{ user: string; temp: string }> {
+export async function newSindico(db: Db, condo: string, user = `sind${uniq()}`): Promise<{ user: string; temp: string }> {
   const r = await cli(db, ['sindico', 'criar', '--condo', condo, '--usuario', user, '--nome', 'Síndico Teste', ...POR]);
   assert.equal(r.code, 0, r.err);
   return { user, temp: tempOf(r.out) };
 }
 
-const q = async <T extends object>(db: Db, sql: string, params?: readonly unknown[]): Promise<T[]> => (await db.query<T>(sql, params)).rows;
-const count = async (db: Db, sql: string, params?: readonly unknown[]): Promise<number> =>
+export const q = async <T extends object>(db: Db, sql: string, params?: readonly unknown[]): Promise<T[]> => (await db.query<T>(sql, params)).rows;
+export const count = async (db: Db, sql: string, params?: readonly unknown[]): Promise<number> =>
   Number((await q<{ n: string }>(db, `SELECT count(*)::text AS n FROM (${sql}) x`, params))[0]!.n);
 
-async function seedSession(db: Db, condo: string, userId: string, expired = false): Promise<void> {
+export async function seedSession(db: Db, condo: string, userId: string, expired = false): Promise<void> {
   const created = expired ? "now() - interval '2 days'" : "now() - interval '1 minute'";
   const expires = expired ? "now() - interval '47 hours'" : "now() + interval '1 hour'";
   await db.query(
@@ -63,7 +63,7 @@ async function seedSession(db: Db, condo: string, userId: string, expired = fals
   );
 }
 
-async function userId(db: Db, username: string): Promise<string> {
+export async function userId(db: Db, username: string): Promise<string> {
   return (await q<{ id: string }>(db, 'SELECT id FROM users WHERE username = $1', [username]))[0]!.id;
 }
 
@@ -85,7 +85,7 @@ async function rehash(db: Db, condo: string, upToSeq = 0, days = 0): Promise<voi
       END LOOP;
     END $$`);
 }
-const backdate = (db: Db, condo: string, upToSeq: number, days: number): Promise<void> => rehash(db, condo, upToSeq, days);
+export const backdate = (db: Db, condo: string, upToSeq: number, days: number): Promise<void> => rehash(db, condo, upToSeq, days);
 
 type Scenario = [name: string, fn: (env: CentralEnv) => Promise<void>];
 
@@ -202,7 +202,7 @@ export const supportScenarios: Scenario[] = [
       const nu = (await q<{ role: string; must_change_password: boolean; password_hash: string }>(maint, 'SELECT role, must_change_password, password_hash FROM users WHERE username = $1', [novo]))[0]!;
       assert.deepEqual([nu.role, nu.must_change_password], ['sindico', true]);
       assert.ok(await passwords.verify(temp, nu.password_hash));
-      const aud = (await q<{ meta: { anterior: string } }>(maint, "SELECT meta FROM audit_log WHERE condo_id = $1 AND action = 'sindico-trocar'", [condo]))[0]!;
+      const aud = (await q<{ meta: { anterior: string } }>(maint, "SELECT meta FROM audit_log WHERE condo_id = $1 AND action = 'sindico-substituir'", [condo]))[0]!;
       assert.equal(aud.meta.anterior, oldId);
       assert.equal(await count(maint, 'SELECT 1 FROM audit_log WHERE audit_log::text LIKE $1', [`%${temp}%`]), 0);
 
