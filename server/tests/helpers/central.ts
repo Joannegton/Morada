@@ -583,4 +583,33 @@ export const centralScenarios: Scenario[] = [
       await assert.rejects(withCondo(app, '', async () => 1), InvalidCondoError);
     },
   ],
+  [
+    'PR 4: retirada idempotente (signatures.client_op_id único por condomínio, par com o hash) e a API grava sem UPDATE em eventos',
+    async (env) => {
+      const a = await seedCondo(env);
+      const u = await seedUser(env, a);
+      const pkg = await seedPackage(env, a, u.id);
+      const op = randomUUID();
+      const png = "'\\x89504e470d0a1a0a00'::bytea";
+      const ins = (id: string, opId: string | null, hash: Buffer | null) =>
+        withCondo(env.app, a, (q) =>
+          q.query(`INSERT INTO signatures (condo_id, delivery_id, png, sha256, client_op_id, client_op_hash) VALUES ($1, $2, ${png}, $3, $4, $5)`, [a, id, sha(), opId, hash]),
+        );
+      await ins(pkg, op, sha());
+      const pkg2 = await seedPackage(env, a, u.id);
+      await assert.rejects(ins(pkg2, op, sha()), /duplicate key|unique/);
+      await assert.rejects(ins(pkg2, op, null), /check|violates/);
+      await assert.rejects(ins(pkg2, null, sha()), /check|violates/);
+      // A API só acrescenta eventos: nem UPDATE nem DELETE em package_events.
+      await assert.rejects(withCondo(env.app, a, (q) => q.query("UPDATE package_events SET detail = 'x'")), /permission denied/);
+      await assert.rejects(withCondo(env.app, a, (q) => q.query('DELETE FROM package_events')), /permission denied/);
+      // Outro condomínio pode reutilizar o mesmo id de operação.
+      const b = await seedCondo(env);
+      const ub = await seedUser(env, b);
+      const pb = await seedPackage(env, b, ub.id);
+      await withCondo(env.app, b, (q) =>
+        q.query(`INSERT INTO signatures (condo_id, delivery_id, png, sha256, client_op_id, client_op_hash) VALUES ($1, $2, ${png}, $3, $4, $5)`, [b, pb, sha(), op, sha()]),
+      );
+    },
+  ],
 ];

@@ -159,6 +159,7 @@ test('Caddy (S4, S11, S21): sobrescreve X-Forwarded-For com {remote_host}, repas
   // Nunca anexa: sem `+X-Forwarded-For` nem `header_up ... {http.request.header.X-Forwarded-For}`.
   assert.doesNotMatch(caddyfile, /\+X-Forwarded-For|http\.request\.header\.X-Forwarded-For/i);
   assert.match(caddyfile, /root \* \/srv\n\t\tencode zstd gzip\n\t\tfile_server/);
+  assert.match(caddyfile, /handle @api \{\n(?:\t\t#.*\n)*\t\tencode zstd gzip\n\t\treverse_proxy api:8080/, 'a API também sai comprimida');
   assert.equal(caddyfile.match(/reverse_proxy/g)?.length, 1);
   // O compose constrói o Caddy a partir da raiz do repositório (o app é compilado na imagem).
   assert.match(service('caddy'), /context: \.\.\/\.\.\n\s+dockerfile: server\/deploy\/caddy\/Dockerfile/);

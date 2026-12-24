@@ -92,6 +92,28 @@ CLI no contêiner `support`, via SSH com chave FIDO2, sem painel web. Todo coman
 
 0 docs e regras; 1 `shared/domain/`; 2a esquema e RLS; 2b auth; 2c contêiner `support`; 3 staging; 4 encomendas no servidor; 5a e 5b cliente; 6 equipe; 7 condomínio; 8 CLI completa; 9 remoção do cofre e da sync, README final e guia de operação; 10 morador; 11 fila offline (opcional).
 
+## Códigos de erro da API (encomendas, PR 4)
+
+O corpo de erro é `{ "error": "<código>", "message"?: "<texto em pt-BR>" }`. Códigos de autenticação (`credenciais_invalidas`, `troque_a_senha`, ...) estão no PR 2b.
+
+| Status | Código | Quando |
+|---|---|---|
+| 400 | `bad_request` | corpo, id, filtro, cursor, busca (> 64) ou `since` (> 400 dias) inválido |
+| 401 | `nao_autenticado` | sem sessão, expirada ou derrubada |
+| 403 | `sem_permissao` | papel sem a ação; porteiro abrindo assinatura de retirada alheia |
+| 403 | `so_quem_recebeu` | desfazer por quem não recebeu |
+| 404 | `nao_encontrada` | encomenda inexistente, de outro condomínio ou id malformado; sem assinatura |
+| 409 | `duplicado_pendente` | já há pendente com a mesma etiqueta |
+| 409 | `ja_baixada` | a encomenda (ou alguma do lote) já foi baixada |
+| 409 | `fora_do_prazo` | desfazer depois de 15 s |
+| 409 | `operacao_divergente` | `clientOpId` repetido com conteúdo diferente (S21) |
+| 413 | `too_large` | corpo acima do teto (64 KiB; 256 KiB na retirada) |
+| 422 | `etiqueta_invalida`, `informe_apto`, `fora_da_lista`, `limite_de_pendentes` | recebimento |
+| 422 | `informe_o_motivo`, `informe_quem_retirou`, `aptos_diferentes`, `assinatura_invalida` | baixas |
+| 429 | `muitas_tentativas` | mais de 30 retiradas por minuto por pessoa (com `Retry-After`) |
+
+Respostas repetidas de `POST /packages` e `POST /deliveries` com o mesmo `clientOpId` e o mesmo conteúdo voltam com 200 (a primeira, 201). `GET /packages/pending` traz `ETag` e responde 304 a `If-None-Match` (`*` é ignorado). O Caddy comprime `/api/*` com zstd/gzip.
+
 ## Requisitos de segurança S1–S23
 
 Revisão de segurança de 2026-12-23. Cada item indica o PR em que entra e os testes que exige; são obrigatórios nesse PR. Em conflito com o resumo acima, **vale esta seção**. Referências a "§1–9" e "PR 5" abaixo são ao plano original; a ordem vigente dos PRs é a tabela ao fim.
@@ -183,8 +205,8 @@ Sx = item da revisão. Cada um indica o PR em que entra e os testes que exige.
 - **Porta atrás do proxy (anotado no PR 2b):** o IP do `access_log` leva a porta de origem só quando a API fala direto com o cliente. Atrás do Caddy, a API grava o IP sem porta; feito no PR 3: o Caddy repassa `X-Client-Port` e a API o lê só com o socket em `TRUST_PROXY_FROM`, gravando `ip:porta`.
 
 **S12. Assinatura.** PRs 4 e 5b.
-- Na gravação, lê o **IHDR**: largura e altura ≤ 2000 px, tipo PNG válido, sem chunks além de IHDR, IDAT, IEND (e PLTE/tRNS), até 512 KiB.
-- `GET /signature` com `Content-Security-Policy: sandbox; default-src 'none'`, `Cross-Origin-Resource-Policy: same-origin`, `Content-Disposition: inline`, `nosniff`, `no-store`.
+- Na gravação, lê o **IHDR**: largura ≤ 1600 px e altura ≤ 800 px (a tela desenha 600×220), tipo PNG válido, CRC de cada chunk, sem chunks além de IHDR, IDAT, IEND (e PLTE/tRNS, este conforme a especificação: único, antes do IDAT, proibido com canal alfa, no tipo 3 só depois da PLTE e com no máximo uma entrada por cor da paleta), nada depois do IEND, até **128 KiB** (a coluna `signatures.png` aceita até 512 KiB; o teto da API é menor), e no máximo 30 retiradas por pessoa por minuto.
+- `GET /signature` com `Content-Security-Policy: sandbox; default-src 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`, `Content-Disposition: inline`, `nosniff`, `no-store`.
 - O **porteiro** vê só a assinatura das retiradas que ele registrou (`delivered_by = ele`). A administração vê todas.
 - Testes: PNG 10000×10000 pequeno (bomba de descompressão) é recusado; chunk `tEXt` é recusado; cabeçalhos presentes; porteiro B recebe 403 na assinatura da retirada do porteiro A.
 

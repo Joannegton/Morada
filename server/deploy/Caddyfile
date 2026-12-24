@@ -44,6 +44,8 @@
 	# Só a API: /api/* (mesma origem do app, sem CORS) e o /healthz.
 	@api path /healthz /api/*
 	handle @api {
+		# Listas grandes (pendentes, histórico) comprimem bem. Só gzip/zstd: a API não devolve segredo refletido do pedido.
+		encode zstd gzip
 		reverse_proxy api:8080 {
 			# S4: SOBRESCREVE (nunca acrescenta) o X-Forwarded-For com o IP que o Caddy viu; a API lê o último item e só
 			# com o socket em TRUST_PROXY_FROM. Nunca um cabeçalho do Cloudflare vindo de fora.

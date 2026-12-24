@@ -15,6 +15,8 @@ export interface PeriodSummary {
 }
 
 export const STALE_DAYS = 7;
+/** Pendente há mais que isso é sinalizada para devolução (S20). */
+export const RETURN_SUGGESTED_DAYS = 365;
 const DAY_MS = 86_400_000;
 
 /**
