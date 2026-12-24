@@ -10,7 +10,7 @@ import basicSsl from '@vitejs/plugin-basic-ssl';
  * Em produção nenhum script/estilo externo ou inline é permitido, e a única rede é a própria origem (connect-src 'self').
  * Mantenha igual ao public/_headers (a meta tag não aceita frame-ancestors).
  */
-const CSP = [
+export const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",

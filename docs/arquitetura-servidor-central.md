@@ -80,7 +80,7 @@ CLI no contêiner `support`, via SSH com chave FIDO2, sem painel web. Todo coman
 - **Titulares (S20):** moradores e também os porteiros (nome, usuário, trilha). Direitos: a administração apaga telefones, desativa moradores e corrige nome de retirada (com evento); o suporte exclui um registro a pedido (auditado) e exporta ou apaga o condomínio; o morador vê as próprias encomendas. Teto de 5000 pendentes por condomínio.
 - **Backups (S19):** dumps sempre cifrados com `age`; chave privada fora da VPS, em 2 cópias separadas; dump pré-restauração também cifrado; cópia externa; 7 diários e 4 semanais (até 30 dias). O volume do Postgres fica em claro se o provedor não cifrar.
 - **Retenção:** baixadas após `retention_days` (padrão 180), com eventos e assinaturas; pendentes nunca; `audit_log` 365 dias.
-- **Minimização:** os dados de hoje, mais `username` e hash da senha; sem CPF, RG, e-mail nem IP guardado (exceto o `access_log` de logins, se ligado, S11).
+- **Minimização:** os dados de hoje, mais `username` e hash da senha; sem CPF, RG nem e-mail. Para o bloqueio de login (S4), `login_failures` guarda por 1 dia o usuário digitado e o prefixo de IP (/24 ou /64) das tentativas que falharam, e o expurgo apaga; não é o `access_log` de logins (S11), que fica desligado.
 - **Logs:** sem IP, usuário, corpo, cookie nem senha; erros só com o código.
 - **Marco Civil, art. 15 (S11): pendente de confirmação jurídica do usuário.** A tabela `access_log` (só logins, IP com porta, 6 meses) fica pronta e **desligada** (`ACCESS_LOG=off`) até a confirmação. O texto de LGPD muda conforme a decisão.
 

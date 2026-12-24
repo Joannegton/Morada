@@ -21,7 +21,7 @@ Comandos a partir de `server/deploy/` na VPS, com `SUPPORT_OPERATOR` e o alias `
 
 - Dumps sempre cifrados com `age`. A chave privada **não** está na VPS e existe em 2 cópias, em lugares separados. Perder as duas é perder a restauração.
 - O dump feito antes de cada restauração também é cifrado (`backups/pre-restauracao-*.dump.age`, 7 dias).
-- Cópias ficam até 30 dias. Registro apagado continua nelas até sair da retenção: diga esse prazo a quem pedir exclusão.
+- Cópias ficam até 30 dias, **inclusive a cópia externa**: configure no destino a exclusão após 30 dias (`docs/deploy-vps.md`, item 9). Registro apagado continua nelas até sair da retenção: diga esse prazo a quem pedir exclusão.
 - O volume do Postgres fica em claro se o provedor não cifrar o disco. Pergunte ao provedor e trate snapshots dele como dados sensíveis.
 
 ## Restauração
@@ -81,9 +81,9 @@ Mantenha um arquivo (fora do repositório) por condomínio, atualizado a cada mu
 | Finalidade | registrar recebimento e retirada de encomendas na portaria |
 | Base legal | execução da gestão condominial / legítimo interesse; telefones por consentimento |
 | Titulares | moradores, porteiros e demais da equipe |
-| Dados | apto, bloco, nome na etiqueta (opcional), código, quem retirou, assinatura, telefones opcionais; da equipe: nome, usuário, hash da senha, trilha de ações |
+| Dados | apto, bloco, nome na etiqueta (opcional), código, quem retirou, assinatura, telefones opcionais; da equipe: nome, usuário, hash da senha, trilha de ações; tentativas de login que falharam (usuário digitado e prefixo de rede /24 ou /64, por 1 dia) |
 | Compartilhamento | nenhum além dos suboperadores acima |
-| Retenção | encomendas baixadas: `retention_days`; telefones: até apagar; auditoria: 365 dias; backups: 30 dias |
+| Retenção | encomendas baixadas: `retention_days`; telefones: até apagar; auditoria: 365 dias; backups: 30 dias, cópia externa também 30 dias (configurada no destino) |
 | Segurança | resumo do `README.md` (senhas com scrypt, RLS, backups cifrados, SSH FIDO2) |
 | Transferência internacional | sim ou não, e onde |
 | Histórico | data, mudança, quem fez |

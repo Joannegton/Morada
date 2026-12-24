@@ -121,7 +121,7 @@ O backup diário já roda sozinho no serviço `backup` (03:00 UTC; 7 diários + 
 4. `.env`: `BACKUP_OFFSITE_TARGET=usuario@destino:/caminho/`.
 5. `docker compose --profile offsite up -d --build offsite`.
 
-A retenção do destino é dele (ex.: cron lá com `find /caminho -name '*.dump.age*' -mtime +45 -delete`); proteja o destino contra sobrescrita (snapshots ou `chattr +i`). Como o arquivo já é cifrado, o destino não precisa ser confiável quanto ao sigilo. rclone não vem na imagem (superfície menor); se precisar dele, monte a sua própria cópia a partir de `backups/`.
+A retenção do destino é dele (ex.: cron lá com `find /caminho -name '*.dump.age*' -mtime +30 -delete`; **30 dias**, o mesmo prazo prometido aos titulares); proteja o destino contra sobrescrita (snapshots ou `chattr +i`). Como o arquivo já é cifrado, o destino não precisa ser confiável quanto ao sigilo. rclone não vem na imagem (superfície menor); se precisar dele, monte a sua própria cópia a partir de `backups/`.
 
 ## 10. Teste de restauração (faça agora e depois a cada trimestre)
 
