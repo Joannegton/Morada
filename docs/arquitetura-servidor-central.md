@@ -127,10 +127,12 @@ Sx = item da revisão. Cada um indica o PR em que entra e os testes que exige.
 - No PR 5a, o `activate` apaga **todos** os caches `portaria-shell-*` anteriores ao primeiro build do servidor central, sem manter o imediatamente anterior nessa transição.
 - O logout responde com `Clear-Site-Data: "cache"`.
 - Na primeira abertura, o cliente novo apaga os bancos IndexedDB antigos (`indexedDB.deleteDatabase` com o nome do banco atual), as chaves de `localStorage` (`pe:*`, incluindo `pe:cofre-v4`) e o `sessionStorage`.
+- Risco aceito (3): o `autocomplete="off"` dos campos de entrada é um pedido, não uma garantia; o navegador pode oferecer salvar a senha. Aparelho compartilhado: a tela orienta "toque em Nunca salvar". O bloqueio de 60 s vive só na memória: fechar ou recarregar a página também encerra a sessão (logout keepalive no `pagehide`).
 - Testes:
   - vitest do SW: rota fora da lista não é interceptada; `/api/*` nunca chama `cache.put`;
   - e2e: depois de login, receber, retirar e logout, `caches.keys()` e o conteúdo de cada cache não têm nenhuma URL `/api/`;
   - e2e: um perfil com IndexedDB e localStorage antigos semeados fica vazio depois da primeira abertura;
+  - e2e: com o `sw.js` da versão anterior controlando a página, o cliente troca o service worker antes da primeira chamada à API e nenhuma URL `/api/` fica no Cache Storage (o antigo gravava tudo que não começava com `/v1/`; o `Clear-Site-Data: "cache"` não limpa o Cache Storage, então o logout também apaga as entradas `/api/` dos caches do shell antes de recarregar);
   - teste de cabeçalho do logout.
 
 **S2. RLS e papéis.** PR 2, e PR 8 para a CLI.
@@ -151,6 +153,7 @@ Sx = item da revisão. Cada um indica o PR em que entra e os testes que exige.
 
 **S3. Polling não renova a inatividade.** PRs 4 e 5a.
 - `last_seen_at` só avança em gravações (POST, PUT, PATCH, DELETE) e em `POST /auth/activity`. Esse endpoint é chamado pelo cliente por interação, com no máximo 1 chamada a cada 30 s. Os GETs (pendentes, histórico) não renovam.
+- **Segundo plano no servidor (PR 5a):** ao ficar oculta, a tela chama `POST /auth/hidden` (keepalive, não renova); o servidor grava `sessions.hidden_at` (migration 0013). Qualquer requisição autenticada com a marca mais antiga que 60 s apaga a sessão e responde 401, mesmo com o app morto pelo sistema (que nunca chama o logout). Ao voltar em menos de 60 s o cliente chama `/auth/activity`, que limpa a marca; gravações também limpam; GET não. Testes: oculto + 61 s dá 401 e a sessão some; oculto + atividade em menos de 60 s continua; GET não limpa; isolamento entre sessões e condomínios; e2e com a marca envelhecida pelo servidor de teste.
 - Testes: com polling contínuo e sem interação, a sessão expira e o GET seguinte dá **401**; `POST /auth/activity` renova; o cliente volta para a entrada ao receber 401.
 
 **S4. TRUST_PROXY.** PRs 2 e 3.
@@ -248,7 +251,7 @@ Sx = item da revisão. Cada um indica o PR em que entra e os testes que exige.
   - a CSP do Caddy é **igual** ao `public/_headers` atual (o teste compara as duas);
   - a API responde com `Cache-Control: no-store` e `Vary: Cookie`;
   - `clientOpId` repetido com **conteúdo diferente** dá 409 `operacao_divergente` (o servidor guarda o hash do corpo);
-  - tolerância de **60 s** em segundo plano antes de bloquear (hoje são 30 s), por causa do porteiro que alterna para o WhatsApp.
+  - tolerância de **60 s** em segundo plano antes de bloquear (hoje são 30 s), por causa do porteiro que alterna para o WhatsApp; aplicada também no servidor (`POST /auth/hidden`, ver S3).
 - **S22** (PRs 2, 3 e 9):
   - `dev-server.ts` e PGlite ficam **fora** da imagem de produção (o Dockerfile copia só `src/` de produção; um teste confere);
   - saem as rotas `/v1` antigas e o `ADMIN_PORT` com o `admin-server.ts` (a CLI vai direto ao banco pelo contêiner `support`);

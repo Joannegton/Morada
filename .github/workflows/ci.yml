@@ -18,7 +18,13 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
       - run: npm ci
+      - name: Dependências do servidor (o e2e sobe a API real com PGlite)
+        run: npm ci
+        working-directory: server
       - run: npm run typecheck
       - run: npm test
       - run: npx playwright install --with-deps chromium

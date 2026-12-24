@@ -127,6 +127,12 @@ export function authRoutes({ passwords, loginPerMinute = 20, passwordPerWindow =
     send(c.res, 204, null);
   }
 
+  async function hidden(c: Ctx): Promise<void> {
+    // Não renova (renews: false): só marca o início do segundo plano.
+    await c.central.auth.hidden(c.tokenHash!);
+    send(c.res, 204, null);
+  }
+
   async function password(c: Ctx): Promise<void> {
     const s = c.session!;
     const wait = c.limiter.hit(`password:${s.user_id}`, passwordPerWindow, 15 * 60_000);
@@ -178,6 +184,7 @@ export function authRoutes({ passwords, loginPerMinute = 20, passwordPerWindow =
     { method: 'POST', path: `${API}/auth/logout`, action: 'sessao-propria', auth: 'optional', anyState: true, renews: false, handler: logout },
     { method: 'GET', path: `${API}/auth/me`, action: 'sessao-propria', mustChangeOk: true, handler: me },
     { method: 'POST', path: `${API}/auth/password`, action: 'trocar-minha-senha', acceptsBody: true, mustChangeOk: true, handler: password },
+    { method: 'POST', path: `${API}/auth/hidden`, action: 'sessao-propria', renews: false, mustChangeOk: true, handler: hidden },
     { method: 'POST', path: `${API}/auth/activity`, action: 'sessao-propria', renews: true, handler: activity },
   ];
 }

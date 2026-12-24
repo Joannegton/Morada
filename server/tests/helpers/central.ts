@@ -364,7 +364,7 @@ export const centralScenarios: Scenario[] = [
       );
       assert.deepEqual(
         r.rows.map((x) => x.proname).sort(),
-        ['auth_drop_sessions', 'auth_fail', 'auth_lock_state', 'auth_login', 'auth_logout', 'auth_ok', 'auth_session', 'auth_touch'],
+        ['auth_drop_sessions', 'auth_fail', 'auth_hidden', 'auth_lock_state', 'auth_login', 'auth_logout', 'auth_ok', 'auth_session', 'auth_touch'],
       );
       for (const f of r.rows) {
         assert.equal(f.prosecdef, true, f.proname);

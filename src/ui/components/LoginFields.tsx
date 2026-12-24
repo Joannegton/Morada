@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 
 type Ref = { current: HTMLInputElement | null };
 
-/** Dica logo abaixo da senha: um celular compartilhado não deve guardar a senha. */
+/** Dica logo abaixo da senha: um celular compartilhado não deve guardar a senha. O `autocomplete="off"` é só um pedido (o navegador pode ignorar); a dica é a defesa de fato. */
 export const SAVE_PASSWORD_HINT = 'Se o celular oferecer salvar a senha, toque em Nunca.';
 
 /**
- * Campo de usuário da entrada. Sem `name`/`id` de login padrão e com `autocomplete="off"`: o navegador não deve oferecer
- * nem guardar o usuário (ele é dado da equipe). Nunca pré-preenchido com o último usuário.
+ * Campo de usuário da entrada. Sem `name`/`id` de login padrão e com `autocomplete="off"`: pede-se ao navegador que não ofereça
+ * nem guarde o usuário (pedido, não garantia: a dica "toque em Nunca" cobre o resto) (ele é dado da equipe). Nunca pré-preenchido com o último usuário.
  */
 export function UsernameField(props: {
   value: string;

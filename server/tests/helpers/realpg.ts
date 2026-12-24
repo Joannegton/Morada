@@ -20,5 +20,6 @@ export const RESET_PUBLIC = `
   DROP FUNCTION IF EXISTS auth_fail(text, text, text);
   DROP FUNCTION IF EXISTS auth_ok(uuid, bytea, timestamptz, text, text);
   DROP FUNCTION IF EXISTS auth_touch(bytea);
+  DROP FUNCTION IF EXISTS auth_hidden(bytea);
   DROP FUNCTION IF EXISTS auth_logout(bytea);
   DROP FUNCTION IF EXISTS auth_drop_sessions(uuid, bytea)`;

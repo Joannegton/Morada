@@ -25,7 +25,7 @@ async function tables(db: ReturnType<typeof createPgliteDb>): Promise<string[]> 
 test('migrations reais aplicam o esquema central e a 0009 apaga o sync antigo', async () => {
   const db = createPgliteDb();
   try {
-    assert.deepEqual(await runMigrations(db, REAL_DIR), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.deepEqual(await runMigrations(db, REAL_DIR), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     assert.deepEqual(await tables(db), [
       'access_log', 'audit_log', 'condos', 'contacts', 'instance_settings', 'login_failures', 'package_events',
       'packages', 'resident_invites', 'schema_migrations', 'sessions', 'signatures', 'units', 'users',
@@ -33,7 +33,7 @@ test('migrations reais aplicam o esquema central e a 0009 apaga o sync antigo', 
     const fn = await db.query("SELECT 1 FROM pg_proc WHERE proname = 'journal_state_monotonic'");
     assert.equal(fn.rows.length, 0);
     const v = await db.query<{ version: number }>('SELECT version FROM schema_migrations');
-    assert.deepEqual(v.rows.map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.deepEqual(v.rows.map((r) => r.version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   } finally {
     await db.close();
   }
@@ -45,7 +45,7 @@ test('idempotência: rodar de novo não aplica nada', async () => {
     await runMigrations(db, REAL_DIR);
     assert.deepEqual(await runMigrations(db, REAL_DIR), []);
     const v = await db.query('SELECT version FROM schema_migrations');
-    assert.equal(v.rows.length, 12);
+    assert.equal(v.rows.length, 13);
   } finally {
     await db.close();
   }
