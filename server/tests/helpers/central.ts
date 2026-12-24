@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { appendAudit, auditHead, createCentral, dropSessions, InvalidCondoError, verifyAuditChain, withCondo } from '../../src/db-central.ts';
 import type { Db, Queryable } from '../../src/db.ts';
+import { createStaff, editStaff, listTeam, lockStaff, readAudit, resetStaffPassword, setStaffActive } from '../../src/db-team.ts';
 import { runMigrations } from '../../src/migrate.ts';
 import { MIGRATIONS_DIR } from './env.ts';
 
@@ -334,6 +335,8 @@ export const centralScenarios: Scenario[] = [
         'UPDATE instance_settings SET access_log = true',
         "SELECT nextval('access_log_id_seq')",
         "UPDATE users SET username = 'trocado'",
+        "UPDATE users SET password_hash = 'direto'",
+        'UPDATE users SET password_hash = password_hash',
         'UPDATE users SET condo_id = condo_id',
         "UPDATE packages SET code = 'x'",
         'UPDATE packages SET condo_id = condo_id',
@@ -345,7 +348,7 @@ export const centralScenarios: Scenario[] = [
       await withCondo(env.app, a, async (q) => {
         const r = await q.query<{ username: string }>('SELECT id, condo_id, username, name, role, active FROM users WHERE id = $1', [u.id]);
         assert.equal(r.rows[0]?.username, u.username);
-        await q.query('UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1', [u.id, 'hash-novo-de-teste']);
+        assert.equal((await q.query<{ ok: boolean }>('SELECT auth_set_password($1, $2, NULL) AS ok', [u.id, 'hash-novo-de-teste'])).rows[0]!.ok, true);
       });
       await assert.rejects(
         withCondo(env.app, a, (q) => q.query('UPDATE users SET name = $2 WHERE id = $1 RETURNING password_hash', [u.id, 'x'])),
@@ -353,6 +356,45 @@ export const centralScenarios: Scenario[] = [
       );
       // Foi gravada de verdade (quem vê é a função auth_login).
       assert.equal((await createCentral(env.app).auth.login(u.username, '10.0.0.0/24'))?.password_hash, 'hash-novo-de-teste');
+    },
+  ],
+  [
+    'equipe (PR 6) com o papel da API: criar, editar, redefinir, desativar e auditoria só alcançam o próprio condomínio; auth_set_password é escopada',
+    async (env) => {
+      const a = await seedCondo(env, 'A');
+      const b = await seedCondo(env, 'B');
+      const sa = await seedUser(env, a, 'sindico');
+      const sb = await seedUser(env, b, 'sindico');
+      const central = createCentral(env.app);
+      const made = await withCondo(env.app, a, (q) => createStaff(q, a, sa.id, { username: 'equipe.a1', name: 'Ana', role: 'porteiro', hash: 'hash-prov-1' }));
+      assert.equal(made.user.mustChangePassword, true);
+      assert.ok(new Date(made.expiresAt).getTime() > Date.now() + 71 * 3_600_000);
+      // O usuário é único na instalação: o mesmo nome em B é recusado com o mesmo erro, sem revelar de quem é.
+      await assert.rejects(withCondo(env.app, b, (q) => createStaff(q, b, sb.id, { username: 'equipe.a1', name: 'X', role: 'porteiro', hash: 'h' })), { code: 'usuario_indisponivel' });
+
+      assert.equal((await withCondo(env.app, a, (q) => listTeam(q, a))).length, 2);
+      assert.equal((await withCondo(env.app, b, (q) => listTeam(q, b))).length, 1);
+      // Alvo de outro condomínio: invisível (404 na rota), e a função de senha não o alcança.
+      assert.equal(await withCondo(env.app, b, (q) => lockStaff(q, b, made.user.id)), null);
+      const cross = await withCondo(env.app, b, async (q) => (await q.query<{ ok: boolean }>('SELECT auth_set_password($1, $2, 72) AS ok', [made.user.id, 'hash-invasor'])).rows[0]!.ok);
+      assert.equal(cross, false);
+      assert.equal((await central.auth.login('equipe.a1', '10.0.0.0/24'))?.password_hash, 'hash-prov-1');
+      // Sem condomínio na transação, a função recusa.
+      await assert.rejects(env.app.query('SELECT auth_set_password($1, $2, NULL)', [made.user.id, 'x']), /condo_ausente/);
+
+      const target = (await withCondo(env.app, a, (q) => lockStaff(q, a, made.user.id)))!;
+      const promoted = await withCondo(env.app, a, (q) => editStaff(q, a, sa.id, target, { role: 'subsindico' }));
+      // Ainda com a provisória: a promoção mantém o prazo de 72 h (S7).
+      assert.deepEqual([promoted.role, promoted.mustChangePassword, promoted.tempPasswordExpiresAt !== null], ['subsindico', true, true]);
+      await withCondo(env.app, a, async (q) => {
+        await resetStaffPassword(q, a, sa.id, (await lockStaff(q, a, made.user.id))!, 'hash-prov-2');
+        await setStaffActive(q, a, sa.id, (await lockStaff(q, a, made.user.id))!, false);
+      });
+      assert.equal((await central.auth.login('equipe.a1', '10.0.0.0/24'))?.password_hash, 'hash-prov-2');
+      const page = await withCondo(env.app, a, (q) => readAudit(q, a, null, 50));
+      assert.deepEqual(page.items.map((i) => i.action).reverse(), ['usuario-criado', 'papel-alterado', 'senha-redefinida', 'usuario-desativado']);
+      assert.equal(page.chain?.badSeq, null);
+      assert.equal((await withCondo(env.app, b, (q) => readAudit(q, b, null, 50))).items.length, 0);
     },
   ],
   [
@@ -364,7 +406,7 @@ export const centralScenarios: Scenario[] = [
       );
       assert.deepEqual(
         r.rows.map((x) => x.proname).sort(),
-        ['auth_drop_sessions', 'auth_fail', 'auth_hidden', 'auth_lock_state', 'auth_login', 'auth_logout', 'auth_ok', 'auth_session', 'auth_touch'],
+        ['auth_drop_sessions', 'auth_fail', 'auth_hidden', 'auth_lock_state', 'auth_login', 'auth_logout', 'auth_ok', 'auth_session', 'auth_set_password', 'auth_touch'],
       );
       for (const f of r.rows) {
         assert.equal(f.prosecdef, true, f.proname);

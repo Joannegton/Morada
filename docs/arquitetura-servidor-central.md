@@ -114,6 +114,25 @@ O corpo de erro é `{ "error": "<código>", "message"?: "<texto em pt-BR>" }`. C
 
 Respostas repetidas de `POST /packages` e `POST /deliveries` com o mesmo `clientOpId` e o mesmo conteúdo voltam com 200 (a primeira, 201). `GET /packages/pending` traz `ETag` e responde 304 a `If-None-Match` (`*` é ignorado). O Caddy comprime `/api/*` com zstd/gzip.
 
+## Equipe e auditoria (PR 6)
+
+Rotas (todas com `action` no registro): `GET/POST /users`, `PATCH /users/:id`, `POST /users/:id/{reset-password,deactivate,activate}` e `GET /audit`. Só equipe (morador é do PR 10: essas rotas respondem 404 para ele).
+
+| Status | Código | Quando |
+|---|---|---|
+| 403 | `sem_permissao` | papel sem a ação; agir sobre si, sobre quem está acima ou no mesmo nível; criar ou promover a papel que `canCreateUser` nega (inclui morador) |
+| 404 | `nao_encontrada` | pessoa inexistente, de outro condomínio ou morador |
+| 409 | `usuario_indisponivel` | usuário já usado, neste ou em outro condomínio (mesma resposta, S17; o risco de oráculo do usuário único na instalação é aceito) |
+| 409 | `conta_desativada` | redefinir a senha de conta desativada |
+| 422 | `usuario_invalido` | formato, reservado ou parecido com CPF/telefone |
+| 422 | `informe_o_nome` | nome vazio |
+| 429 | `muitas_tentativas` | 20 criações/h e 20 redefinições/h por ator, e 40/h por condomínio (com `Retry-After`); as tentativas recusadas também contam |
+
+- Os limites ficam em memória: valem **por instância** da API (hoje há uma). Com mais de uma instância, o teto efetivo multiplica.
+- Promoção para subsíndico (nível de administração): a conta passa a exigir troca de senha (`must_change_password`, sem prazo), para que a senha antiga (8+) vire uma de 12+ antes de qualquer outra rota.
+- `password_hash` só muda por `auth_set_password` (migration 0014); a API não tem UPDATE direto na coluna.
+- `GET /audit` mostra só o `meta` que uma lista permite por ação; `ssh`, hashes de expurgo e ids anteriores não saem.
+
 ## Requisitos de segurança S1–S23
 
 Revisão de segurança de 2026-12-23. Cada item indica o PR em que entra e os testes que exige; são obrigatórios nesse PR. Em conflito com o resumo acima, **vale esta seção**. Referências a "§1–9" e "PR 5" abaixo são ao plano original; a ordem vigente dos PRs é a tabela ao fim.

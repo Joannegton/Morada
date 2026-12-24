@@ -31,6 +31,10 @@ export interface ApiEnvOptions {
   ipPerMinute?: number;
   loginPerMinute?: number;
   passwordPerWindow?: number;
+  createPerHour?: number;
+  resetPerHour?: number;
+  createPerCondoHour?: number;
+  resetPerCondoHour?: number;
   extraRoutes?: readonly RouteDef[];
 }
 
@@ -129,6 +133,10 @@ export async function makeApi(opts: ApiEnvOptions = {}) {
     limits: { ipPerMinute: opts.ipPerMinute ?? 100_000 },
     loginPerMinute: opts.loginPerMinute ?? 100_000,
     ...(opts.passwordPerWindow !== undefined ? { passwordPerWindow: opts.passwordPerWindow } : {}),
+    ...(opts.createPerHour !== undefined ? { createPerHour: opts.createPerHour } : {}),
+    ...(opts.resetPerHour !== undefined ? { resetPerHour: opts.resetPerHour } : {}),
+    ...(opts.createPerCondoHour !== undefined ? { createPerCondoHour: opts.createPerCondoHour } : {}),
+    ...(opts.resetPerCondoHour !== undefined ? { resetPerCondoHour: opts.resetPerCondoHour } : {}),
     extraRoutes: [...routeDefs, ...(opts.extraRoutes ?? [])],
   };
   const routes = apiRoutes(apiOpts);

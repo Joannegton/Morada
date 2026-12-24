@@ -100,7 +100,7 @@ function retryAfterOf(res: Response): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-async function call(method: 'GET' | 'POST', path: string, opts: RequestOptions): Promise<Response> {
+async function call(method: 'GET' | 'POST' | 'PATCH', path: string, opts: RequestOptions): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
   if (opts.body !== undefined) {
@@ -141,7 +141,7 @@ async function fail(res: Response): Promise<never> {
   throw err;
 }
 
-export async function request<T>(method: 'GET' | 'POST', path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
+export async function request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, opts: RequestOptions = {}): Promise<ApiResult<T>> {
   const res = await call(method, path, opts);
   const etag = res.headers.get('ETag');
   if (res.status === 304 || res.status === 204) return { status: res.status, data: null, etag };

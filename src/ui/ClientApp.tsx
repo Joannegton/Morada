@@ -4,6 +4,7 @@ import { ApiError, errorText, NO_CONNECTION, setSessionHandlers } from '../api/c
 import { cleanLegacyDevice, purgeShellCaches } from '../api/device-cleanup';
 import { ensureCurrentServiceWorker } from '../api/sw-guard';
 import { BACKGROUND_GRACE_MS, shouldEndAfterBackground, shouldSendActivity, unauthorizedNotice } from '../domain/session-guard';
+import { useAccount } from './AccountGate';
 import { CreatePassword } from './screens/CreatePassword';
 import { ToastProvider } from './kit';
 import { Entry } from './screens/Entry';
@@ -103,6 +104,7 @@ let shellCache: string | null = null;
 export function ClientApp() {
   const [phase, setPhase] = useState<Phase>({ name: 'loading' });
   const [leaveError, setLeaveError] = useState('');
+  const account = useAccount(phase.name === 'ready' ? phase.me : null);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   // Logout de bloqueio (60 s) que o servidor ainda não confirmou: tenta de novo quando a rede voltar.
@@ -329,6 +331,7 @@ export function ClientApp() {
             <span data-testid="chip">
               {phase.me.user.name} · {ROLE_LABEL[phase.me.user.role]}
             </span>
+            {account.button}
             <button type="button" class="btn btn--ghost btn--small" onClick={() => void leave()}>
               Trocar de pessoa
             </button>
@@ -339,7 +342,7 @@ export function ClientApp() {
             </p>
           )}
           <ToastProvider>
-            <Main role={phase.me.user.role} />
+            {account.view ?? <Main role={phase.me.user.role} />}
           </ToastProvider>
         </div>
       );
