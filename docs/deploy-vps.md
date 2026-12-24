@@ -41,6 +41,28 @@ AllowUsers suporte
 
 Registro `A` (e `AAAA`, se a VPS tiver IPv6 e você testou) do domínio apontando para o IP da VPS. O Caddy emite o certificado (Let's Encrypt) sozinho; as portas 80 e 443 precisam estar abertas. IPv6: veja o item "IPv6" do `server/README.md` antes de publicar o `AAAA`.
 
+### Alternativa: Cloudflare Tunnel (sem abrir portas)
+
+Para VPS atrás de CGNAT ou sem como abrir 80/443. **Atenção (LGPD): neste modo a Cloudflare termina o TLS e vê tudo em claro, inclusive senhas, cookies de sessão e os dados do condomínio (nomes, apartamentos, assinaturas).** Passa a ser um operador terceiro (suboperador) e **precisa constar no termo e no aviso**; se isso não for aceitável, use o domínio próprio com portas abertas (o modo acima).
+
+O modo vem pronto como override do compose (`server/deploy/docker-compose.tunnel.yml`), usado **junto** com o principal em todos os comandos `docker compose` (subir, atualizar, suporte, restore):
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.tunnel.yml up -d --build
+```
+
+O que o override muda: o Caddy **não publica porta** e escuta só HTTP interno (`SITE_ADDRESS=:80`; o TLS público é o da Cloudflare); entra o serviço `cloudflared` numa sub-rede própria (`tunnel`, `172.29.42.0/24`, interna) com a `api` e o `caddy`, saindo para a internet só pela rede `edge` (a API continua sem saída); e a API passa a confiar no `CF-Connecting-IP` (`TRUST_PROXY=cloudflare`) **só** de socket nessa sub-rede (`TRUST_PROXY_FROM=172.29.42.0/24`, nunca a sub-rede do Caddy).
+
+Passos:
+
+1. No painel da Cloudflare (Zero Trust > Networks > Tunnels), crie um túnel (Cloudflared) e copie o **token**. No `.env`: `CLOUDFLARE_TUNNEL_TOKEN=<token>` (é credencial: só no `.env` da VPS, nunca no git), `SITE_ADDRESS=:80`, `APP_ORIGIN=https://seu.dominio` (o hostname público, sem barra final), `TRUST_PROXY=cloudflare` e `TRUST_PROXY_FROM=172.29.42.0/24`.
+2. Ainda no painel, no túnel, adicione os hostnames públicos **nesta ordem** (a primeira regra que casa vence; o caminho é uma regex):
+   - `seu.dominio`, caminho `^/(api/.*|healthz)$` → `http://api:8080` (direto na API, sem passar pelo Caddy: o Caddy remove o `CF-Connecting-IP` de propósito, S4, e é dele que a API tira o IP do cliente neste modo);
+   - `seu.dominio`, sem caminho → `http://caddy:80` (o app).
+3. Suba com os dois arquivos (acima) e confira: `docker compose -f docker-compose.yml -f docker-compose.tunnel.yml ps` não mostra porta publicada em nenhum serviço, e `curl https://seu.dominio/healthz` responde `{"ok":true}`.
+
+Não aponte o hostname inteiro só para `http://caddy:80`: o app carrega, mas a API perde o IP real do cliente (todo mundo vira o IP do túnel e o bloqueio de login por prefixo, S4/S5, deixa de valer). E não reuse um `cloudflared` compartilhado de outros projetos nesta stack: o desenho exige o túnel na sub-rede própria, para nenhum outro contêiner poder forjar o `CF-Connecting-IP`.
+
 ## 4. Código e configuração
 
 ```sh

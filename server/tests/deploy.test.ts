@@ -60,6 +60,43 @@ test('compose: só o Caddy publica porta; a API não, e não há mais porta admi
   assert.match(compose, /\n  proxy:\n    internal: true/);
 });
 
+test('modo Cloudflare Tunnel (override): Caddy sem porta, cloudflared em sub-rede própria, API confia só nela (S4)', () => {
+  const tunnel = read('docker-compose.tunnel.yml');
+  const svc = (name: string): string => {
+    const m = new RegExp(`^  ${name}:\\n((?:(?:    .*|\\s*)\\n)+)`, 'm').exec(tunnel);
+    assert.ok(m, `serviço ${name} no override`);
+    return m[1]!;
+  };
+  // Caddy: nenhuma porta publicada, sem a rede edge, HTTP interno (o TLS é o da Cloudflare).
+  assert.match(svc('caddy'), /ports: !override \[\]/);
+  assert.match(svc('caddy'), /networks: !override \[proxy, tunnel\]/);
+  assert.doesNotMatch(noComments(svc('caddy')), /edge/);
+  assert.match(svc('caddy'), /SITE_ADDRESS: ":80"/);
+  // API: TRUST_PROXY=cloudflare e TRUST_PROXY_FROM só a sub-rede do túnel, nunca a do Caddy (172.29.41.0/24).
+  assert.match(svc('api'), /TRUST_PROXY: cloudflare/);
+  assert.match(svc('api'), /TRUST_PROXY_FROM: 172\.29\.42\.0\/24/);
+  assert.doesNotMatch(svc('api'), /172\.29\.41/);
+  assert.match(svc('api'), /networks: \[backend, proxy, tunnel\]/);
+  // cloudflared: imagem por digest, token obrigatório do .env, só tunnel+edge, sem porta, sem capabilities.
+  const cf = svc('cloudflared');
+  assert.match(cf, /image: cloudflare\/cloudflared@sha256:[0-9a-f]{64}/);
+  assert.match(cf, /TUNNEL_TOKEN: \$\{CLOUDFLARE_TUNNEL_TOKEN:\?/);
+  assert.match(cf, /networks: \[tunnel, edge\]/);
+  assert.doesNotMatch(cf, /ports:|backend|proxy/);
+  assert.match(cf, /cap_drop:\n\s+- ALL/);
+  assert.match(cf, /no-new-privileges/);
+  // Rede do túnel interna, com a sub-rede fixa que o TRUST_PROXY_FROM espera.
+  assert.match(tunnel, /\n  tunnel:\n    internal: true\n    ipam:\n      config:\n        - subnet: 172\.29\.42\.0\/24/);
+  // O override não publica porta nenhuma e não mexe no banco/backup/suporte.
+  assert.doesNotMatch(tunnel, /^\s+- "?\d+:\d+/m);
+  for (const s of ['db', 'backup', 'support', 'api-migrate', 'offsite']) assert.doesNotMatch(tunnel, new RegExp(`^  ${s}:`, 'm'), s);
+  // env.example e guia documentam o modo (token, ingress direto na API, aviso LGPD).
+  assert.match(read('env.example'), /^CLOUDFLARE_TUNNEL_TOKEN=/m);
+  assert.match(read('env.example'), /SITE_ADDRESS=:80/);
+  const guide = readFileSync(join(deploy, '../../docs/deploy-vps.md'), 'utf8');
+  for (const t of ['docker-compose.tunnel.yml', 'CLOUDFLARE_TUNNEL_TOKEN', 'http://api:8080', 'http://caddy:80', 'TRUST_PROXY=cloudflare', '172.29.42.0/24', 'suboperador']) assert.ok(guide.includes(t), `guia do túnel sem "${t}"`);
+});
+
 test('imagens fixadas por digest (compose e Dockerfiles)', () => {
   const images = [...compose.matchAll(/^\s+image: (\S+)/gm)].map((m) => m[1]!).filter((i) => !i.startsWith('portaria-'));
   assert.ok(images.length >= 1);
