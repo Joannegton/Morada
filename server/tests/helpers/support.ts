@@ -351,6 +351,18 @@ export const supportScenarios: Scenario[] = [
         await maint.query("INSERT INTO package_events (condo_id, package_id, user_name, user_role, action) VALUES ($1, $2, 'Fulano', 'porteiro', 'recebido')", [condo, id]);
         return id;
       };
+      // Convites: usado, revogado e vencido há mais de 30 dias saem; o recente (usado há 5 dias) e o pendente ficam.
+      const invite = async (created: string, expires: string, ended: 'used_at' | 'revoked_at' | null, endedAt: string | null): Promise<void> =>
+        void (await maint.query(
+          `INSERT INTO resident_invites (condo_id, code_hash, unit, created_at, expires_at${ended ? `, ${ended}` : ''})
+           VALUES ($1, sha256(gen_random_uuid()::text::bytea), '101', now() - interval '${created}', now() - interval '${expires}'${ended ? `, now() - interval '${endedAt}'` : ''})`,
+          [condo],
+        ));
+      await invite('40 days', '40 days 1 hour', 'used_at', '40 days');
+      await invite('40 days', '40 days 1 hour', 'revoked_at', '39 days');
+      await invite('40 days', '39 days 23 hours', null, null);
+      await invite('6 days', '5 days 23 hours', 'used_at', '5 days');
+      await invite('1 hour', '-71 hours', null, null);
       const oldDelivered = await pkg('entregue', '40 days', '40 days');
       const oldReturned = await pkg('devolvido', null, '40 days');
       const recent = await pkg('entregue', '10 days', '10 days');
@@ -368,6 +380,8 @@ export const supportScenarios: Scenario[] = [
       assert.equal(await count(maint, 'SELECT 1 FROM package_events WHERE condo_id = $1', [condo]), 2);
       assert.equal(await count(maint, 'SELECT 1 FROM signatures WHERE condo_id = $1', [condo]), 0);
       assert.equal(await count(maint, 'SELECT 1 FROM sessions WHERE user_id = $1', [uid]), 1);
+      assert.match(r.out, /3 convite\(s\) encerrado\(s\)/);
+      assert.equal(await count(maint, 'SELECT 1 FROM resident_invites WHERE condo_id = $1', [condo]), 2);
       assert.equal(await count(maint, 'SELECT 1 FROM login_failures WHERE username = $1', [old]), 0);
       assert.equal(await count(maint, 'SELECT 1 FROM login_failures WHERE username = $1', [fresh]), 1);
       const a = await q<{ actor_support: string; meta: { encomendas: number } }>(maint, "SELECT actor_support, meta FROM audit_log WHERE condo_id IS NULL AND action = 'expurgo' ORDER BY seq DESC LIMIT 1");

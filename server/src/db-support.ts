@@ -64,6 +64,8 @@ export type AuditSince = { kind: 'seq'; value: number } | { kind: 'data'; value:
 export interface PurgeResult {
   loginFailures: number;
   sessions: number;
+  /** Convites usados, revogados ou vencidos há mais de 30 dias. */
+  invites: number;
   packages: number;
   signatures: number;
   accessLog: number;
@@ -337,6 +339,10 @@ export function createSupport(db: Db, options: SupportOptions = {}): Support {
         const count = async (sql: string): Promise<number> => num((await tx.query<{ n: string }>(sql)).rows[0]?.n);
         const loginFailures = await count('SELECT maint_purge_login_failures()::text AS n');
         const sessions = await count('WITH d AS (DELETE FROM sessions WHERE expires_at < now() RETURNING 1) SELECT count(*)::text AS n FROM d');
+        // Convites encerrados (usado, revogado ou vencido) há mais de 30 dias: o código já não vale e o hash não tem mais utilidade.
+        const invites = await count(
+          "WITH d AS (DELETE FROM resident_invites WHERE coalesce(used_at, revoked_at, expires_at) < now() - interval '30 days' RETURNING 1) SELECT count(*)::text AS n FROM d",
+        );
         // Baixadas (entregue, devolvido, cancelado) além de retention_days; pendentes nunca. Eventos e assinatura saem em cascata.
         const expired = `p.status <> 'aguardando' AND coalesce(p.delivered_at, p.updated_at) < now() - c.retention_days * interval '1 day'`;
         const signatures = await count(
@@ -380,9 +386,9 @@ export function createSupport(db: Db, options: SupportOptions = {}): Support {
           auditLines += num(del.rows[0]?.n);
         }
 
-        const result: PurgeResult = { loginFailures, sessions, packages, signatures, accessLog, auditLines, auditSkipped: skippedChains.length, skippedChains };
+        const result: PurgeResult = { loginFailures, sessions, invites, packages, signatures, accessLog, auditLines, auditSkipped: skippedChains.length, skippedChains };
         await audit(tx, por, null, 'expurgo', null, {
-          login_failures: loginFailures, sessoes: sessions, encomendas: packages, assinaturas: signatures, access_log: accessLog,
+          login_failures: loginFailures, sessoes: sessions, convites: invites, encomendas: packages, assinaturas: signatures, access_log: accessLog,
           auditoria: auditLines, cadeias_puladas: skippedChains,
         });
         return result;

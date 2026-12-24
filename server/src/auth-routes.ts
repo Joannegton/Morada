@@ -5,7 +5,7 @@ import { HttpError, tooMany } from './http-error.ts';
 import { appendAudit, dropSessions, type LoginRow, type SessionRow } from './db-central.ts';
 import { condoName, setPassword, startSession } from './db-auth.ts';
 import type { PasswordService } from './password.ts';
-import { clearedCookie, newToken, SESSION_MAX_MS, sessionCookie } from './session.ts';
+import { clearedCookie, newToken, sessionCookie, sessionMaxMs } from './session.ts';
 
 export const API = '/api/v1';
 
@@ -31,7 +31,7 @@ function retryAfter(until: Date): HttpError {
   return tooMany('muitas_tentativas', (new Date(until).getTime() - Date.now()) / 1000);
 }
 
-function meBody(s: SessionRow, condo: string | null): Record<string, unknown> {
+export function meBody(s: SessionRow, condo: string | null): Record<string, unknown> {
   return {
     user: { id: s.user_id, username: s.username, name: s.name, role: s.role, block: s.block, unit: s.unit },
     condo: { id: s.condo_id, name: condo },
@@ -92,7 +92,7 @@ export function authRoutes({ passwords, loginPerMinute = 20, passwordPerWindow =
     // não fica sem a que já tinha.
     const t = newToken();
     try {
-      await c.central.auth.ok(row.user_id, t.hash, new Date(Date.now() + SESSION_MAX_MS), c.ipPrefix, c.accessIp);
+      await c.central.auth.ok(row.user_id, t.hash, new Date(Date.now() + sessionMaxMs(row.role)), c.ipPrefix, c.accessIp);
     } catch (err) {
       // Só a recusa do banco (PA001: par travado numa corrida, conta desativada ou provisória vencida entre as duas leituras)
       // vira 401; o resto é erro de verdade (500, com o código no log).
@@ -106,7 +106,7 @@ export function authRoutes({ passwords, loginPerMinute = 20, passwordPerWindow =
     const session = await c.central.auth.session(t.hash);
     if (!session) throw new HttpError(500, 'internal'); // acabou de ser criada: sumir é falha, não credencial
     const name = await c.central.withCondo(row.condo_id, (q) => condoName(q, row.condo_id));
-    send(c.res, 200, meBody(session, name), { headers: { 'Set-Cookie': sessionCookie(t.token) } });
+    send(c.res, 200, meBody(session, name), { headers: { 'Set-Cookie': sessionCookie(t.token, row.role) } });
   }
 
   async function logout(c: Ctx): Promise<void> {
@@ -176,7 +176,7 @@ export function authRoutes({ passwords, loginPerMinute = 20, passwordPerWindow =
     const fresh = await c.central.auth.session(sessionHash);
     if (!fresh) throw new HttpError(500, 'internal');
     const name = await c.central.withCondo(s.condo_id, (q) => condoName(q, s.condo_id));
-    send(c.res, 200, meBody(fresh, name), { headers: { 'Set-Cookie': sessionCookie(t.token) } });
+    send(c.res, 200, meBody(fresh, name), { headers: { 'Set-Cookie': sessionCookie(t.token, s.role) } });
   }
 
   return [

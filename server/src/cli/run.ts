@@ -380,7 +380,7 @@ const COMMANDS: Record<string, Command> = {
     async run(_v, s, d, por) {
       const r = await s.purge(por);
       d.out(
-        `Expurgo: ${r.loginFailures} erro(s) de login, ${r.sessions} sessão(ões), ${r.packages} encomenda(s) baixada(s) ` +
+        `Expurgo: ${r.loginFailures} erro(s) de login, ${r.sessions} sessão(ões), ${r.invites} convite(s) encerrado(s), ${r.packages} encomenda(s) baixada(s) ` +
           `(${r.signatures} assinatura(s)), ${r.accessLog} registro(s) de acesso, ${r.auditLines} linha(s) antiga(s) da auditoria.`,
       );
       if (r.auditSkipped > 0) {

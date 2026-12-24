@@ -7,6 +7,7 @@ import { UserError } from '../../shared/errors.ts';
 import type { Queryable } from './db.ts';
 import { appendAudit } from './db-central.ts';
 import { addEvent, assertInList, SELECT_PACKAGE, type Actor, type PackageRow } from './db-packages.ts';
+import { moveOutUnit } from './db-residents.ts';
 import { HttpError } from './http-error.ts';
 
 /**
@@ -81,11 +82,13 @@ export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, 
   const units = items.map((i) => i.unit);
   await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 410587))', [`${condoId}:aptos`]);
   // Os telefones dos aptos que saem da lista saem juntos, na mesma transação (minimização: sem apto na lista, sem telefone dele).
-  const del = await q.query<{ n: number; c: number }>(
+  const del = await q.query<{ n: number; c: number; gone_blocks: string[]; gone_units: string[] }>(
     `WITH keep AS (SELECT * FROM unnest($2::text[], $3::text[]) AS t(block, unit)),
           gone AS (DELETE FROM units u WHERE u.condo_id = $1 AND NOT EXISTS (SELECT 1 FROM keep k WHERE k.block = u.block AND k.unit = u.unit) RETURNING u.block, u.unit),
           cdel AS (DELETE FROM contacts c USING gone g WHERE c.condo_id = $1 AND c.block = g.block AND c.unit = g.unit RETURNING 1)
-     SELECT (SELECT count(*) FROM gone)::int AS n, (SELECT count(*) FROM cdel)::int AS c`,
+     SELECT (SELECT count(*) FROM gone)::int AS n, (SELECT count(*) FROM cdel)::int AS c,
+            (SELECT coalesce(array_agg(block ORDER BY block, unit), '{}') FROM gone) AS gone_blocks,
+            (SELECT coalesce(array_agg(unit ORDER BY block, unit), '{}') FROM gone) AS gone_units`,
     [condoId, blocks, units],
   );
   const ins = await q.query<{ n: number }>(
@@ -93,6 +96,10 @@ export async function replaceUnits(q: Queryable, condoId: string, actor: Actor, 
      SELECT count(*)::int AS n FROM ins`,
     [condoId, blocks, units],
   );
+  // Apto que sai da lista = mudança do apto (D5): moradores, convites e sessões saem na mesma transação.
+  const goneBlocks = del.rows[0]?.gone_blocks ?? [];
+  const goneUnits = del.rows[0]?.gone_units ?? [];
+  for (let i = 0; i < goneUnits.length; i++) await moveOutUnit(q, condoId, actor.userId, goneBlocks[i]!, goneUnits[i]!, false);
   const removed = del.rows[0]?.n ?? 0;
   const contactsRemoved = del.rows[0]?.c ?? 0;
   const added = ins.rows[0]?.n ?? 0;

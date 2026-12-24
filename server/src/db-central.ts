@@ -98,13 +98,15 @@ export interface Central {
     session(tokenHash: Uint8Array): Promise<SessionRow | null>;
     /** Erro de senha (conta existente ou não: mesmo caminho). */
     fail(username: string, ipPrefix: string, ip?: string | null): Promise<FailResult>;
-    /** Login certo: cria a sessão (até 12 h). Recusa par travado e provisória vencida. `ip` só é gravado com o access_log ligado. */
+    /** Login certo: cria a sessão (até 12 h para a equipe, 90 dias para o morador). Recusa par travado e provisória vencida. `ip` só é gravado com o access_log ligado. */
     ok(userId: string, tokenHash: Uint8Array, expiresAt: Date, ipPrefix: string, ip?: string | null): Promise<void>;
     /** Renova a inatividade. Falso se a sessão já venceu (a API responde 401). */
     touch(tokenHash: Uint8Array): Promise<boolean>;
     logout(tokenHash: Uint8Array): Promise<void>;
     /** Tela oculta: grava o início (sem renovar a inatividade). A próxima interação limpa; depois de 60 s a sessão cai. */
     hidden(tokenHash: Uint8Array): Promise<void>;
+    /** Condomínio de um convite de morador pendente (não usado, não revogado, no prazo, condomínio ativo), só pelo hash do código. */
+    inviteCondo(codeHash: Uint8Array): Promise<string | null>;
   };
 }
 
@@ -145,6 +147,10 @@ export function createCentral(db: Db): Central {
       },
       async logout(tokenHash) {
         await db.query('SELECT auth_logout($1)', [bytes(tokenHash)]);
+      },
+      async inviteCondo(codeHash) {
+        const r = await db.query<{ v: string | null }>('SELECT auth_invite_condo($1) AS v', [bytes(codeHash)]);
+        return r.rows[0]?.v ?? null;
       },
     },
   };

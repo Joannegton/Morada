@@ -194,6 +194,11 @@ const PUBLIC_META: Record<string, readonly string[]> = {
   'telefone-apagado': ['block', 'unit'],
   'retirada-corrigida': ['packageId'],
   'aviso-consultado': ['packageId', 'count', 'kind'],
+  'convite-criado': ['block', 'unit'],
+  'convite-revogado': ['block', 'unit'],
+  'convite-usado': ['block', 'unit'],
+  'morador-desativado': ['block', 'unit'],
+  'mudanca-apto': ['block', 'unit', 'moradores', 'convites'],
 };
 
 export function publicMeta(action: string, meta: Record<string, unknown>): Record<string, unknown> {
